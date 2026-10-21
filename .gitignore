@@ -1,0 +1,42 @@
+# ==========================================
+# AI Agents & Assistants
+# ==========================================
+# Agent configurations, skills, and documentation
+.agents/
+AGENTS.md
+docs/agents/
+.scratch/
+
+# Other AI assistants & IDE configurations
+.claude/
+CLAUDE.md
+.cursor/
+.cursorrules
+.windsurf/
+.windsurfrules
+.gemini/
+
+# ==========================================
+# Environment & Local Settings
+# ==========================================
+.env
+.env*.local
+*.local
+
+# ==========================================
+# Operating System Files
+# ==========================================
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ==========================================
+# Dependencies & Build Outputs (Web/Node)
+# ==========================================
+node_modules/
+dist/
+build/
+.cache/
+.temp/
+.tmp/
+*.log
