@@ -1,6 +1,7 @@
 import { useEffect, useState, useRef } from 'react'
 import { Sidebar } from './components/layout/Sidebar'
 import { Header } from './components/layout/Header'
+import { DocumentEditorView } from './views/DocumentEditorView'
 import { useAppStore } from './store/useAppStore'
 import { createSqliteAdapter } from './db/sqlite-adapter'
 import { DocumentRepository } from './db/repositories/document-repo'
@@ -19,7 +20,7 @@ export default function App() {
   } = useAppStore()
 
   const [isLoading, setIsLoading] = useState(true)
-  const [isSaving, setIsSaving] = useState(false)
+  const [isSaving] = useState(false)
 
   // Stable Repository references
   const docRepoRef = useRef<DocumentRepository | null>(null)
@@ -64,7 +65,7 @@ export default function App() {
         })
 
         // Create initial sample blocks
-        blockRepo.createBlock({
+        const b1 = blockRepo.createBlock({
           id: 'b_1',
           document_id: welcomeDoc.id,
           type: 'heading1',
@@ -73,7 +74,7 @@ export default function App() {
           sort_order: 'a0',
         })
 
-        blockRepo.createBlock({
+        const b2 = blockRepo.createBlock({
           id: 'b_2',
           document_id: welcomeDoc.id,
           type: 'paragraph',
@@ -81,6 +82,8 @@ export default function App() {
           content_text: '这是一个本地优先的原子化 Block 笔记。可以在正文任意位置输入 # 触发标签补全。',
           sort_order: 'a1',
         })
+
+        tagRepo.setBlockTags(b2.id, ['tag_vergil'])
 
         docs = [welcomeDoc]
       }
@@ -150,18 +153,18 @@ export default function App() {
         <Header onTitleChange={handleTitleChange} isSaving={isSaving} />
 
         <main className="flex-1 overflow-y-auto">
-          {activeView === 'editor' && (
+          {activeView === 'editor' && activeDocumentId && blockRepoRef.current && tagRepoRef.current && (
             <div data-testid="view-editor" className="max-w-4xl mx-auto py-8 px-6">
-              {/* Active Document Editor View Placeholder - implemented in Task 5 */}
-              <div className="text-muted-foreground text-sm">
-                编辑器载入中...
-              </div>
+              <DocumentEditorView
+                documentId={activeDocumentId}
+                blockRepo={blockRepoRef.current}
+                tagRepo={tagRepoRef.current}
+              />
             </div>
           )}
 
           {activeView === 'tags' && (
             <div data-testid="view-tags" className="max-w-5xl mx-auto py-8 px-6">
-              {/* Tag Manager View Placeholder - implemented in Task 8 */}
               <div className="text-muted-foreground text-sm">
                 标签管理面板载入中...
               </div>
@@ -170,7 +173,6 @@ export default function App() {
 
           {activeView === 'search' && (
             <div data-testid="view-search" className="max-w-4xl mx-auto py-8 px-6">
-              {/* Query & Search View Placeholder - implemented in Task 8 */}
               <div className="text-muted-foreground text-sm">
                 查询面板载入中...
               </div>
