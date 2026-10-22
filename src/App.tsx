@@ -1,7 +1,183 @@
+import { useEffect, useState, useRef } from 'react'
+import { Sidebar } from './components/layout/Sidebar'
+import { Header } from './components/layout/Header'
+import { useAppStore } from './store/useAppStore'
+import { createSqliteAdapter } from './db/sqlite-adapter'
+import { DocumentRepository } from './db/repositories/document-repo'
+import { BlockRepository } from './db/repositories/block-repo'
+import { TagRepository } from './db/repositories/tag-repo'
+import { QueryRepository } from './db/repositories/query-repo'
+
 export default function App() {
+  const {
+    activeView,
+    activeDocumentId,
+    setActiveDocumentId,
+    setDocuments,
+    setTags,
+    theme,
+  } = useAppStore()
+
+  const [isLoading, setIsLoading] = useState(true)
+  const [isSaving, setIsSaving] = useState(false)
+
+  // Stable Repository references
+  const docRepoRef = useRef<DocumentRepository | null>(null)
+  const blockRepoRef = useRef<BlockRepository | null>(null)
+  const tagRepoRef = useRef<TagRepository | null>(null)
+  const queryRepoRef = useRef<QueryRepository | null>(null)
+
+  // Initialize DB and Seed default document if empty
+  useEffect(() => {
+    async function init() {
+      const adapter = await createSqliteAdapter({ inMemory: true })
+      const docRepo = new DocumentRepository(adapter)
+      const blockRepo = new BlockRepository(adapter)
+      const tagRepo = new TagRepository(adapter)
+      const queryRepo = new QueryRepository(adapter)
+
+      docRepoRef.current = docRepo
+      blockRepoRef.current = blockRepo
+      tagRepoRef.current = tagRepo
+      queryRepoRef.current = queryRepo
+
+      let docs = docRepo.listDocuments()
+      if (docs.length === 0) {
+        // Create demo document
+        const welcomeDoc = docRepo.createDocument({
+          id: 'doc_welcome',
+          title: '欢迎使用 Tagged Note',
+        })
+
+        // Create sample tag
+        tagRepo.createTag({
+          id: 'tag_vergil',
+          name: '维吉尔',
+          icon: '🗡️',
+          color: '#3b82f6',
+        })
+        tagRepo.addTagProperty({
+          id: 'prop_weapon',
+          tag_id: 'tag_vergil',
+          name: '武器',
+          type: 'text',
+        })
+
+        // Create initial sample blocks
+        blockRepo.createBlock({
+          id: 'b_1',
+          document_id: welcomeDoc.id,
+          type: 'heading1',
+          content_json: JSON.stringify({ type: 'doc', content: [{ type: 'text', text: 'Tagged Note 快速开始' }] }),
+          content_text: 'Tagged Note 快速开始',
+          sort_order: 'a0',
+        })
+
+        blockRepo.createBlock({
+          id: 'b_2',
+          document_id: welcomeDoc.id,
+          type: 'paragraph',
+          content_json: JSON.stringify({ type: 'doc', content: [{ type: 'text', text: '这是一个本地优先的原子化 Block 笔记。可以在正文任意位置输入 # 触发标签补全。' }] }),
+          content_text: '这是一个本地优先的原子化 Block 笔记。可以在正文任意位置输入 # 触发标签补全。',
+          sort_order: 'a1',
+        })
+
+        docs = [welcomeDoc]
+      }
+
+      setDocuments(docs)
+      setTags(tagRepo.listTags())
+      setActiveDocumentId(docs[0].id)
+      setIsLoading(false)
+    }
+
+    init()
+  }, [])
+
+  // Sync theme class to document element
+  useEffect(() => {
+    if (theme === 'dark') {
+      document.documentElement.classList.add('dark')
+    } else {
+      document.documentElement.classList.remove('dark')
+    }
+  }, [theme])
+
+  const handleCreateDocument = () => {
+    if (!docRepoRef.current) return
+    const newDoc = docRepoRef.current.createDocument({
+      id: `doc_${Date.now()}`,
+      title: '新文档',
+    })
+    setDocuments(docRepoRef.current.listDocuments())
+    setActiveDocumentId(newDoc.id)
+  }
+
+  const handleDeleteDocument = (id: string) => {
+    if (!docRepoRef.current) return
+    docRepoRef.current.deleteDocument(id)
+    const remaining = docRepoRef.current.listDocuments()
+    setDocuments(remaining)
+    if (activeDocumentId === id) {
+      setActiveDocumentId(remaining.length > 0 ? remaining[0].id : null)
+    }
+  }
+
+  const handleTitleChange = (newTitle: string) => {
+    if (!docRepoRef.current || !activeDocumentId) return
+    docRepoRef.current.updateDocument(activeDocumentId, { title: newTitle })
+    setDocuments(docRepoRef.current.listDocuments())
+  }
+
+  if (isLoading) {
+    return (
+      <div data-testid="app-shell" className="min-h-screen bg-background flex items-center justify-center text-muted-foreground text-sm">
+        正在初始化本地 SQLite 数据库...
+      </div>
+    )
+  }
+
   return (
-    <div data-testid="app-shell" className="min-h-screen bg-background text-foreground">
-      Tagged Note
+    <div data-testid="app-shell" className="min-h-screen bg-background text-foreground flex overflow-hidden">
+      {/* Sidebar */}
+      <Sidebar
+        onCreateDocument={handleCreateDocument}
+        onDeleteDocument={handleDeleteDocument}
+      />
+
+      {/* Main Workspace */}
+      <div className="flex-1 flex flex-col h-screen overflow-hidden">
+        <Header onTitleChange={handleTitleChange} isSaving={isSaving} />
+
+        <main className="flex-1 overflow-y-auto">
+          {activeView === 'editor' && (
+            <div data-testid="view-editor" className="max-w-4xl mx-auto py-8 px-6">
+              {/* Active Document Editor View Placeholder - implemented in Task 5 */}
+              <div className="text-muted-foreground text-sm">
+                编辑器载入中...
+              </div>
+            </div>
+          )}
+
+          {activeView === 'tags' && (
+            <div data-testid="view-tags" className="max-w-5xl mx-auto py-8 px-6">
+              {/* Tag Manager View Placeholder - implemented in Task 8 */}
+              <div className="text-muted-foreground text-sm">
+                标签管理面板载入中...
+              </div>
+            </div>
+          )}
+
+          {activeView === 'search' && (
+            <div data-testid="view-search" className="max-w-4xl mx-auto py-8 px-6">
+              {/* Query & Search View Placeholder - implemented in Task 8 */}
+              <div className="text-muted-foreground text-sm">
+                查询面板载入中...
+              </div>
+            </div>
+          )}
+        </main>
+      </div>
     </div>
   )
 }
