@@ -14,6 +14,7 @@ export default function App() {
     activeView,
     activeDocumentId,
     setActiveDocumentId,
+    documents,
     setDocuments,
     setTags,
     theme,
@@ -132,6 +133,8 @@ export default function App() {
     setDocuments(docRepoRef.current.listDocuments())
   }
 
+  const activeDoc = documents.find((d) => d.id === activeDocumentId)
+
   if (isLoading) {
     return (
       <div data-testid="app-shell" className="min-h-screen bg-background flex items-center justify-center text-muted-foreground text-sm">
@@ -157,8 +160,11 @@ export default function App() {
             <div data-testid="view-editor" className="max-w-4xl mx-auto py-8 px-6">
               <DocumentEditorView
                 documentId={activeDocumentId}
+                documentTitle={activeDoc?.title}
                 blockRepo={blockRepoRef.current}
                 tagRepo={tagRepoRef.current}
+                queryRepo={queryRepoRef.current || undefined}
+                onNavigateToDocument={(id) => setActiveDocumentId(id)}
               />
             </div>
           )}

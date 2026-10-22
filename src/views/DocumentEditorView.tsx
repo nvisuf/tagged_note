@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react'
 import { BlockEditorItem } from '../editor/BlockEditorItem'
 import { TagBadge } from '../components/tags/TagBadge'
 import { TagAutocompleteModal } from '../components/tags/TagAutocompleteModal'
+import { BacklinksPanel } from '../components/links/BacklinksPanel'
 import { splitBlockContent, mergeBlockContents, generateBlockId } from '../editor/block-operations'
 import { useAutoSave } from '../editor/hooks/useAutoSave'
 import { Button } from '../components/ui/button'
@@ -9,18 +10,25 @@ import { Layers, Trash2, Plus } from 'lucide-react'
 import type { Block, Tag, TagProperty, BlockTagValue } from '../types/domain'
 import type { BlockRepository } from '../db/repositories/block-repo'
 import type { TagRepository } from '../db/repositories/tag-repo'
+import type { QueryRepository } from '../db/repositories/query-repo'
 
 interface DocumentEditorViewProps {
   documentId: string
+  documentTitle?: string
   blockRepo: BlockRepository
   tagRepo: TagRepository
+  queryRepo?: QueryRepository
+  onNavigateToDocument?: (docId: string) => void
   onTagClick?: (tagId: string) => void
 }
 
 export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
   documentId,
+  documentTitle = '',
   blockRepo,
   tagRepo,
+  queryRepo,
+  onNavigateToDocument,
 }) => {
   const [blocks, setBlocks] = useState<Block[]>([])
   const [blockTagsMap, setBlockTagsMap] = useState<Record<string, string[]>>({})
@@ -30,6 +38,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [focusedBlockId, setFocusedBlockId] = useState<string | null>(null)
   const [activeTagModalBlockId, setActiveTagModalBlockId] = useState<string | null>(null)
+  const [backlinks, setBacklinks] = useState<Block[]>([])
 
   // Load all data
   const loadData = useCallback(() => {
@@ -55,7 +64,13 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
     }
     setBlockTagsMap(tagMap)
     setBlockValuesMap(valMap)
-  }, [documentId, blockRepo, tagRepo])
+
+    // Load backlinks if title exists
+    if (queryRepo && documentTitle) {
+      const found = queryRepo.findBacklinks(documentTitle)
+      setBacklinks(found.filter((b) => b.document_id !== documentId))
+    }
+  }, [documentId, documentTitle, blockRepo, tagRepo, queryRepo])
 
   useEffect(() => {
     loadData()
@@ -361,6 +376,13 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
           )
         })
       )}
+
+      {/* Backlinks Panel at bottom */}
+      <BacklinksPanel
+        currentTitle={documentTitle}
+        backlinkBlocks={backlinks}
+        onNavigate={(docId) => onNavigateToDocument?.(docId)}
+      />
 
       {/* Tag Autocomplete Modal */}
       {activeTagModalBlockId && (
