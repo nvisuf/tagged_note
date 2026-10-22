@@ -37,7 +37,7 @@ describe('SQLite Repositories Integration', () => {
   it('performs CRUD and ordering on Blocks', () => {
     docRepo.createDocument({ id: 'doc_1', title: 'DMC3 笔记' })
 
-    const b1 = blockRepo.createBlock({
+    blockRepo.createBlock({
       id: 'b1',
       document_id: 'doc_1',
       parent_block_id: null,
@@ -47,7 +47,7 @@ describe('SQLite Repositories Integration', () => {
       sort_order: 'a0',
     })
 
-    const b2 = blockRepo.createBlock({
+    blockRepo.createBlock({
       id: 'b2',
       document_id: 'doc_1',
       parent_block_id: null,

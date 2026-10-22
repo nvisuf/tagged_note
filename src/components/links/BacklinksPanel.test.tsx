@@ -1,5 +1,5 @@
 import { render, screen } from '@testing-library/react'
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { extractWikilinks } from './WikilinkParser'
 import { BacklinksPanel } from './BacklinksPanel'
 import type { Block } from '../../types/domain'

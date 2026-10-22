@@ -2,6 +2,8 @@ import { useEffect, useState, useRef } from 'react'
 import { Sidebar } from './components/layout/Sidebar'
 import { Header } from './components/layout/Header'
 import { DocumentEditorView } from './views/DocumentEditorView'
+import { TagManagerView } from './views/TagManagerView'
+import { QuerySearchView } from './views/QuerySearchView'
 import { useAppStore } from './store/useAppStore'
 import { createSqliteAdapter } from './db/sqlite-adapter'
 import { DocumentRepository } from './db/repositories/document-repo'
@@ -12,6 +14,7 @@ import { QueryRepository } from './db/repositories/query-repo'
 export default function App() {
   const {
     activeView,
+    setActiveView,
     activeDocumentId,
     setActiveDocumentId,
     documents,
@@ -51,7 +54,7 @@ export default function App() {
           title: '欢迎使用 Tagged Note',
         })
 
-        // Create sample tag
+        // Create sample tags
         tagRepo.createTag({
           id: 'tag_vergil',
           name: '维吉尔',
@@ -65,8 +68,24 @@ export default function App() {
           type: 'text',
         })
 
+        tagRepo.createTag({
+          id: 'tag_dante',
+          name: '但丁',
+          icon: '🔫',
+          color: '#ef4444',
+        })
+
+        tagRepo.createTagRelation({
+          id: 'rel_brother',
+          source_tag_id: 'tag_vergil',
+          relation_name: '弟弟',
+          target_tag_id: 'tag_dante',
+          inverse_name: '哥哥',
+          is_bidirectional: false,
+        })
+
         // Create initial sample blocks
-        const b1 = blockRepo.createBlock({
+        blockRepo.createBlock({
           id: 'b_1',
           document_id: welcomeDoc.id,
           type: 'heading1',
@@ -169,19 +188,22 @@ export default function App() {
             </div>
           )}
 
-          {activeView === 'tags' && (
+          {activeView === 'tags' && tagRepoRef.current && (
             <div data-testid="view-tags" className="max-w-5xl mx-auto py-8 px-6">
-              <div className="text-muted-foreground text-sm">
-                标签管理面板载入中...
-              </div>
+              <TagManagerView
+                tagRepo={tagRepoRef.current}
+                onSelectTagForQuery={() => setActiveView('search')}
+              />
             </div>
           )}
 
-          {activeView === 'search' && (
+          {activeView === 'search' && queryRepoRef.current && tagRepoRef.current && (
             <div data-testid="view-search" className="max-w-4xl mx-auto py-8 px-6">
-              <div className="text-muted-foreground text-sm">
-                查询面板载入中...
-              </div>
+              <QuerySearchView
+                queryRepo={queryRepoRef.current}
+                tagRepo={tagRepoRef.current}
+                onNavigateToDocument={(docId) => setActiveDocumentId(docId)}
+              />
             </div>
           )}
         </main>

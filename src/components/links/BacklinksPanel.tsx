@@ -27,7 +27,7 @@ export const BacklinksPanel: React.FC<BacklinksPanelProps> = ({
       >
         {isExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
         <Link2 className="w-3.5 h-3.5 text-blue-500" />
-        <span>反向引用 (Backlinks) ({backlinkBlocks.length})</span>
+        <span>反向引用 (Backlinks) {currentTitle ? `➔ ${currentTitle}` : ''} ({backlinkBlocks.length})</span>
       </button>
 
       {isExpanded && (

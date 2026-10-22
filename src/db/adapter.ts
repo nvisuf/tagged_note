@@ -1,4 +1,4 @@
-export interface QueryResult<T = any> {
+export interface QueryResult {
   columns: string[]
   values: any[][]
 }

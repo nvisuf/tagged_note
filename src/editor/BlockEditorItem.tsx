@@ -1,6 +1,6 @@
 import React, { useRef, useEffect } from 'react'
 import { DragHandle } from './components/DragHandle'
-import type { Block, BlockType } from '../types/domain'
+import type { Block } from '../types/domain'
 
 interface BlockEditorItemProps {
   block: Block
