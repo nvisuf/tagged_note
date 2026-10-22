@@ -1,10 +1,12 @@
 import React, { useState, useEffect, useCallback } from 'react'
 import { BlockEditorItem } from '../editor/BlockEditorItem'
+import { TagBadge } from '../components/tags/TagBadge'
+import { TagAutocompleteModal } from '../components/tags/TagAutocompleteModal'
 import { splitBlockContent, mergeBlockContents, generateBlockId } from '../editor/block-operations'
 import { useAutoSave } from '../editor/hooks/useAutoSave'
 import { Button } from '../components/ui/button'
-import { Layers, Trash2, Tag, Plus } from 'lucide-react'
-import type { Block } from '../types/domain'
+import { Layers, Trash2, Plus } from 'lucide-react'
+import type { Block, Tag, TagProperty, BlockTagValue } from '../types/domain'
 import type { BlockRepository } from '../db/repositories/block-repo'
 import type { TagRepository } from '../db/repositories/tag-repo'
 
@@ -13,38 +15,53 @@ interface DocumentEditorViewProps {
   blockRepo: BlockRepository
   tagRepo: TagRepository
   onTagClick?: (tagId: string) => void
-  onOpenTagSelector?: (blockId: string) => void
 }
 
 export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
   documentId,
   blockRepo,
   tagRepo,
-  onTagClick,
-  onOpenTagSelector,
 }) => {
   const [blocks, setBlocks] = useState<Block[]>([])
   const [blockTagsMap, setBlockTagsMap] = useState<Record<string, string[]>>({})
+  const [tagDefinitions, setTagDefinitions] = useState<Record<string, Tag>>({})
+  const [tagPropsMap, setTagPropsMap] = useState<Record<string, TagProperty[]>>({})
+  const [blockValuesMap, setBlockValuesMap] = useState<Record<string, BlockTagValue[]>>({})
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [focusedBlockId, setFocusedBlockId] = useState<string | null>(null)
+  const [activeTagModalBlockId, setActiveTagModalBlockId] = useState<string | null>(null)
 
-  // Load blocks from DB
+  // Load all data
   const loadData = useCallback(() => {
     const list = blockRepo.getBlocksByDocument(documentId)
     setBlocks(list)
 
+    const allTags = tagRepo.listTags()
+    const tagDefMap: Record<string, Tag> = {}
+    const propsMap: Record<string, TagProperty[]> = {}
+
+    for (const t of allTags) {
+      tagDefMap[t.id] = t
+      propsMap[t.id] = tagRepo.getTagProperties(t.id)
+    }
+    setTagDefinitions(tagDefMap)
+    setTagPropsMap(propsMap)
+
     const tagMap: Record<string, string[]> = {}
+    const valMap: Record<string, BlockTagValue[]> = {}
     for (const b of list) {
       tagMap[b.id] = tagRepo.getBlockTags(b.id)
+      valMap[b.id] = tagRepo.getBlockTagValues(b.id)
     }
     setBlockTagsMap(tagMap)
+    setBlockValuesMap(valMap)
   }, [documentId, blockRepo, tagRepo])
 
   useEffect(() => {
     loadData()
   }, [loadData])
 
-  // Auto-save blocks when modified
+  // Auto-save blocks
   const saveAll = useCallback(async () => {
     for (const b of blocks) {
       blockRepo.updateBlock(b.id, {
@@ -70,7 +87,6 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
     const current = blocks[index]
     const [head, tail] = splitBlockContent(current, cursorOffset)
 
-    // Persist to DB
     blockRepo.updateBlock(head.id, head)
     blockRepo.createBlock(tail)
 
@@ -82,7 +98,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
     setFocusedBlockId(tail.id)
   }
 
-  // Merge block with previous on Backspace at pos 0
+  // Merge block on Backspace at pos 0
   const handleMergeWithPrevious = (index: number) => {
     if (index === 0) return
     const prev = blocks[index - 1]
@@ -90,13 +106,11 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
 
     const merged = mergeBlockContents(prev, curr)
 
-    // Merge tags
     const prevTags = blockTagsMap[prev.id] || []
     const currTags = blockTagsMap[curr.id] || []
     const unifiedTags = Array.from(new Set([...prevTags, ...currTags]))
     tagRepo.setBlockTags(prev.id, unifiedTags)
 
-    // Persist
     blockRepo.updateBlock(prev.id, merged)
     blockRepo.deleteBlock(curr.id)
 
@@ -113,7 +127,6 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
     setFocusedBlockId(prev.id)
   }
 
-  // Add block below
   const handleAddBelow = (index: number) => {
     const current = blocks[index]
     const newBlock: Block = {
@@ -136,7 +149,6 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
     setFocusedBlockId(newBlock.id)
   }
 
-  // Delete block
   const handleDelete = (id: string) => {
     blockRepo.deleteBlock(id)
     setBlocks((prev) => prev.filter((b) => b.id !== id))
@@ -147,7 +159,6 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
     })
   }
 
-  // Multi-select toggle
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) => {
       const next = new Set(prev)
@@ -157,7 +168,6 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
     })
   }
 
-  // Batch merge selected blocks (with intra-block soft breaks)
   const handleBatchMerge = () => {
     const selectedList = blocks.filter((b) => selectedIds.has(b.id))
     if (selectedList.length < 2) return
@@ -192,13 +202,69 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
     setSelectedIds(new Set())
   }
 
-  // Batch delete selected blocks
   const handleBatchDelete = () => {
     for (const id of selectedIds) {
       blockRepo.deleteBlock(id)
     }
     setBlocks((prev) => prev.filter((b) => !selectedIds.has(b.id)))
     setSelectedIds(new Set())
+  }
+
+  // Tag management per block
+  const handleSelectTagForBlock = (blockId: string, tag: Tag) => {
+    const current = blockTagsMap[blockId] || []
+    if (current.includes(tag.id)) return
+
+    const updated = [...current, tag.id]
+    tagRepo.setBlockTags(blockId, updated)
+    setBlockTagsMap((prev) => ({ ...prev, [blockId]: updated }))
+  }
+
+  const handleCreateAndAttachTag = (blockId: string, name: string) => {
+    const tagId = `tag_${Date.now().toString(36)}`
+    const newTag = tagRepo.createTag({ id: tagId, name, icon: '🏷️' })
+    setTagDefinitions((prev) => ({ ...prev, [newTag.id]: newTag }))
+
+    const current = blockTagsMap[blockId] || []
+    const updated = [...current, newTag.id]
+    tagRepo.setBlockTags(blockId, updated)
+    setBlockTagsMap((prev) => ({ ...prev, [blockId]: updated }))
+  }
+
+  const handleRemoveTagFromBlock = (blockId: string, tagId: string) => {
+    const current = blockTagsMap[blockId] || []
+    const updated = current.filter((id) => id !== tagId)
+    tagRepo.setBlockTags(blockId, updated)
+    setBlockTagsMap((prev) => ({ ...prev, [blockId]: updated }))
+  }
+
+  const handleUpdatePropertyValue = (
+    blockId: string,
+    tagId: string,
+    propertyId: string,
+    val: any,
+    numMin?: number,
+    numMax?: number
+  ) => {
+    const record: BlockTagValue = {
+      block_id: blockId,
+      tag_id: tagId,
+      property_id: propertyId,
+      val_json: JSON.stringify(val),
+      val_num_min: numMin,
+      val_num_max: numMax,
+    }
+
+    tagRepo.setBlockTagValue(record)
+
+    setBlockValuesMap((prev) => {
+      const blockVals = prev[blockId] || []
+      const filtered = blockVals.filter((v) => !(v.tag_id === tagId && v.property_id === propertyId))
+      return {
+        ...prev,
+        [blockId]: [...filtered, record],
+      }
+    })
   }
 
   return (
@@ -212,7 +278,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
 
           <button
             onClick={handleBatchMerge}
-            className="flex items-center gap-1.5 px-3 py-1 bg-primary text-primary-foreground font-medium rounded-full hover:bg-primary/90 transition-colors"
+            className="flex items-center gap-1.5 px-3 py-1 bg-primary text-primary-foreground font-medium rounded-full hover:bg-primary/90 transition-colors cursor-pointer"
           >
             <Layers className="w-3.5 h-3.5" />
             <span>合并所选块 (保持段落换行)</span>
@@ -220,7 +286,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
 
           <button
             onClick={handleBatchDelete}
-            className="flex items-center gap-1.5 px-3 py-1 bg-destructive/10 text-destructive font-medium rounded-full hover:bg-destructive/20 transition-colors"
+            className="flex items-center gap-1.5 px-3 py-1 bg-destructive/10 text-destructive font-medium rounded-full hover:bg-destructive/20 transition-colors cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />
             <span>批量删除</span>
@@ -243,23 +309,68 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
           </Button>
         </div>
       ) : (
-        blocks.map((block, index) => (
-          <BlockEditorItem
-            key={block.id}
-            block={block}
-            tags={blockTagsMap[block.id] || []}
-            isSelected={selectedIds.has(block.id)}
-            onSelectToggle={() => toggleSelect(block.id)}
-            onChange={(updates) => updateBlockState(block.id, updates)}
-            onSplit={(offset) => handleSplit(index, offset)}
-            onMergeWithPrevious={() => handleMergeWithPrevious(index)}
-            onAddBelow={() => handleAddBelow(index)}
-            onDelete={() => handleDelete(block.id)}
-            onOpenTagMenu={() => onOpenTagSelector?.(block.id)}
-            onTagClick={onTagClick}
-            autoFocus={focusedBlockId === block.id}
-          />
-        ))
+        blocks.map((block, index) => {
+          const tagIds = blockTagsMap[block.id] || []
+          const blockVals = blockValuesMap[block.id] || []
+
+          return (
+            <div key={block.id} className="relative">
+              <BlockEditorItem
+                block={block}
+                isSelected={selectedIds.has(block.id)}
+                onSelectToggle={() => toggleSelect(block.id)}
+                onChange={(updates) => updateBlockState(block.id, updates)}
+                onSplit={(offset) => handleSplit(index, offset)}
+                onMergeWithPrevious={() => handleMergeWithPrevious(index)}
+                onAddBelow={() => handleAddBelow(index)}
+                onDelete={() => handleDelete(block.id)}
+                onOpenTagMenu={() => setActiveTagModalBlockId(block.id)}
+                autoFocus={focusedBlockId === block.id}
+              />
+
+              {/* Tag Badges row right under Drag Handle with rich popover */}
+              {tagIds.length > 0 && (
+                <div className="ml-16 flex flex-wrap gap-1.5 mb-2">
+                  {tagIds.map((tagId) => {
+                    const tagDef = tagDefinitions[tagId] || {
+                      id: tagId,
+                      name: tagId,
+                      icon: '🏷️',
+                      created_at: 0,
+                      updated_at: 0,
+                    }
+                    const props = tagPropsMap[tagId] || []
+                    const tagVals = blockVals.filter((v) => v.tag_id === tagId)
+
+                    return (
+                      <TagBadge
+                        key={tagId}
+                        tag={tagDef}
+                        properties={props}
+                        values={tagVals}
+                        onUpdateValue={(propId, val, numMin, numMax) =>
+                          handleUpdatePropertyValue(block.id, tagId, propId, val, numMin, numMax)
+                        }
+                        onRemove={() => handleRemoveTagFromBlock(block.id, tagId)}
+                      />
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          )
+        })
+      )}
+
+      {/* Tag Autocomplete Modal */}
+      {activeTagModalBlockId && (
+        <TagAutocompleteModal
+          existingTags={Object.values(tagDefinitions)}
+          currentTagIds={blockTagsMap[activeTagModalBlockId] || []}
+          onSelectTag={(t) => handleSelectTagForBlock(activeTagModalBlockId, t)}
+          onCreateTag={(name) => handleCreateAndAttachTag(activeTagModalBlockId, name)}
+          onClose={() => setActiveTagModalBlockId(null)}
+        />
       )}
     </div>
   )
