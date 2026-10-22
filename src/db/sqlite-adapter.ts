@@ -147,7 +147,14 @@ let sqlPromise: Promise<SqlJsStatic> | null = null
 
 export async function createSqliteAdapter(options: SqliteAdapterOptions = {}): Promise<DatabaseAdapter> {
   if (!sqlPromise) {
-    sqlPromise = initSqlJs()
+    const isNode = typeof process !== 'undefined' && Boolean(process.versions?.node)
+    if (!isNode) {
+      sqlPromise = initSqlJs({
+        locateFile: (file) => `/${file}`,
+      })
+    } else {
+      sqlPromise = initSqlJs()
+    }
   }
   const SQL = await sqlPromise
   const db = options.initialData ? new SQL.Database(options.initialData) : new SQL.Database()

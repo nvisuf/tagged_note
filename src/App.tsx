@@ -24,6 +24,7 @@ export default function App() {
   } = useAppStore()
 
   const [isLoading, setIsLoading] = useState(true)
+  const [initError, setInitError] = useState<string | null>(null)
   const [isSaving] = useState(false)
 
   // Stable Repository references
@@ -35,7 +36,8 @@ export default function App() {
   // Initialize DB and Seed default document if empty
   useEffect(() => {
     async function init() {
-      const adapter = await createSqliteAdapter({ inMemory: true })
+      try {
+        const adapter = await createSqliteAdapter({ inMemory: true })
       const docRepo = new DocumentRepository(adapter)
       const blockRepo = new BlockRepository(adapter)
       const tagRepo = new TagRepository(adapter)
@@ -112,7 +114,12 @@ export default function App() {
       setTags(tagRepo.listTags())
       setActiveDocumentId(docs[0].id)
       setIsLoading(false)
+    } catch (err: any) {
+      console.error('Failed to initialize SQLite database:', err)
+      setInitError(err?.message || String(err))
+      setIsLoading(false)
     }
+  }
 
     init()
   }, [])
@@ -158,6 +165,21 @@ export default function App() {
     return (
       <div data-testid="app-shell" className="min-h-screen bg-background flex items-center justify-center text-muted-foreground text-sm">
         正在初始化本地 SQLite 数据库...
+      </div>
+    )
+  }
+
+  if (initError) {
+    return (
+      <div data-testid="app-shell" className="min-h-screen bg-background flex flex-col items-center justify-center p-6 text-center">
+        <div className="text-destructive font-semibold mb-2">数据库初始化失败</div>
+        <div className="text-muted-foreground text-sm max-w-md mb-4">{initError}</div>
+        <button
+          className="px-4 py-2 bg-primary text-primary-foreground rounded text-sm hover:opacity-90"
+          onClick={() => window.location.reload()}
+        >
+          刷新重试
+        </button>
       </div>
     )
   }
