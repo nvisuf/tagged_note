@@ -1,0 +1,3 @@
+# Media Storage, State Management, and Modular Project Structure
+
+Media files (e.g., images) are stored externally in an isolated `assets/` directory addressed by content hash with metadata and relative paths stored in SQLite, avoiding database bloat. Frontend state is governed by Zustand for lightweight, decoupled reactivity, paired with debounced auto-save (300-500ms) and immediate persistence on blur. The project adopts a decoupled modular directory layout (`components`, `editor`, `db`, `store`, `views`, `types`), isolating SQLite database access behind a swappable repository layer to enable zero-friction browser development alongside native desktop builds.

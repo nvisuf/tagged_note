@@ -1,0 +1,3 @@
+# UI Stack, Content Storage, and Dual Tagging Interaction
+
+We decided to use Tailwind CSS, shadcn/ui, and Lucide icons for a modular, customizable UI with first-class dark mode support, coupled with a repository abstraction supporting both browser SQLite-WASM and native Tauri SQLite. Block content is stored in a hybrid format (`content_json` for Tiptap editor fidelity and `content_text` for SQLite FTS5 search indexing). Tags support a dual-entry model: inline tags rendered within the text flow and block-level tags attached via the drag handle (displayed at the block header during development), where hovering any tag badge reveals a popover to inspect and edit its scoped properties.
