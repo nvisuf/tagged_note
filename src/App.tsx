@@ -6,10 +6,12 @@ import { TagManagerView } from './views/TagManagerView'
 import { QuerySearchView } from './views/QuerySearchView'
 import { useAppStore } from './store/useAppStore'
 import { createSqliteAdapter } from './db/sqlite-adapter'
+import { saveDatabaseToIndexedDB, loadDatabaseFromIndexedDB } from './db/storage'
 import { DocumentRepository } from './db/repositories/document-repo'
 import { BlockRepository } from './db/repositories/block-repo'
 import { TagRepository } from './db/repositories/tag-repo'
 import { QueryRepository } from './db/repositories/query-repo'
+import type { DatabaseAdapter } from './db/adapter'
 
 export default function App() {
   const {
@@ -28,6 +30,7 @@ export default function App() {
   const [isSaving] = useState(false)
 
   // Stable Repository references
+  const adapterRef = useRef<DatabaseAdapter | null>(null)
   const docRepoRef = useRef<DocumentRepository | null>(null)
   const blockRepoRef = useRef<BlockRepository | null>(null)
   const tagRepoRef = useRef<TagRepository | null>(null)
@@ -37,11 +40,30 @@ export default function App() {
   useEffect(() => {
     async function init() {
       try {
-        const adapter = await createSqliteAdapter({ inMemory: true })
-      const docRepo = new DocumentRepository(adapter)
-      const blockRepo = new BlockRepository(adapter)
-      const tagRepo = new TagRepository(adapter)
-      const queryRepo = new QueryRepository(adapter)
+        const isNode = typeof process !== 'undefined' && Boolean(process.versions?.node)
+        let initialData: Uint8Array | undefined = undefined
+
+        if (!isNode) {
+          const saved = await loadDatabaseFromIndexedDB()
+          if (saved && saved.byteLength > 0) {
+            initialData = saved
+          }
+        }
+
+        const adapter = await createSqliteAdapter({
+          initialData,
+          onPersist: (data) => {
+            saveDatabaseToIndexedDB(data).catch((err) =>
+              console.error('IndexedDB save failed:', err)
+            )
+          },
+        })
+
+        adapterRef.current = adapter
+        const docRepo = new DocumentRepository(adapter)
+        const blockRepo = new BlockRepository(adapter)
+        const tagRepo = new TagRepository(adapter)
+        const queryRepo = new QueryRepository(adapter)
 
       docRepoRef.current = docRepo
       blockRepoRef.current = blockRepo
@@ -121,7 +143,18 @@ export default function App() {
     }
   }
 
+    const handleBeforeUnload = () => {
+      if (adapterRef.current && 'persistNow' in adapterRef.current) {
+        (adapterRef.current as any).persistNow()
+      }
+    }
+    window.addEventListener('beforeunload', handleBeforeUnload)
+
     init()
+
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload)
+    }
   }, [])
 
   // Sync theme class to document element

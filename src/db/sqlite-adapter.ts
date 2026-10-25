@@ -4,25 +4,52 @@ import type { DatabaseAdapter } from './adapter'
 export interface SqliteAdapterOptions {
   inMemory?: boolean
   initialData?: Uint8Array
+  onPersist?: (data: Uint8Array) => void
 }
 
 export class SqliteAdapter implements DatabaseAdapter {
   private db: Database
+  private onPersist?: (data: Uint8Array) => void
+  private persistTimeout: any = null
 
-  constructor(db: Database) {
+  constructor(db: Database, onPersist?: (data: Uint8Array) => void) {
     this.db = db
+    this.onPersist = onPersist
   }
 
   execute(sql: string, params: any[] = []): void {
     if (params.length === 0) {
       this.db.run(sql)
-      return
+    } else {
+      const stmt = this.db.prepare(sql)
+      try {
+        stmt.run(params)
+      } finally {
+        stmt.free()
+      }
     }
-    const stmt = this.db.prepare(sql)
+    this.schedulePersist()
+  }
+
+  schedulePersist(): void {
+    if (!this.onPersist) return
+    if (this.persistTimeout) clearTimeout(this.persistTimeout)
+    this.persistTimeout = setTimeout(() => {
+      this.persistNow()
+    }, 200)
+  }
+
+  persistNow(): void {
+    if (!this.onPersist) return
+    if (this.persistTimeout) {
+      clearTimeout(this.persistTimeout)
+      this.persistTimeout = null
+    }
     try {
-      stmt.run(params)
-    } finally {
-      stmt.free()
+      const data = this.exportData()
+      this.onPersist(data)
+    } catch (err) {
+      console.error('Failed to export SQLite data:', err)
     }
   }
 
@@ -164,7 +191,7 @@ export async function createSqliteAdapter(options: SqliteAdapterOptions = {}): P
   // Apply schema
   db.run(SCHEMA_SQL)
 
-  return new SqliteAdapter(db)
+  return new SqliteAdapter(db, options.onPersist)
 }
 
 export type { DatabaseAdapter } from './adapter'

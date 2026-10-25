@@ -147,4 +147,40 @@ describe('SQLite Repositories Integration', () => {
     expect(relsForDante.length).toBe(1)
     expect(relsForDante[0].relation_name).toBe('哥哥')
   })
+
+  it('triggers onPersist on mutation and can restore state from exported binary', async () => {
+    let persistedBytes: Uint8Array | null = null
+    const adapter = await createSqliteAdapter({
+      inMemory: true,
+      onPersist: (data) => {
+        persistedBytes = data
+      },
+    })
+
+    const customTagRepo = new TagRepository(adapter)
+    customTagRepo.createTag({
+      id: 'tag_persistent',
+      name: '持久化标签',
+      icon: '💾',
+      color: '#10b981',
+    })
+
+    // Force flush
+    if ('persistNow' in adapter) {
+      (adapter as any).persistNow()
+    }
+
+    expect(persistedBytes).not.toBeNull()
+    expect(persistedBytes!.length).toBeGreaterThan(0)
+
+    // Re-hydrate a completely new database from the persisted bytes
+    const restoredAdapter = await createSqliteAdapter({
+      initialData: persistedBytes!,
+    })
+    const restoredTagRepo = new TagRepository(restoredAdapter)
+    const restoredTag = restoredTagRepo.getTag('tag_persistent')
+
+    expect(restoredTag).not.toBeNull()
+    expect(restoredTag?.name).toBe('持久化标签')
+  })
 })
