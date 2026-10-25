@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react'
 import { Tag as TagIcon, Plus, Trash2, ArrowRight, Share2, Layers } from 'lucide-react'
 import { Button } from '../components/ui/button'
+import { useAppStore } from '../store/useAppStore'
 import type { Tag, TagProperty, TagRelation, PropertyType } from '../types/domain'
 import type { TagRepository } from '../db/repositories/tag-repo'
 
@@ -14,6 +15,7 @@ export const TagManagerView: React.FC<TagManagerViewProps> = ({ tagRepo, onSelec
   const [selectedTagId, setSelectedTagId] = useState<string | null>(null)
   const [properties, setProperties] = useState<TagProperty[]>([])
   const [relations, setRelations] = useState<TagRelation[]>([])
+  const [isConfirmingDelete, setIsConfirmingDelete] = useState(false)
 
   // Form states
   const [newTagName, setNewTagName] = useState('')
@@ -28,6 +30,7 @@ export const TagManagerView: React.FC<TagManagerViewProps> = ({ tagRepo, onSelec
   const reloadTags = () => {
     const list = tagRepo.listTags()
     setTags(list)
+    useAppStore.getState().setTags(list)
     if (!selectedTagId && list.length > 0) {
       setSelectedTagId(list[0].id)
     }
@@ -44,6 +47,7 @@ export const TagManagerView: React.FC<TagManagerViewProps> = ({ tagRepo, onSelec
 
   useEffect(() => {
     if (selectedTagId) {
+      setIsConfirmingDelete(false)
       reloadSelectedTagDetails(selectedTagId)
       // Set initial relation target to another tag if available
       const otherTag = tags.find((t) => t.id !== selectedTagId)
@@ -70,9 +74,13 @@ export const TagManagerView: React.FC<TagManagerViewProps> = ({ tagRepo, onSelec
 
   const handleDeleteTag = (id: string) => {
     tagRepo.deleteTag(id)
-    const remaining = tags.filter((t) => t.id !== id)
+    const remaining = tagRepo.listTags()
     setTags(remaining)
-    setSelectedTagId(remaining.length > 0 ? remaining[0].id : null)
+    useAppStore.getState().setTags(remaining)
+    setIsConfirmingDelete(false)
+    if (selectedTagId === id) {
+      setSelectedTagId(remaining.length > 0 ? remaining[0].id : null)
+    }
   }
 
   const handleAddProperty = () => {
@@ -146,8 +154,11 @@ export const TagManagerView: React.FC<TagManagerViewProps> = ({ tagRepo, onSelec
             return (
               <div
                 key={t.id}
-                onClick={() => setSelectedTagId(t.id)}
-                className={`flex items-center justify-between px-3 py-2 rounded-lg text-xs cursor-pointer transition-colors ${
+                onClick={() => {
+                  setSelectedTagId(t.id)
+                  setIsConfirmingDelete(false)
+                }}
+                className={`group flex items-center justify-between px-3 py-2 rounded-lg text-xs cursor-pointer transition-colors ${
                   isSelected
                     ? 'bg-primary text-primary-foreground font-semibold shadow-sm'
                     : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground'
@@ -162,10 +173,11 @@ export const TagManagerView: React.FC<TagManagerViewProps> = ({ tagRepo, onSelec
                     e.stopPropagation()
                     handleDeleteTag(t.id)
                   }}
-                  className={`opacity-0 hover:opacity-100 p-1 rounded transition-opacity ${
+                  className={`opacity-0 group-hover:opacity-100 p-1 rounded transition-opacity ${
                     isSelected ? 'hover:text-destructive-foreground' : 'hover:text-destructive'
                   }`}
                   title="删除标签"
+                  data-testid={`delete-tag-${t.id}`}
                 >
                   <Trash2 className="w-3 h-3" />
                 </button>
@@ -189,17 +201,53 @@ export const TagManagerView: React.FC<TagManagerViewProps> = ({ tagRepo, onSelec
                 </div>
               </div>
 
-              {onSelectTagForQuery && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => onSelectTagForQuery(selectedTag.id)}
-                  className="gap-1.5 text-xs"
-                >
-                  <Layers className="w-3.5 h-3.5" />
-                  查看打标的 Blocks
-                </Button>
-              )}
+              <div className="flex items-center gap-2">
+                {onSelectTagForQuery && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => onSelectTagForQuery(selectedTag.id)}
+                    className="gap-1.5 text-xs"
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    查看打标的 Blocks
+                  </Button>
+                )}
+
+                {isConfirmingDelete ? (
+                  <div className="flex items-center gap-1.5 bg-destructive/10 border border-destructive/30 px-2 py-1 rounded-md animate-in fade-in duration-150">
+                    <span className="text-xs text-destructive font-medium">确认删除?</span>
+                    <Button
+                      variant="destructive"
+                      size="sm"
+                      onClick={() => handleDeleteTag(selectedTag.id)}
+                      className="h-7 px-2 text-xs"
+                      data-testid="confirm-delete-tag-btn"
+                    >
+                      确定
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setIsConfirmingDelete(false)}
+                      className="h-7 px-2 text-xs"
+                    >
+                      取消
+                    </Button>
+                  </div>
+                ) : (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setIsConfirmingDelete(true)}
+                    className="gap-1.5 text-xs text-destructive hover:text-destructive hover:bg-destructive/10 border-destructive/30"
+                    data-testid="delete-tag-btn"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    删除标签
+                  </Button>
+                )}
+              </div>
             </div>
 
             {/* Properties Management */}

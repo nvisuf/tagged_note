@@ -65,4 +65,34 @@ describe('TagManagerView Integration', () => {
 
     expect(screen.getAllByText(/弟弟/i).length).toBeGreaterThan(0)
   })
+
+  it('allows deleting a tag from the right editing panel with confirmation', () => {
+    render(<TagManagerView tagRepo={tagRepo} />)
+
+    // Select Dante
+    fireEvent.click(screen.getAllByText('但丁')[0])
+    expect(screen.getByText('UID: tag_dante')).toBeDefined()
+
+    // Click "删除标签" in editing pane
+    const deleteBtn = screen.getByTestId('delete-tag-btn')
+    fireEvent.click(deleteBtn)
+
+    // Confirm step appears
+    expect(screen.getByText('确认删除?')).toBeDefined()
+    const confirmBtn = screen.getByTestId('confirm-delete-tag-btn')
+    fireEvent.click(confirmBtn)
+
+    // Tag should be removed from repository and UI
+    expect(tagRepo.getTag('tag_dante')).toBeNull()
+    expect(screen.queryByText('UID: tag_dante')).toBeNull()
+  })
+
+  it('allows quick deleting a tag from the left list', () => {
+    render(<TagManagerView tagRepo={tagRepo} />)
+
+    const listDeleteBtn = screen.getByTestId('delete-tag-tag_dante')
+    fireEvent.click(listDeleteBtn)
+
+    expect(tagRepo.getTag('tag_dante')).toBeNull()
+  })
 })
