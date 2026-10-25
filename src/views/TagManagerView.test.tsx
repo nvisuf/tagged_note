@@ -95,4 +95,48 @@ describe('TagManagerView Integration', () => {
 
     expect(tagRepo.getTag('tag_dante')).toBeNull()
   })
+
+  it('allows editing property schema name and type', () => {
+    tagRepo.addTagProperty({ id: 'prop_weapon', tag_id: 'tag_vergil', name: '武器', type: 'text' })
+    render(<TagManagerView tagRepo={tagRepo} />)
+
+    // Select Vergil
+    fireEvent.click(screen.getAllByText('维吉尔')[0])
+    expect(screen.getByText('武器')).toBeDefined()
+
+    // Click edit property button
+    const editBtn = screen.getByTestId('edit-prop-prop_weapon')
+    fireEvent.click(editBtn)
+
+    // Change name to 专属武器 and type to range
+    const nameInput = screen.getByDisplayValue('武器')
+    fireEvent.change(nameInput, { target: { value: '专属武器' } })
+
+    const typeSelect = screen.getByTestId('edit-prop-type-prop_weapon')
+    fireEvent.change(typeSelect, { target: { value: 'range' } })
+
+    const saveBtn = screen.getByTestId('save-prop-prop_weapon')
+    fireEvent.click(saveBtn)
+
+    expect(screen.getByText('专属武器')).toBeDefined()
+    const updated = tagRepo.getTagProperties('tag_vergil').find(p => p.id === 'prop_weapon')
+    expect(updated?.name).toBe('专属武器')
+    expect(updated?.type).toBe('range')
+  })
+
+  it('allows deleting a tag property', () => {
+    tagRepo.addTagProperty({ id: 'prop_temp', tag_id: 'tag_vergil', name: '待删除属性', type: 'number' })
+    render(<TagManagerView tagRepo={tagRepo} />)
+
+    // Select Vergil
+    fireEvent.click(screen.getAllByText('维吉尔')[0])
+    expect(screen.getByText('待删除属性')).toBeDefined()
+
+    // Click delete property button
+    const deletePropBtn = screen.getByTestId('delete-prop-prop_temp')
+    fireEvent.click(deletePropBtn)
+
+    expect(screen.queryByText('待删除属性')).toBeNull()
+    expect(tagRepo.getTagProperties('tag_vergil').some(p => p.id === 'prop_temp')).toBe(false)
+  })
 })

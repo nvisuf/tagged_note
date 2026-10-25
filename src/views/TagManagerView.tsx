@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react'
-import { Tag as TagIcon, Plus, Trash2, ArrowRight, Share2, Layers } from 'lucide-react'
+import { Tag as TagIcon, Plus, Trash2, ArrowRight, Share2, Layers, Edit2, Check, X } from 'lucide-react'
 import { Button } from '../components/ui/button'
 import { useAppStore } from '../store/useAppStore'
 import type { Tag, TagProperty, TagRelation, PropertyType } from '../types/domain'
@@ -16,6 +16,11 @@ export const TagManagerView: React.FC<TagManagerViewProps> = ({ tagRepo, onSelec
   const [properties, setProperties] = useState<TagProperty[]>([])
   const [relations, setRelations] = useState<TagRelation[]>([])
   const [isConfirmingDelete, setIsConfirmingDelete] = useState(false)
+
+  // Property editing states
+  const [editingPropId, setEditingPropId] = useState<string | null>(null)
+  const [editingPropName, setEditingPropName] = useState('')
+  const [editingPropType, setEditingPropType] = useState<PropertyType>('text')
 
   // Form states
   const [newTagName, setNewTagName] = useState('')
@@ -48,6 +53,7 @@ export const TagManagerView: React.FC<TagManagerViewProps> = ({ tagRepo, onSelec
   useEffect(() => {
     if (selectedTagId) {
       setIsConfirmingDelete(false)
+      setEditingPropId(null)
       reloadSelectedTagDetails(selectedTagId)
       // Set initial relation target to another tag if available
       const otherTag = tags.find((t) => t.id !== selectedTagId)
@@ -96,6 +102,27 @@ export const TagManagerView: React.FC<TagManagerViewProps> = ({ tagRepo, onSelec
     reloadSelectedTagDetails(selectedTagId)
   }
 
+  const startEditProperty = (p: TagProperty) => {
+    setEditingPropId(p.id)
+    setEditingPropName(p.name)
+    setEditingPropType(p.type)
+  }
+
+  const handleSavePropertySchema = (propId: string) => {
+    if (!editingPropName.trim()) return
+    tagRepo.updateTagProperty(propId, {
+      name: editingPropName.trim(),
+      type: editingPropType,
+    })
+    setEditingPropId(null)
+    if (selectedTagId) reloadSelectedTagDetails(selectedTagId)
+  }
+
+  const handleDeleteProperty = (propId: string) => {
+    tagRepo.deleteTagProperty(propId)
+    if (selectedTagId) reloadSelectedTagDetails(selectedTagId)
+  }
+
   const handleAddRelation = () => {
     if (!selectedTagId || !newRelName.trim()) return
     const targetId = newRelTargetId || (tags.find((t) => t.id !== selectedTagId)?.id)
@@ -114,6 +141,11 @@ export const TagManagerView: React.FC<TagManagerViewProps> = ({ tagRepo, onSelec
     setNewRelName('')
     setNewRelInverse('')
     reloadSelectedTagDetails(selectedTagId)
+  }
+
+  const handleDeleteRelation = (relId: string) => {
+    tagRepo.deleteTagRelation(relId)
+    if (selectedTagId) reloadSelectedTagDetails(selectedTagId)
   }
 
   return (
@@ -291,19 +323,91 @@ export const TagManagerView: React.FC<TagManagerViewProps> = ({ tagRepo, onSelec
                       暂未添加属性，打上此标签的 Block 将仅有标签无字段
                     </div>
                   ) : (
-                    properties.map((p) => (
-                      <div
-                        key={p.id}
-                        className="flex items-center justify-between px-3 py-2 bg-background border border-border rounded text-xs"
-                      >
-                        <div className="flex items-center gap-2">
-                          <span className="font-medium text-foreground">{p.name}</span>
-                          <span className="px-1.5 py-0.5 rounded bg-muted text-[10px] text-muted-foreground font-mono">
-                            {p.type}
-                          </span>
+                    properties.map((p) => {
+                      const isEditing = editingPropId === p.id
+
+                      if (isEditing) {
+                        return (
+                          <div
+                            key={p.id}
+                            className="flex items-center gap-2 px-3 py-2 bg-background border border-primary/50 rounded-lg text-xs animate-in fade-in duration-100"
+                          >
+                            <input
+                              type="text"
+                              value={editingPropName}
+                              onChange={(e) => setEditingPropName(e.target.value)}
+                              className="flex-1 h-7 px-2 bg-muted/40 border border-input rounded text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+                              placeholder="属性名称"
+                              autoFocus
+                              data-testid={`edit-prop-name-${p.id}`}
+                            />
+                            <select
+                              value={editingPropType}
+                              onChange={(e) => setEditingPropType(e.target.value as PropertyType)}
+                              className="h-7 px-2 bg-muted/40 border border-input rounded text-xs focus:outline-none"
+                              data-testid={`edit-prop-type-${p.id}`}
+                            >
+                              <option value="text">文本 (Text)</option>
+                              <option value="number">数字 (Number)</option>
+                              <option value="range">范围/区间 (Range)</option>
+                              <option value="select">下拉单选 (Select)</option>
+                              <option value="tag_ref">引用 Tag (Relation)</option>
+                            </select>
+                            <Button
+                              size="sm"
+                              onClick={() => handleSavePropertySchema(p.id)}
+                              className="h-7 px-2 text-xs gap-1"
+                              data-testid={`save-prop-${p.id}`}
+                            >
+                              <Check className="w-3 h-3" />
+                              保存
+                            </Button>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => setEditingPropId(null)}
+                              className="h-7 px-2 text-xs"
+                            >
+                              <X className="w-3 h-3" />
+                              取消
+                            </Button>
+                          </div>
+                        )
+                      }
+
+                      return (
+                        <div
+                          key={p.id}
+                          className="group flex items-center justify-between px-3 py-2 bg-background border border-border rounded-lg text-xs hover:border-muted-foreground/30 transition-colors"
+                        >
+                          <div className="flex items-center gap-2">
+                            <span className="font-medium text-foreground">{p.name}</span>
+                            <span className="px-1.5 py-0.5 rounded bg-muted text-[10px] text-muted-foreground font-mono">
+                              {p.type}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                            <button
+                              onClick={() => startEditProperty(p)}
+                              className="p-1 rounded text-muted-foreground hover:text-foreground hover:bg-muted"
+                              title="修改属性名称与 Schema 类型"
+                              data-testid={`edit-prop-${p.id}`}
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              onClick={() => handleDeleteProperty(p.id)}
+                              className="p-1 rounded text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+                              title="删除此属性"
+                              data-testid={`delete-prop-${p.id}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         </div>
-                      </div>
-                    ))
+                      )
+                    })
                   )}
                 </div>
               </div>
@@ -376,7 +480,7 @@ export const TagManagerView: React.FC<TagManagerViewProps> = ({ tagRepo, onSelec
                       return (
                         <div
                           key={`${r.id}-${r.relation_name}-${r.target_tag_id}-${idx}`}
-                          className="flex items-center justify-between px-3 py-2 bg-background border border-border rounded text-xs"
+                          className="group flex items-center justify-between px-3 py-2 bg-background border border-border rounded-lg text-xs hover:border-muted-foreground/30 transition-colors"
                         >
                           <div className="flex items-center gap-2">
                             <span className="font-semibold text-emerald-500">{selectedTag.name}</span>
@@ -393,6 +497,15 @@ export const TagManagerView: React.FC<TagManagerViewProps> = ({ tagRepo, onSelec
                               </span>
                             )}
                           </div>
+
+                          <button
+                            onClick={() => handleDeleteRelation(r.id)}
+                            className="opacity-0 group-hover:opacity-100 p-1 rounded text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-opacity"
+                            title="删除此关系连线"
+                            data-testid={`delete-rel-${r.id}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         </div>
                       )
                     })

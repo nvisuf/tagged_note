@@ -82,6 +82,30 @@ export class TagRepository {
     )
   }
 
+  updateTagProperty(id: string, updates: Partial<Pick<TagProperty, 'name' | 'type' | 'options_json'>>): TagProperty | null {
+    const existing = this.db.queryOne<TagProperty>(
+      `SELECT id, tag_id, name, type, options_json FROM tag_properties WHERE id = ?`,
+      [id]
+    )
+    if (!existing) return null
+
+    const newName = updates.name ?? existing.name
+    const newType = updates.type ?? existing.type
+    const newOptions = updates.options_json !== undefined ? updates.options_json : existing.options_json
+
+    this.db.execute(
+      `UPDATE tag_properties SET name = ?, type = ?, options_json = ? WHERE id = ?`,
+      [newName, newType, newOptions ?? null, id]
+    )
+
+    return { ...existing, name: newName, type: newType, options_json: newOptions }
+  }
+
+  deleteTagProperty(id: string): void {
+    this.db.execute(`DELETE FROM block_tag_values WHERE property_id = ?`, [id])
+    this.db.execute(`DELETE FROM tag_properties WHERE id = ?`, [id])
+  }
+
   // Block Tag associations
   setBlockTags(blockId: string, tagIds: string[]): void {
     this.db.execute(`DELETE FROM block_tags WHERE block_id = ?`, [blockId])
@@ -191,5 +215,9 @@ export class TagRepository {
     })
 
     return [...forward, ...reverse]
+  }
+
+  deleteTagRelation(id: string): void {
+    this.db.execute(`DELETE FROM tag_relations WHERE id = ?`, [id])
   }
 }
