@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import type { Document, Tag } from '../types/domain'
 
-export type ActiveView = 'editor' | 'tags' | 'search'
+export type ActiveView = 'editor' | 'tags' | 'search' | 'trash'
 export type ThemeMode = 'light' | 'dark'
 
 interface AppState {
@@ -10,12 +10,17 @@ interface AppState {
   theme: ThemeMode
   documents: Document[]
   tags: Tag[]
+  selectedTagId: string | null
   selectedBlockIds: string[]
+  isSidebarCollapsed: boolean
 
   setActiveView: (view: ActiveView) => void
   setActiveDocumentId: (id: string | null) => void
+  setSelectedTagId: (tagId: string | null) => void
   setTheme: (theme: ThemeMode) => void
   toggleTheme: () => void
+  toggleSidebar: () => void
+  setSidebarCollapsed: (collapsed: boolean) => void
   setDocuments: (docs: Document[]) => void
   addDocument: (doc: Document) => void
   removeDocument: (id: string) => void
@@ -29,10 +34,13 @@ export const useAppStore = create<AppState>((set) => ({
   theme: 'dark', // default to dark mode as requested in plan
   documents: [],
   tags: [],
+  selectedTagId: null,
   selectedBlockIds: [],
+  isSidebarCollapsed: false,
 
   setActiveView: (view) => set({ activeView: view }),
   setActiveDocumentId: (id) => set({ activeDocumentId: id, activeView: 'editor' }),
+  setSelectedTagId: (tagId) => set({ selectedTagId: tagId }),
   setTheme: (theme) => {
     if (typeof document !== 'undefined') {
       if (theme === 'dark') {
@@ -54,6 +62,8 @@ export const useAppStore = create<AppState>((set) => ({
     }
     return { theme: nextTheme }
   }),
+  toggleSidebar: () => set((state) => ({ isSidebarCollapsed: !state.isSidebarCollapsed })),
+  setSidebarCollapsed: (isSidebarCollapsed) => set({ isSidebarCollapsed }),
   setDocuments: (documents) => set({ documents }),
   addDocument: (doc) => set((state) => ({ documents: [doc, ...state.documents] })),
   removeDocument: (id) => set((state) => ({

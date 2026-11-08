@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react'
-import { GripVertical, Plus, Trash2, Tag, Heading1, Heading2, CheckSquare, AlignLeft } from 'lucide-react'
+import { GripVertical, Plus, Trash2, Tag, Heading1, Heading2, Heading3, CheckSquare, AlignLeft } from 'lucide-react'
 import type { BlockType } from '../../types/domain'
 
 interface DragHandleProps {
@@ -81,6 +81,14 @@ export const DragHandle: React.FC<DragHandleProps> = ({
           >
             <Heading2 className="w-3.5 h-3.5 text-blue-400" />
             <span>二级标题 (H2)</span>
+          </button>
+
+          <button
+            onClick={() => { onTypeChange('heading3'); setIsOpen(false); }}
+            className="w-full flex items-center gap-2 px-2 py-1.5 rounded hover:bg-accent hover:text-accent-foreground text-left"
+          >
+            <Heading3 className="w-3.5 h-3.5 text-blue-300" />
+            <span>三级标题 (H3)</span>
           </button>
 
           <button

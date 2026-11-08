@@ -1,6 +1,7 @@
 import React from 'react'
 import { useAppStore } from '../../store/useAppStore'
-import { Tag, Search, FileText } from 'lucide-react'
+import { Tag, Search, FileText, PanelLeft } from 'lucide-react'
+import { Button } from '../ui/button'
 
 interface HeaderProps {
   onTitleChange?: (newTitle: string) => void
@@ -8,12 +9,24 @@ interface HeaderProps {
 }
 
 export const Header: React.FC<HeaderProps> = ({ onTitleChange, isSaving }) => {
-  const { activeView, activeDocumentId, documents } = useAppStore()
+  const { activeView, activeDocumentId, documents, isSidebarCollapsed, toggleSidebar } = useAppStore()
   const activeDoc = documents.find((d) => d.id === activeDocumentId)
 
   return (
     <header className="h-14 border-b border-border bg-background px-6 flex items-center justify-between">
       <div className="flex items-center gap-3 flex-1 max-w-xl">
+        {isSidebarCollapsed && (
+          <Button
+            variant="ghost"
+            size="icon"
+            data-testid="sidebar-expand-btn"
+            onClick={toggleSidebar}
+            title="展开侧边栏"
+            className="h-8 w-8 -ml-2 text-muted-foreground hover:text-foreground shrink-0"
+          >
+            <PanelLeft className="w-4 h-4" />
+          </Button>
+        )}
         {activeView === 'editor' && activeDoc ? (
           <div className="flex items-center gap-2 w-full">
             <FileText className="w-5 h-5 text-muted-foreground shrink-0" />

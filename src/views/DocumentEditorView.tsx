@@ -7,7 +7,7 @@ import { splitBlockContent, mergeBlockContents, generateBlockId } from '../edito
 import { useAutoSave } from '../editor/hooks/useAutoSave'
 import { Button } from '../components/ui/button'
 import { Layers, Trash2, Plus } from 'lucide-react'
-import type { Block, Tag, TagProperty, BlockTagValue } from '../types/domain'
+import type { Block, Tag, TagProperty, BlockTagValue, TagPreset } from '../types/domain'
 import type { BlockRepository } from '../db/repositories/block-repo'
 import type { TagRepository } from '../db/repositories/tag-repo'
 import type { QueryRepository } from '../db/repositories/query-repo'
@@ -29,12 +29,14 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
   tagRepo,
   queryRepo,
   onNavigateToDocument,
+  onTagClick,
 }) => {
   const [blocks, setBlocks] = useState<Block[]>([])
   const [blockTagsMap, setBlockTagsMap] = useState<Record<string, string[]>>({})
   const [tagDefinitions, setTagDefinitions] = useState<Record<string, Tag>>({})
   const [tagPropsMap, setTagPropsMap] = useState<Record<string, TagProperty[]>>({})
   const [blockValuesMap, setBlockValuesMap] = useState<Record<string, BlockTagValue[]>>({})
+  const [presets, setPresets] = useState<TagPreset[]>([])
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [focusedBlockId, setFocusedBlockId] = useState<string | null>(null)
   const [activeTagModalBlockId, setActiveTagModalBlockId] = useState<string | null>(null)
@@ -64,10 +66,27 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
     }
     setBlockTagsMap(tagMap)
     setBlockValuesMap(valMap)
+    setPresets(tagRepo.listAllPresets())
 
     // Load backlinks if title exists
     if (queryRepo && documentTitle) {
-      const found = queryRepo.findBacklinks(documentTitle)
+      const allTagsList = tagRepo.listTags()
+      const allPresetsList = tagRepo.listAllPresets()
+      const matchedTag = allTagsList.find(
+        (t) =>
+          t.name.toLowerCase() === documentTitle.toLowerCase() ||
+          t.id.toLowerCase() === documentTitle.toLowerCase()
+      )
+      const matchedPreset = allPresetsList.find(
+        (p) =>
+          p.name.toLowerCase() === documentTitle.toLowerCase() ||
+          p.id.toLowerCase() === documentTitle.toLowerCase()
+      )
+      const found = queryRepo.findBacklinks(
+        documentTitle,
+        matchedTag?.id,
+        matchedPreset?.id
+      )
       setBacklinks(found.filter((b) => b.document_id !== documentId))
     }
   }, [documentId, documentTitle, blockRepo, tagRepo, queryRepo])
@@ -235,6 +254,47 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
     setBlockTagsMap((prev) => ({ ...prev, [blockId]: updated }))
   }
 
+  const handleSelectPresetForBlock = (blockId: string, preset: TagPreset) => {
+    // 1. Ensure the host tag is attached to block
+    const current = blockTagsMap[blockId] || []
+    if (!current.includes(preset.tag_id)) {
+      const updated = [...current, preset.tag_id]
+      tagRepo.setBlockTags(blockId, updated)
+      setBlockTagsMap((prev) => ({ ...prev, [blockId]: updated }))
+    }
+
+    // 2. Batch apply all preset values
+    const recordsToUpdate: BlockTagValue[] = []
+    for (const [propId, val] of Object.entries(preset.preset_values)) {
+      if (val === undefined || val === null || val === '') continue
+      const record: BlockTagValue = {
+        block_id: blockId,
+        tag_id: preset.tag_id,
+        property_id: propId,
+        val_json: JSON.stringify(val),
+        val_num_min: typeof val === 'number' ? val : undefined,
+        val_num_max: typeof val === 'number' ? val : undefined,
+      }
+      tagRepo.setBlockTagValue(record)
+      recordsToUpdate.push(record)
+    }
+
+    // 3. Update in-memory state
+    if (recordsToUpdate.length > 0) {
+      setBlockValuesMap((prev) => {
+        const blockVals = prev[blockId] || []
+        const updatedPropIds = new Set(recordsToUpdate.map((r) => r.property_id))
+        const remaining = blockVals.filter(
+          (v) => !(v.tag_id === preset.tag_id && updatedPropIds.has(v.property_id))
+        )
+        return {
+          ...prev,
+          [blockId]: [...remaining, ...recordsToUpdate],
+        }
+      })
+    }
+  }
+
   const handleCreateAndAttachTag = (blockId: string, name: string) => {
     const tagId = `tag_${Date.now().toString(36)}`
     const newTag = tagRepo.createTag({ id: tagId, name, icon: '🏷️' })
@@ -261,6 +321,26 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
     numMin?: number,
     numMax?: number
   ) => {
+    const isValEmpty =
+      val === undefined ||
+      val === null ||
+      val === '' ||
+      (typeof val === 'number' && isNaN(val)) ||
+      (typeof val === 'object' && val !== null && 'min' in val && val.min === undefined && val.max === undefined)
+
+    if (isValEmpty) {
+      tagRepo.deleteBlockTagValue(blockId, tagId, propertyId)
+      setBlockValuesMap((prev) => {
+        const blockVals = prev[blockId] || []
+        const filtered = blockVals.filter((v) => !(v.tag_id === tagId && v.property_id === propertyId))
+        return {
+          ...prev,
+          [blockId]: filtered,
+        }
+      })
+      return
+    }
+
     const record: BlockTagValue = {
       block_id: blockId,
       tag_id: tagId,
@@ -347,13 +427,8 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
               {tagIds.length > 0 && (
                 <div className="ml-16 flex flex-wrap gap-1.5 mb-2">
                   {tagIds.map((tagId) => {
-                    const tagDef = tagDefinitions[tagId] || {
-                      id: tagId,
-                      name: tagId,
-                      icon: '🏷️',
-                      created_at: 0,
-                      updated_at: 0,
-                    }
+                    const tagDef = tagDefinitions[tagId]
+                    if (!tagDef) return null
                     const props = tagPropsMap[tagId] || []
                     const tagVals = blockVals.filter((v) => v.tag_id === tagId)
 
@@ -363,6 +438,9 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
                         tag={tagDef}
                         properties={props}
                         values={tagVals}
+                        presets={presets}
+                        allTags={Object.values(tagDefinitions)}
+                        onNavigateToTag={onTagClick}
                         onUpdateValue={(propId, val, numMin, numMax) =>
                           handleUpdatePropertyValue(block.id, tagId, propId, val, numMin, numMax)
                         }
@@ -388,8 +466,10 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
       {activeTagModalBlockId && (
         <TagAutocompleteModal
           existingTags={Object.values(tagDefinitions)}
+          presets={presets}
           currentTagIds={blockTagsMap[activeTagModalBlockId] || []}
           onSelectTag={(t) => handleSelectTagForBlock(activeTagModalBlockId, t)}
+          onSelectPreset={(p) => handleSelectPresetForBlock(activeTagModalBlockId, p)}
           onCreateTag={(name) => handleCreateAndAttachTag(activeTagModalBlockId, name)}
           onClose={() => setActiveTagModalBlockId(null)}
         />

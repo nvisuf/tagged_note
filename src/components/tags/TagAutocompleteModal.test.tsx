@@ -1,0 +1,88 @@
+import { render, screen, fireEvent } from '@testing-library/react'
+import { describe, it, expect, vi } from 'vitest'
+import { TagAutocompleteModal } from './TagAutocompleteModal'
+import type { Tag, TagPreset } from '../../types/domain'
+
+describe('TagAutocompleteModal with Presets', () => {
+  const mockTags: Tag[] = [
+    {
+      id: 'tag_vergil',
+      name: '维吉尔',
+      icon: '🗡️',
+      created_at: 1000,
+      updated_at: 1000,
+    },
+    {
+      id: 'tag_dante',
+      name: '但丁',
+      icon: '🔫',
+      created_at: 1000,
+      updated_at: 1000,
+    },
+  ]
+
+  const mockPresets: TagPreset[] = [
+    {
+      id: 'preset_3v',
+      tag_id: 'tag_vergil',
+      name: '3v',
+      icon: '⚡',
+      preset_values: { prop_franchise: 'dmc3' },
+      created_at: 1000,
+      updated_at: 1000,
+    },
+  ]
+
+  it('renders presets and base tags, and triggers onSelectPreset on click', () => {
+    const onSelectTag = vi.fn()
+    const onSelectPreset = vi.fn()
+    const onClose = vi.fn()
+
+    render(
+      <TagAutocompleteModal
+        existingTags={mockTags}
+        presets={mockPresets}
+        currentTagIds={[]}
+        onSelectTag={onSelectTag}
+        onSelectPreset={onSelectPreset}
+        onCreateTag={vi.fn()}
+        onClose={onClose}
+      />
+    )
+
+    // Preset should be listed
+    expect(screen.getByText('#3v')).toBeDefined()
+    expect(screen.getByText('dmc3')).toBeDefined()
+    expect(screen.getByText('维吉尔')).toBeDefined()
+
+    // Click preset
+    fireEvent.click(screen.getByTestId('select-preset-3v'))
+
+    expect(onSelectPreset).toHaveBeenCalledWith(mockPresets[0])
+    expect(onClose).toHaveBeenCalled()
+  })
+
+  it('filters presets and tags according to search query', () => {
+    const onSelectPreset = vi.fn()
+
+    render(
+      <TagAutocompleteModal
+        existingTags={mockTags}
+        presets={mockPresets}
+        currentTagIds={[]}
+        onSelectTag={vi.fn()}
+        onSelectPreset={onSelectPreset}
+        onCreateTag={vi.fn()}
+        onClose={vi.fn()}
+      />
+    )
+
+    const searchInput = screen.getByPlaceholderText(/搜索标签或快捷别名/i)
+    fireEvent.change(searchInput, { target: { value: '3v' } })
+
+    expect(screen.getByText('#3v')).toBeDefined()
+    // '但丁' should be filtered out
+    expect(screen.queryByText('但丁')).toBeNull()
+  })
+})
+

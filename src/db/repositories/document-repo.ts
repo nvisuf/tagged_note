@@ -21,17 +21,31 @@ export class DocumentRepository {
     return doc
   }
 
-  getDocument(id: string): Document | null {
-    return this.db.queryOne<Document>(
-      `SELECT id, title, created_at, updated_at FROM documents WHERE id = ?`,
-      [id]
-    )
+  getDocument(id: string, includeTrashed = false): Document | null {
+    const sql = includeTrashed
+      ? `SELECT id, title, created_at, updated_at, deleted_at FROM documents WHERE id = ?`
+      : `SELECT id, title, created_at, updated_at, deleted_at FROM documents WHERE id = ? AND deleted_at IS NULL`
+    return this.db.queryOne<Document>(sql, [id])
   }
 
   listDocuments(): Document[] {
     return this.db.query<Document>(
-      `SELECT id, title, created_at, updated_at FROM documents ORDER BY updated_at DESC`
+      `SELECT id, title, created_at, updated_at, deleted_at FROM documents WHERE deleted_at IS NULL ORDER BY updated_at DESC`
     )
+  }
+
+  listTrashedDocuments(): Document[] {
+    return this.db.query<Document>(
+      `SELECT id, title, created_at, updated_at, deleted_at FROM documents WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC`
+    )
+  }
+
+  trashDocument(id: string): void {
+    this.db.execute(`UPDATE documents SET deleted_at = ? WHERE id = ?`, [Date.now(), id])
+  }
+
+  restoreDocument(id: string): void {
+    this.db.execute(`UPDATE documents SET deleted_at = NULL WHERE id = ?`, [id])
   }
 
   updateDocument(id: string, updates: Partial<Pick<Document, 'title'>>): Document | null {
@@ -51,5 +65,9 @@ export class DocumentRepository {
 
   deleteDocument(id: string): void {
     this.db.execute(`DELETE FROM documents WHERE id = ?`, [id])
+  }
+
+  clearTrashDocuments(): void {
+    this.db.execute(`DELETE FROM documents WHERE deleted_at IS NOT NULL`)
   }
 }

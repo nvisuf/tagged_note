@@ -1,23 +1,174 @@
 import React, { useState } from 'react'
 import { TagPropertyPopover } from './TagPropertyPopover'
-import type { Tag, TagProperty, BlockTagValue } from '../../types/domain'
+import type { Tag, TagProperty, BlockTagValue, TagPreset } from '../../types/domain'
+import { parseOptionsConfig } from '../../types/domain'
 
 interface TagBadgeProps {
   tag: Tag
   properties?: TagProperty[]
   values?: BlockTagValue[]
+  presets?: TagPreset[]
+  allTags?: Tag[]
+  onNavigateToTag?: (tagId: string) => void
   onUpdateValue?: (propertyId: string, rawVal: any, numMin?: number, numMax?: number) => void
   onRemove?: () => void
+}
+
+function formatPropertyValue(val: any): string {
+  if (val === null || val === undefined || val === '') {
+    return ''
+  }
+  if (typeof val === 'string' || typeof val === 'number') {
+    return String(val)
+  }
+  if (Array.isArray(val)) {
+    return val.map(formatPropertyValue).filter(Boolean).join(', ')
+  }
+  if (typeof val === 'object') {
+    // Range object format
+    if ('min' in val || 'max' in val) {
+      if (val.min !== undefined && val.max !== undefined) {
+        return val.min === val.max ? String(val.min) : `${val.min}-${val.max}`
+      }
+      if (val.min !== undefined) return `>=${val.min}`
+      if (val.max !== undefined) return `<=${val.max}`
+    }
+    // Select option object format
+    if ('value' in val) {
+      return formatPropertyValue(val.value)
+    }
+    try {
+      return JSON.stringify(val)
+    } catch {
+      return String(val)
+    }
+  }
+  return String(val)
 }
 
 export const TagBadge: React.FC<TagBadgeProps> = ({
   tag,
   properties = [],
   values = [],
+  presets = [],
+  allTags = [],
+  onNavigateToTag,
   onUpdateValue,
   onRemove,
 }) => {
   const [isOpen, setIsOpen] = useState(false)
+
+  // Check if current block tag values match any shortcut preset
+  const matchingPresets = presets.filter((p) => {
+    if (p.tag_id !== tag.id) return false
+    const presetEntries = Object.entries(p.preset_values)
+    if (presetEntries.length === 0) return false
+    return presetEntries.every(([propId, val]) => {
+      // Must be an active property attached to this tag
+      if (!properties.some((prop) => prop.id === propId)) return false
+      const v = values.find((item) => item.property_id === propId)
+      if (!v) return false
+      try {
+        const parsed = JSON.parse(v.val_json)
+        return JSON.stringify(parsed) === JSON.stringify(val)
+      } catch {
+        return v.val_json === String(val)
+      }
+    })
+  })
+
+  // Pick the most specific matching preset (with greatest number of configured values)
+  const matchedPreset = matchingPresets.sort(
+    (a, b) => Object.keys(b.preset_values).length - Object.keys(a.preset_values).length
+  )[0]
+
+  // Determine modified values to display
+  // 1. Defaults: from matchedPreset if matched, otherwise from property definition
+  const defaultValues: Record<string, any> = {}
+  for (const prop of properties) {
+    if (matchedPreset && matchedPreset.preset_values && prop.id in matchedPreset.preset_values) {
+      defaultValues[prop.id] = matchedPreset.preset_values[prop.id]
+    } else {
+      const optConfig = parseOptionsConfig(prop.options_json)
+      if (optConfig.useDefaultValue && optConfig.defaultValue !== undefined && optConfig.defaultValue !== '') {
+        defaultValues[prop.id] = optConfig.defaultValue
+      }
+    }
+  }
+
+  // 2. Identify properties whose block value is set and differs from the default
+  const modifiedValueStrings: string[] = []
+
+  const checkAndAddValue = (prop: TagProperty, valJson?: string) => {
+    if (!valJson) return
+    let parsedVal: any
+    try {
+      parsedVal = JSON.parse(valJson)
+    } catch {
+      parsedVal = valJson
+    }
+
+    if (parsedVal === null || parsedVal === undefined || parsedVal === '') return
+
+    const actualVal =
+      typeof parsedVal === 'object' && parsedVal !== null && 'value' in parsedVal && !('min' in parsedVal)
+        ? parsedVal.value
+        : parsedVal
+
+    if (actualVal === null || actualVal === undefined || actualVal === '') return
+
+    // If property has predefined options (select/multi_select), verify that the value is still in the options!
+    if (prop.type === 'select' || prop.type === 'multi_select') {
+      const optConfig = parseOptionsConfig(prop.options_json)
+      if (optConfig.options.length > 0) {
+        if (Array.isArray(actualVal)) {
+          const validSelected = actualVal.filter((v) => optConfig.options.some((o) => o.value === v))
+          if (validSelected.length === 0) return
+        } else {
+          const isValid = optConfig.options.some((o) => o.value === actualVal)
+          if (!isValid) return
+        }
+      }
+    }
+
+    const defVal = defaultValues[prop.id]
+
+    const isSameAsDefault =
+      defVal !== undefined &&
+      (JSON.stringify(actualVal) === JSON.stringify(defVal) || String(actualVal) === String(defVal))
+
+    if (!isSameAsDefault) {
+      if (prop.type === 'tag_ref') {
+        if (typeof actualVal === 'object' && actualVal !== null && actualVal.preset_id) {
+          const refPreset = presets.find((p) => p.id === actualVal.preset_id)
+          const formatted = refPreset ? refPreset.name : (actualVal.name || actualVal.preset_id)
+          if (formatted) {
+            modifiedValueStrings.push(`⚡${formatted}`)
+          }
+        } else {
+          const rawTagId =
+            typeof actualVal === 'object' && actualVal !== null
+              ? actualVal.tag_id || actualVal.value
+              : actualVal
+          const refTag = allTags.find((t) => t.id === rawTagId || t.name === rawTagId)
+          const formatted = refTag ? refTag.name : formatPropertyValue(rawTagId)
+          if (formatted) {
+            modifiedValueStrings.push(formatted)
+          }
+        }
+      } else {
+        const formatted = formatPropertyValue(actualVal)
+        if (formatted) {
+          modifiedValueStrings.push(formatted)
+        }
+      }
+    }
+  }
+
+  for (const prop of properties) {
+    const valObj = values.find((v) => v.property_id === prop.id)
+    checkAndAddValue(prop, valObj?.val_json)
+  }
 
   return (
     <div className="relative inline-block select-none">
@@ -25,11 +176,33 @@ export const TagBadge: React.FC<TagBadgeProps> = ({
         data-testid={`tag-badge-${tag.id}`}
         onClick={() => setIsOpen(!isOpen)}
         className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium bg-blue-500/10 text-blue-500 hover:bg-blue-500/20 border border-blue-500/30 transition-all cursor-pointer"
-        style={tag.color ? { color: tag.color, borderColor: `${tag.color}40`, backgroundColor: `${tag.color}15` } : undefined}
+        style={
+          matchedPreset?.color
+            ? { color: matchedPreset.color, borderColor: `${matchedPreset.color}40`, backgroundColor: `${matchedPreset.color}15` }
+            : tag.color
+            ? { color: tag.color, borderColor: `${tag.color}40`, backgroundColor: `${tag.color}15` }
+            : undefined
+        }
       >
-        <span className="opacity-60">#</span>
-        {tag.icon && <span>{tag.icon}</span>}
-        <span>{tag.name}</span>
+        {matchedPreset ? (
+          <span className="inline-flex items-center gap-1 font-semibold text-amber-500">
+            <span>{matchedPreset.icon || '⚡'}</span>
+            <span>{matchedPreset.name}</span>
+            <span className="text-[10px] opacity-75 font-normal text-muted-foreground">({tag.name})</span>
+          </span>
+        ) : (
+          <>
+            {tag.icon && <span>{tag.icon}</span>}
+            <span>{tag.name}</span>
+          </>
+        )}
+
+        {modifiedValueStrings.map((valStr, idx) => (
+          <React.Fragment key={idx}>
+            <span className="opacity-40 font-normal">|</span>
+            <span className="font-normal opacity-90">{valStr}</span>
+          </React.Fragment>
+        ))}
       </button>
 
       {isOpen && (
@@ -37,6 +210,9 @@ export const TagBadge: React.FC<TagBadgeProps> = ({
           tag={tag}
           properties={properties}
           values={values}
+          allTags={allTags}
+          presets={presets}
+          onNavigateToTag={onNavigateToTag}
           onUpdateValue={(propId, val, numMin, numMax) => {
             onUpdateValue?.(propId, val, numMin, numMax)
           }}

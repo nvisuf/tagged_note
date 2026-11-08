@@ -1,5 +1,5 @@
 import React from 'react'
-import { FileText, Tag, Search, Plus, Moon, Sun, Trash2 } from 'lucide-react'
+import { FileText, Tag, Search, Plus, Moon, Sun, Trash2, PanelLeftClose } from 'lucide-react'
 import { useAppStore } from '../../store/useAppStore'
 import { Button } from '../ui/button'
 
@@ -17,24 +17,32 @@ export const Sidebar: React.FC<SidebarProps> = ({ onCreateDocument, onDeleteDocu
     documents,
     theme,
     toggleTheme,
+    isSidebarCollapsed,
+    toggleSidebar,
   } = useAppStore()
 
   return (
-    <aside className="w-64 h-screen border-r border-border bg-card flex flex-col select-none">
-      {/* App Branding */}
-      <div className="p-4 border-b border-border flex items-center justify-between">
-        <div className="flex items-center gap-2">
+    <aside
+      data-testid="sidebar"
+      className={`h-screen border-r border-border bg-card flex flex-col select-none transition-all duration-200 ease-in-out shrink-0 overflow-hidden ${
+        isSidebarCollapsed ? 'w-0 border-r-0' : 'w-64'
+      }`}
+    >
+      {/* App Branding & Collapse Button */}
+      <div className="p-4 border-b border-border flex items-center justify-between min-w-[16rem]">
+        <div className="flex items-center gap-2 truncate">
           <span className="text-xl">🏷️</span>
-          <span className="font-bold tracking-tight text-foreground">Tagged Note</span>
+          <span className="font-bold tracking-tight text-foreground truncate">Tagged Note</span>
         </div>
         <Button
           variant="ghost"
           size="icon"
-          data-testid="theme-toggle"
-          onClick={toggleTheme}
-          title={theme === 'dark' ? '切换到亮色模式' : '切换到暗色模式'}
+          data-testid="sidebar-collapse-btn"
+          onClick={toggleSidebar}
+          title="折叠侧边栏"
+          className="h-7 w-7 text-muted-foreground hover:text-foreground shrink-0"
         >
-          {theme === 'dark' ? <Sun className="w-4 h-4 text-yellow-400" /> : <Moon className="w-4 h-4" />}
+          <PanelLeftClose className="w-4 h-4" />
         </Button>
       </div>
 
@@ -62,6 +70,19 @@ export const Sidebar: React.FC<SidebarProps> = ({ onCreateDocument, onDeleteDocu
         >
           <Search className="w-4 h-4 text-purple-500" />
           <span>检索与查询</span>
+        </button>
+
+        <button
+          onClick={() => setActiveView('trash')}
+          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-sm font-medium transition-colors ${
+            activeView === 'trash'
+              ? 'bg-accent text-accent-foreground font-semibold'
+              : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
+          }`}
+          data-testid="nav-trash"
+        >
+          <Trash2 className="w-4 h-4 text-rose-500" />
+          <span>回收站</span>
         </button>
       </div>
 
@@ -123,10 +144,32 @@ export const Sidebar: React.FC<SidebarProps> = ({ onCreateDocument, onDeleteDocu
         )}
       </div>
 
-      {/* Footer Info */}
-      <div className="p-3 border-t border-border text-[11px] text-muted-foreground flex justify-between items-center">
-        <span>Local-First SQLite</span>
-        <span className="px-1.5 py-0.5 bg-muted rounded text-[10px]">v0.1</span>
+      {/* Footer Info & Night Mode Toggle */}
+      <div className="p-3 border-t border-border text-[11px] text-muted-foreground flex justify-between items-center min-w-[16rem]">
+        <div className="flex items-center gap-2">
+          <span>Local-First SQLite</span>
+          <span className="px-1.5 py-0.5 bg-muted rounded text-[10px]">v0.1</span>
+        </div>
+        <Button
+          variant="ghost"
+          size="sm"
+          data-testid="theme-toggle"
+          onClick={toggleTheme}
+          className="h-7 px-2 flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground"
+          title={theme === 'dark' ? '切换到亮色模式' : '切换到暗色模式'}
+        >
+          {theme === 'dark' ? (
+            <>
+              <Sun className="w-3.5 h-3.5 text-yellow-400" />
+              <span>亮色</span>
+            </>
+          ) : (
+            <>
+              <Moon className="w-3.5 h-3.5 text-slate-400" />
+              <span>暗色</span>
+            </>
+          )}
+        </Button>
       </div>
     </aside>
   )

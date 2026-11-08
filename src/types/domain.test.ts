@@ -6,12 +6,16 @@ import {
   isTagProperty,
   isBlockTagValue,
   isTagRelation,
+  isTagPreset,
+  isTagPresetValue,
   type Document,
   type Block,
   type Tag,
   type TagProperty,
   type BlockTagValue,
   type TagRelation,
+  type TagPreset,
+  type TagPresetValue,
 } from './domain'
 
 describe('Domain Models and Type Guards', () => {
@@ -82,5 +86,29 @@ describe('Domain Models and Type Guards', () => {
       is_bidirectional: false,
     }
     expect(isTagRelation(rel)).toBe(true)
+  })
+
+  it('validates a TagPreset entity', () => {
+    const preset: TagPreset = {
+      id: 'preset_3v',
+      tag_id: 'tag_vergil',
+      name: '3v',
+      icon: '⚡',
+      preset_values: { prop_franchise: 'dmc3' },
+      created_at: 1000,
+      updated_at: 1000,
+    }
+    expect(isTagPreset(preset)).toBe(true)
+    expect(isTagPreset({ id: 'bad' })).toBe(false)
+  })
+
+  it('validates a TagPresetValue entity', () => {
+    const val: TagPresetValue = {
+      preset_id: 'preset_3v',
+      property_id: 'prop_franchise',
+      val_json: '"dmc3"',
+    }
+    expect(isTagPresetValue(val)).toBe(true)
+    expect(isTagPresetValue({ preset_id: 'preset_3v' })).toBe(false)
   })
 })

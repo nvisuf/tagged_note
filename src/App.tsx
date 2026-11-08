@@ -4,6 +4,7 @@ import { Header } from './components/layout/Header'
 import { DocumentEditorView } from './views/DocumentEditorView'
 import { TagManagerView } from './views/TagManagerView'
 import { QuerySearchView } from './views/QuerySearchView'
+import { TrashView } from './views/TrashView'
 import { useAppStore } from './store/useAppStore'
 import { createSqliteAdapter } from './db/sqlite-adapter'
 import { saveDatabaseToIndexedDB, loadDatabaseFromIndexedDB } from './db/storage'
@@ -178,7 +179,7 @@ export default function App() {
 
   const handleDeleteDocument = (id: string) => {
     if (!docRepoRef.current) return
-    docRepoRef.current.deleteDocument(id)
+    docRepoRef.current.trashDocument(id)
     const remaining = docRepoRef.current.listDocuments()
     setDocuments(remaining)
     if (activeDocumentId === id) {
@@ -239,6 +240,10 @@ export default function App() {
                 tagRepo={tagRepoRef.current}
                 queryRepo={queryRepoRef.current || undefined}
                 onNavigateToDocument={(id) => setActiveDocumentId(id)}
+                onTagClick={(tagId) => {
+                  useAppStore.getState().setSelectedTagId(tagId)
+                  setActiveView('tags')
+                }}
               />
             </div>
           )}
@@ -258,6 +263,23 @@ export default function App() {
                 queryRepo={queryRepoRef.current}
                 tagRepo={tagRepoRef.current}
                 onNavigateToDocument={(docId) => setActiveDocumentId(docId)}
+              />
+            </div>
+          )}
+
+          {activeView === 'trash' && docRepoRef.current && tagRepoRef.current && (
+            <div data-testid="view-trash" className="max-w-4xl mx-auto py-8 px-6">
+              <TrashView
+                docRepo={docRepoRef.current}
+                tagRepo={tagRepoRef.current}
+                onDocumentRestored={(docId) => {
+                  const updatedDocs = docRepoRef.current!.listDocuments()
+                  setDocuments(updatedDocs)
+                  setActiveDocumentId(docId)
+                }}
+                onTagRestored={() => {
+                  setTags(tagRepoRef.current!.listTags())
+                }}
               />
             </div>
           )}

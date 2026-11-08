@@ -1,5 +1,6 @@
 import initSqlJs, { Database, SqlJsStatic } from 'sql.js'
 import type { DatabaseAdapter } from './adapter'
+import schemaSql from './schema.sql?raw'
 
 export interface SqliteAdapterOptions {
   inMemory?: boolean
@@ -81,94 +82,8 @@ export class SqliteAdapter implements DatabaseAdapter {
   }
 }
 
-// Initial DDL for creating all tables
-export const SCHEMA_SQL = `
-CREATE TABLE IF NOT EXISTS documents (
-    id TEXT PRIMARY KEY,
-    title TEXT NOT NULL,
-    created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS blocks (
-    id TEXT PRIMARY KEY,
-    document_id TEXT NOT NULL,
-    parent_block_id TEXT,
-    type TEXT NOT NULL DEFAULT 'paragraph',
-    content_json TEXT NOT NULL,
-    content_text TEXT NOT NULL,
-    sort_order TEXT NOT NULL,
-    created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL,
-    FOREIGN KEY(document_id) REFERENCES documents(id) ON DELETE CASCADE
-);
-
-CREATE INDEX IF NOT EXISTS idx_blocks_doc_order ON blocks(document_id, sort_order);
-CREATE INDEX IF NOT EXISTS idx_blocks_parent ON blocks(parent_block_id);
-
-CREATE TABLE IF NOT EXISTS tags (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    icon TEXT,
-    color TEXT,
-    created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_tags_name ON tags(name);
-
-CREATE TABLE IF NOT EXISTS block_tags (
-    block_id TEXT NOT NULL,
-    tag_id TEXT NOT NULL,
-    created_at INTEGER NOT NULL,
-    PRIMARY KEY (block_id, tag_id),
-    FOREIGN KEY(block_id) REFERENCES blocks(id) ON DELETE CASCADE,
-    FOREIGN KEY(tag_id) REFERENCES tags(id) ON DELETE CASCADE
-);
-
-CREATE INDEX IF NOT EXISTS idx_block_tags_tag ON block_tags(tag_id);
-
-CREATE TABLE IF NOT EXISTS tag_properties (
-    id TEXT PRIMARY KEY,
-    tag_id TEXT NOT NULL,
-    name TEXT NOT NULL,
-    type TEXT NOT NULL,
-    options_json TEXT,
-    FOREIGN KEY(tag_id) REFERENCES tags(id) ON DELETE CASCADE
-);
-
-CREATE INDEX IF NOT EXISTS idx_tag_props_tag ON tag_properties(tag_id);
-
-CREATE TABLE IF NOT EXISTS block_tag_values (
-    block_id TEXT NOT NULL,
-    tag_id TEXT NOT NULL,
-    property_id TEXT NOT NULL,
-    val_json TEXT NOT NULL,
-    val_num_min REAL,
-    val_num_max REAL,
-    PRIMARY KEY (block_id, tag_id, property_id),
-    FOREIGN KEY(block_id) REFERENCES blocks(id) ON DELETE CASCADE,
-    FOREIGN KEY(tag_id) REFERENCES tags(id) ON DELETE CASCADE,
-    FOREIGN KEY(property_id) REFERENCES tag_properties(id) ON DELETE CASCADE
-);
-
-CREATE INDEX IF NOT EXISTS idx_btv_query ON block_tag_values(tag_id, property_id, val_num_min, val_num_max);
-
-CREATE TABLE IF NOT EXISTS tag_relations (
-    id TEXT PRIMARY KEY,
-    source_tag_id TEXT NOT NULL,
-    relation_name TEXT NOT NULL,
-    target_tag_id TEXT NOT NULL,
-    inverse_name TEXT,
-    is_bidirectional INTEGER NOT NULL DEFAULT 0,
-    notes TEXT,
-    FOREIGN KEY(source_tag_id) REFERENCES tags(id) ON DELETE CASCADE,
-    FOREIGN KEY(target_tag_id) REFERENCES tags(id) ON DELETE CASCADE
-);
-
-CREATE INDEX IF NOT EXISTS idx_tag_rel_source ON tag_relations(source_tag_id);
-CREATE INDEX IF NOT EXISTS idx_tag_rel_target ON tag_relations(target_tag_id);
-`
+// Single Source of Truth from schema.sql
+export const SCHEMA_SQL = schemaSql
 
 let sqlPromise: Promise<SqlJsStatic> | null = null
 
@@ -188,8 +103,163 @@ export async function createSqliteAdapter(options: SqliteAdapterOptions = {}): P
   
   // Enable foreign keys
   db.run('PRAGMA foreign_keys = ON;')
+
+  // Check and perform migration if loaded database has legacy tag_properties table
+  try {
+    const tableInfo = db.exec("PRAGMA table_info(tag_properties);")
+    const hasOldColumns = tableInfo.length > 0 && tableInfo[0].values.some((col: any[]) => col[1] === 'name')
+    if (hasOldColumns) {
+      db.run(`
+        CREATE TABLE IF NOT EXISTS properties (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          type TEXT NOT NULL,
+          options_json TEXT,
+          created_at INTEGER NOT NULL
+        );
+        INSERT OR IGNORE INTO properties (id, name, type, options_json, created_at)
+        SELECT id, name, type, options_json, CAST(strftime('%s', 'now') AS INTEGER) * 1000 FROM tag_properties;
+
+        CREATE TABLE IF NOT EXISTS tag_properties_new (
+          tag_id TEXT NOT NULL,
+          property_id TEXT NOT NULL,
+          sort_order INTEGER DEFAULT 0,
+          PRIMARY KEY (tag_id, property_id),
+          FOREIGN KEY(tag_id) REFERENCES tags(id) ON DELETE CASCADE,
+          FOREIGN KEY(property_id) REFERENCES properties(id) ON DELETE CASCADE
+        );
+        INSERT OR IGNORE INTO tag_properties_new (tag_id, property_id)
+        SELECT tag_id, id FROM tag_properties;
+
+        DROP TABLE tag_properties;
+        ALTER TABLE tag_properties_new RENAME TO tag_properties;
+        CREATE INDEX IF NOT EXISTS idx_tag_props_tag ON tag_properties(tag_id);
+        CREATE INDEX IF NOT EXISTS idx_tag_props_prop ON tag_properties(property_id);
+      `)
+    }
+  } catch (err) {
+    console.error('Migration error for tag_properties:', err)
+  }
+
+  // Check and perform migration for legacy tag_presets with preset_values_json column
+  try {
+    const presetTableInfo = db.exec("PRAGMA table_info(tag_presets);")
+    const hasPresetValuesJson = presetTableInfo.length > 0 && presetTableInfo[0].values.some((col: any[]) => col[1] === 'preset_values_json')
+    if (hasPresetValuesJson) {
+      db.run("PRAGMA foreign_keys = OFF;")
+
+      // 1. Ensure tag_preset_values table exists
+      db.run(`
+        CREATE TABLE IF NOT EXISTS tag_preset_values (
+          preset_id TEXT NOT NULL,
+          property_id TEXT NOT NULL,
+          val_json TEXT NOT NULL,
+          PRIMARY KEY (preset_id, property_id),
+          FOREIGN KEY(preset_id) REFERENCES tag_presets(id) ON DELETE CASCADE,
+          FOREIGN KEY(property_id) REFERENCES properties(id) ON DELETE CASCADE
+        );
+      `)
+
+      // 2. Extract values and insert into tag_preset_values
+      const oldRows = db.exec("SELECT id, preset_values_json FROM tag_presets;")
+      if (oldRows.length > 0 && oldRows[0].values.length > 0) {
+        for (const row of oldRows[0].values) {
+          const presetId = row[0] as string
+          const jsonStr = (row[1] as string) || '{}'
+          try {
+            const valuesObj = JSON.parse(jsonStr)
+            if (valuesObj && typeof valuesObj === 'object') {
+              for (const [propId, val] of Object.entries(valuesObj)) {
+                if (val !== undefined) {
+                  const propCheck = db.prepare("SELECT 1 FROM properties WHERE id = ?;")
+                  let propExists = false
+                  try {
+                    propCheck.bind([propId])
+                    propExists = propCheck.step()
+                  } finally {
+                    propCheck.free()
+                  }
+
+                  if (propExists) {
+                    const stmt = db.prepare("INSERT OR REPLACE INTO tag_preset_values (preset_id, property_id, val_json) VALUES (?, ?, ?);")
+                    try {
+                      stmt.run([presetId, propId, JSON.stringify(val)])
+                    } finally {
+                      stmt.free()
+                    }
+                  }
+                }
+              }
+            }
+          } catch (e) {
+            console.error('Error migrating preset_values_json for preset ' + presetId, e)
+          }
+        }
+      }
+
+      // 3. Rebuild tag_presets table without preset_values_json column
+      db.run(`
+        CREATE TABLE tag_presets_new (
+          id TEXT PRIMARY KEY,
+          tag_id TEXT NOT NULL,
+          name TEXT NOT NULL,
+          icon TEXT,
+          color TEXT,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          FOREIGN KEY(tag_id) REFERENCES tags(id) ON DELETE CASCADE
+        );
+        INSERT INTO tag_presets_new (id, tag_id, name, icon, color, created_at, updated_at)
+        SELECT id, tag_id, name, icon, color, created_at, updated_at FROM tag_presets;
+
+        DROP TABLE tag_presets;
+        ALTER TABLE tag_presets_new RENAME TO tag_presets;
+        CREATE INDEX IF NOT EXISTS idx_tag_presets_tag ON tag_presets(tag_id);
+        CREATE INDEX IF NOT EXISTS idx_tag_presets_name ON tag_presets(name);
+      `)
+
+      db.run("PRAGMA foreign_keys = ON;")
+    }
+  } catch (err) {
+    console.error('Migration error for tag_presets:', err)
+  }
+
+  // Safe migration for existing DBs lacking deleted_at (must run before indexes on deleted_at are applied)
+  try {
+    db.run("ALTER TABLE documents ADD COLUMN deleted_at INTEGER;")
+  } catch {}
+  try {
+    db.run("ALTER TABLE tags ADD COLUMN deleted_at INTEGER;")
+  } catch {}
+  try {
+    db.run("ALTER TABLE properties ADD COLUMN deleted_at INTEGER;")
+  } catch {}
+  try {
+    db.run("ALTER TABLE tag_presets ADD COLUMN deleted_at INTEGER;")
+  } catch {}
+
   // Apply schema
   db.run(SCHEMA_SQL)
+
+  // Cleanup any legacy orphan records left behind from deleted tags or properties
+  try {
+    db.run(`
+      DELETE FROM block_tags WHERE tag_id NOT IN (SELECT id FROM tags);
+      DELETE FROM block_tag_values WHERE tag_id NOT IN (SELECT id FROM tags);
+      DELETE FROM block_tag_values WHERE property_id NOT IN (SELECT id FROM properties);
+      DELETE FROM block_tag_values WHERE (tag_id, property_id) NOT IN (SELECT tag_id, property_id FROM tag_properties);
+      DELETE FROM block_tag_values WHERE property_id IN (SELECT id FROM properties WHERE deleted_at IS NOT NULL);
+      DELETE FROM tag_properties WHERE tag_id NOT IN (SELECT id FROM tags);
+      DELETE FROM tag_properties WHERE property_id NOT IN (SELECT id FROM properties);
+      DELETE FROM tag_preset_values WHERE preset_id NOT IN (SELECT id FROM tag_presets);
+      DELETE FROM tag_preset_values WHERE property_id NOT IN (SELECT id FROM properties);
+      DELETE FROM tag_preset_values WHERE property_id IN (SELECT id FROM properties WHERE deleted_at IS NOT NULL);
+      DELETE FROM tag_presets WHERE tag_id NOT IN (SELECT id FROM tags);
+      DELETE FROM tag_relations WHERE source_tag_id NOT IN (SELECT id FROM tags) OR target_tag_id NOT IN (SELECT id FROM tags);
+    `)
+  } catch (err) {
+    console.error('Error during orphan cleanup:', err)
+  }
 
   return new SqliteAdapter(db, options.onPersist)
 }

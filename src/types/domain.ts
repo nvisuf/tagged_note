@@ -7,6 +7,7 @@ export interface Document {
   title: string
   created_at: number
   updated_at: number
+  deleted_at?: number | null
 }
 
 export type BlockType = 'paragraph' | 'heading1' | 'heading2' | 'heading3' | 'heading4' | 'checklist' | 'details' | 'image'
@@ -30,9 +31,67 @@ export interface Tag {
   color?: string
   created_at: number
   updated_at: number
+  deleted_at?: number | null
 }
 
-export type PropertyType = 'text' | 'number' | 'range' | 'select' | 'tag_ref'
+export type PropertyType = 'text' | 'number' | 'range' | 'select' | 'multi_select' | 'tag_ref'
+
+export interface PropertySelectOption {
+  id: string
+  type: 'text' | 'tag' | 'preset'
+  value: string
+  tag_id?: string
+  preset_id?: string
+  color?: string
+  icon?: string
+}
+
+export interface PropertyOptionsConfig {
+  options: PropertySelectOption[]
+  defaultValue?: string | string[]
+  useDefaultValue?: boolean
+  allowMultiple?: boolean
+}
+
+export function parseOptionsConfig(optionsJson?: string): PropertyOptionsConfig {
+  if (!optionsJson) {
+    return { options: [] }
+  }
+  try {
+    const parsed = JSON.parse(optionsJson)
+    if (Array.isArray(parsed)) {
+      return {
+        options: parsed.map((item, index) => {
+          if (typeof item === 'string') {
+            const isPreset = item.startsWith('⚡')
+            const isTag = item.startsWith('#')
+            return {
+              id: `opt_${index}`,
+              type: isPreset ? 'preset' : isTag ? 'tag' : 'text',
+              value: isPreset || isTag ? item.slice(1) : item,
+            }
+          }
+          return item
+        }),
+      }
+    }
+    if (typeof parsed === 'object' && parsed !== null && Array.isArray(parsed.options)) {
+      return parsed
+    }
+    return { options: [] }
+  } catch {
+    return { options: [] }
+  }
+}
+
+export interface Property {
+  id: string
+  name: string
+  type: PropertyType
+  options_json?: string
+  created_at?: number
+  deleted_at?: number | null
+}
 
 export interface TagProperty {
   id: string
@@ -59,6 +118,24 @@ export interface TagRelation {
   inverse_name?: string
   is_bidirectional: boolean
   notes?: string
+}
+
+export interface TagPreset {
+  id: string
+  tag_id: string
+  name: string
+  icon?: string
+  color?: string
+  preset_values: Record<string, any>
+  created_at: number
+  updated_at: number
+  deleted_at?: number | null
+}
+
+export interface TagPresetValue {
+  preset_id: string
+  property_id: string
+  val_json: string
 }
 
 export interface PropertyFilter {
@@ -96,12 +173,36 @@ export function isTag(obj: any): obj is Tag {
     typeof obj.updated_at === 'number'
 }
 
+export function isTagPreset(obj: any): obj is TagPreset {
+  return typeof obj === 'object' && obj !== null &&
+    typeof obj.id === 'string' &&
+    typeof obj.tag_id === 'string' &&
+    typeof obj.name === 'string' &&
+    typeof obj.preset_values === 'object' && obj.preset_values !== null &&
+    typeof obj.created_at === 'number' &&
+    typeof obj.updated_at === 'number'
+}
+
+export function isTagPresetValue(obj: any): obj is TagPresetValue {
+  return typeof obj === 'object' && obj !== null &&
+    typeof obj.preset_id === 'string' &&
+    typeof obj.property_id === 'string' &&
+    typeof obj.val_json === 'string'
+}
+
+export function isProperty(obj: any): obj is Property {
+  return typeof obj === 'object' && obj !== null &&
+    typeof obj.id === 'string' &&
+    typeof obj.name === 'string' &&
+    ['text', 'number', 'range', 'select', 'multi_select', 'tag_ref'].includes(obj.type)
+}
+
 export function isTagProperty(obj: any): obj is TagProperty {
   return typeof obj === 'object' && obj !== null &&
     typeof obj.id === 'string' &&
     typeof obj.tag_id === 'string' &&
     typeof obj.name === 'string' &&
-    ['text', 'number', 'range', 'select', 'tag_ref'].includes(obj.type)
+    ['text', 'number', 'range', 'select', 'multi_select', 'tag_ref'].includes(obj.type)
 }
 
 export function isBlockTagValue(obj: any): obj is BlockTagValue {

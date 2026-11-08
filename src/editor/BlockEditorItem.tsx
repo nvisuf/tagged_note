@@ -1,4 +1,4 @@
-import React, { useRef, useEffect } from 'react'
+import React, { useRef, useEffect, useLayoutEffect } from 'react'
 import { DragHandle } from './components/DragHandle'
 import type { Block } from '../types/domain'
 
@@ -33,13 +33,24 @@ export const BlockEditorItem: React.FC<BlockEditorItemProps> = ({
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
-  // Adjust textarea height automatically to fit multi-line / soft-merged paragraphs
-  useEffect(() => {
+  // Adjust textarea height automatically to fit multi-line content, font sizes, and type changes
+  const adjustHeight = () => {
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto'
       textareaRef.current.style.height = `${textareaRef.current.scrollHeight}px`
+      textareaRef.current.scrollTop = 0
     }
-  }, [block.content_text])
+  }
+
+  useLayoutEffect(() => {
+    adjustHeight()
+  }, [block.content_text, block.type])
+
+  useEffect(() => {
+    const handleResize = () => adjustHeight()
+    window.addEventListener('resize', handleResize)
+    return () => window.removeEventListener('resize', handleResize)
+  }, [])
 
   useEffect(() => {
     if (autoFocus && textareaRef.current) {
@@ -61,8 +72,13 @@ export const BlockEditorItem: React.FC<BlockEditorItemProps> = ({
       return
     }
 
-    // Backspace at position 0: merge with previous block!
+    // Backspace at position 0: if empty heading/checklist, switch back to normal paragraph; otherwise merge!
     if (e.key === 'Backspace' && e.currentTarget.selectionStart === 0 && e.currentTarget.selectionEnd === 0) {
+      if (block.type !== 'paragraph' && block.content_text === '') {
+        e.preventDefault()
+        onChange({ type: 'paragraph' })
+        return
+      }
       e.preventDefault()
       onMergeWithPrevious()
       return
@@ -72,15 +88,15 @@ export const BlockEditorItem: React.FC<BlockEditorItemProps> = ({
   const getTypeStyle = (type: string) => {
     switch (type) {
       case 'heading1':
-        return 'text-2xl font-bold tracking-tight text-foreground py-1'
+        return 'text-2xl font-bold tracking-tight text-foreground py-1 leading-snug min-h-[2.5rem]'
       case 'heading2':
-        return 'text-xl font-semibold tracking-tight text-foreground py-0.5'
+        return 'text-xl font-semibold tracking-tight text-foreground py-0.5 leading-snug min-h-[2.25rem]'
       case 'heading3':
-        return 'text-lg font-medium text-foreground'
+        return 'text-lg font-medium text-foreground py-0.5 leading-normal min-h-[2rem]'
       case 'checklist':
-        return 'text-sm text-foreground'
+        return 'text-sm text-foreground leading-relaxed min-h-[1.5rem]'
       default:
-        return 'text-sm text-foreground leading-relaxed'
+        return 'text-sm text-foreground leading-relaxed min-h-[1.5rem]'
     }
   }
 
@@ -105,12 +121,16 @@ export const BlockEditorItem: React.FC<BlockEditorItemProps> = ({
         type="checkbox"
         checked={isSelected}
         onChange={onSelectToggle}
-        className="mt-1.5 w-3.5 h-3.5 rounded border-border text-primary focus:ring-0 opacity-0 group-hover:opacity-60 checked:opacity-100 transition-opacity cursor-pointer shrink-0"
+        className={`w-3.5 h-3.5 rounded border-border text-primary focus:ring-0 opacity-0 group-hover:opacity-60 checked:opacity-100 transition-opacity cursor-pointer shrink-0 ${
+          block.type === 'heading1' ? 'mt-2.5' : block.type === 'heading2' ? 'mt-2' : 'mt-1.5'
+        }`}
         title="选择此块"
       />
 
       {/* Drag & Action Handle */}
-      <div className="mt-0.5 shrink-0">
+      <div className={`shrink-0 ${
+        block.type === 'heading1' ? 'mt-1.5' : block.type === 'heading2' ? 'mt-1' : 'mt-0.5'
+      }`}>
         <DragHandle
           onAddBelow={onAddBelow}
           onDelete={onDelete}
@@ -130,7 +150,6 @@ export const BlockEditorItem: React.FC<BlockEditorItemProps> = ({
                 onClick={() => onTagClick?.(tagId)}
                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-blue-500/10 text-blue-500 hover:bg-blue-500/20 border border-blue-500/20 cursor-pointer transition-colors"
               >
-                <span>#</span>
                 <span>{tagId}</span>
               </span>
             ))}
@@ -153,6 +172,43 @@ export const BlockEditorItem: React.FC<BlockEditorItemProps> = ({
             value={block.content_text}
             onChange={(e) => {
               const text = e.target.value
+
+              // Optional markdown prefix conversion at beginning of empty paragraph
+              if (block.type === 'paragraph') {
+                if (text === '# ') {
+                  onChange({
+                    type: 'heading1',
+                    content_text: '',
+                    content_json: JSON.stringify({ type: 'doc', content: [] }),
+                  })
+                  return
+                }
+                if (text === '## ') {
+                  onChange({
+                    type: 'heading2',
+                    content_text: '',
+                    content_json: JSON.stringify({ type: 'doc', content: [] }),
+                  })
+                  return
+                }
+                if (text === '### ') {
+                  onChange({
+                    type: 'heading3',
+                    content_text: '',
+                    content_json: JSON.stringify({ type: 'doc', content: [] }),
+                  })
+                  return
+                }
+                if (text === '[] ' || text === '- [ ] ') {
+                  onChange({
+                    type: 'checklist',
+                    content_text: '',
+                    content_json: JSON.stringify({ type: 'doc', content: [], checked: false }),
+                  })
+                  return
+                }
+              }
+
               onChange({
                 content_text: text,
                 content_json: JSON.stringify({ type: 'doc', content: [{ type: 'text', text }] }),
