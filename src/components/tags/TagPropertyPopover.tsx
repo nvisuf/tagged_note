@@ -1,7 +1,8 @@
 import React, { useRef, useEffect, useState } from 'react'
-import { X, ExternalLink, Zap, Tag as TagIcon } from 'lucide-react'
+import { X, ExternalLink, Zap, Tag as TagIcon, Trash2 } from 'lucide-react'
 import type { Tag, TagProperty, BlockTagValue, TagPreset } from '../../types/domain'
 import { parseOptionsConfig } from '../../types/domain'
+import { useAppStore } from '../../store/useAppStore'
 
 interface TagPropertyPopoverProps {
   tag: Tag
@@ -221,14 +222,36 @@ export const TagPropertyPopover: React.FC<TagPropertyPopoverProps> = ({
             {tag.id}
           </span>
         </div>
-        {onRemoveTag && (
+        <div className="flex items-center gap-1">
           <button
-            onClick={onRemoveTag}
-            className="text-[11px] text-destructive hover:underline"
+            type="button"
+            onClick={() => {
+              if (onNavigateToTag) {
+                onNavigateToTag(tag.id)
+              } else {
+                useAppStore.getState().setSelectedTagId(tag.id)
+                useAppStore.getState().setActiveView('tags')
+              }
+              onClose()
+            }}
+            className="p-1 rounded text-muted-foreground hover:text-primary hover:bg-primary/10 transition-colors cursor-pointer"
+            title="前往此标签的编辑/管理页面"
+            data-testid={`goto-tag-edit-btn-${tag.id}`}
           >
-            移除此标签
+            <ExternalLink className="w-3.5 h-3.5" />
           </button>
-        )}
+          {onRemoveTag && (
+            <button
+              type="button"
+              onClick={onRemoveTag}
+              className="p-1 rounded text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors cursor-pointer"
+              title="移除此标签"
+              data-testid={`remove-tag-btn-${tag.id}`}
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Properties List */}

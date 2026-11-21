@@ -331,4 +331,33 @@ describe('QuerySearchView Integration', () => {
     fireEvent.click(screen.getByTestId('property-query-btn'))
     expect(screen.queryByText(/维吉尔的疾走居合连招威力巨大/)).toBeNull()
   })
+
+  it('defaults filter property to all properties ("") initially and when switching tags', () => {
+    render(<QuerySearchView queryRepo={queryRepo} tagRepo={tagRepo} onNavigateToDocument={vi.fn()} />)
+
+    fireEvent.click(screen.getByTestId('tab-property'))
+    const propSelect = screen.getByTestId('filter-property-select') as HTMLSelectElement
+    expect(propSelect.value).toBe('')
+
+    // Select tag "维吉尔" which has multiple properties
+    const targetSearchInput = screen.getByTestId('target-tag-search-input')
+    fireEvent.focus(targetSearchInput)
+    fireEvent.click(screen.getByTestId('target-tag-option-tag_vergil'))
+
+    // Should still default to "" (全部属性)
+    expect(propSelect.value).toBe('')
+
+    // Querying directly finds Vergil's blocks without requiring a property filter
+    fireEvent.click(screen.getByTestId('property-query-btn'))
+    expect(screen.getByText(/维吉尔的疾走居合连招威力巨大/)).toBeDefined()
+
+    // Manually selecting a property and then switching tags should reset back to ""
+    fireEvent.change(propSelect, { target: { value: 'prop_damage' } })
+    expect(propSelect.value).toBe('prop_damage')
+
+    // Change target search query to empty to see all tags in dropdown
+    fireEvent.change(targetSearchInput, { target: { value: '' } })
+    fireEvent.click(screen.getByTestId('target-tag-option-tag_dante'))
+    expect(propSelect.value).toBe('')
+  })
 })

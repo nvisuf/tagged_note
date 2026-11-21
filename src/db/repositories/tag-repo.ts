@@ -5,7 +5,28 @@ import { parseOptionsConfig } from '../../types/domain'
 export class TagRepository {
   constructor(private db: DatabaseAdapter) {}
 
-  createTag(params: { id: string; name: string; icon?: string; color?: string }): Tag {
+  private mapTagRow(row: any): Tag {
+    let aliases: string[] | undefined
+    if (row.aliases) {
+      try {
+        aliases = JSON.parse(row.aliases)
+      } catch {
+        aliases = []
+      }
+    }
+    return {
+      id: row.id,
+      name: row.name,
+      icon: row.icon ?? undefined,
+      color: row.color ?? undefined,
+      created_at: row.created_at,
+      updated_at: row.updated_at,
+      deleted_at: row.deleted_at ?? null,
+      aliases,
+    }
+  }
+
+  createTag(params: { id: string; name: string; icon?: string; color?: string; aliases?: string[] }): Tag {
     const now = Date.now()
     const tag: Tag = {
       id: params.id,
@@ -14,11 +35,20 @@ export class TagRepository {
       color: params.color,
       created_at: now,
       updated_at: now,
+      aliases: params.aliases,
     }
 
     this.db.execute(
-      `INSERT INTO tags (id, name, icon, color, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
-      [tag.id, tag.name, tag.icon ?? null, tag.color ?? null, tag.created_at, tag.updated_at]
+      `INSERT INTO tags (id, name, icon, color, created_at, updated_at, aliases) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [
+        tag.id,
+        tag.name,
+        tag.icon ?? null,
+        tag.color ?? null,
+        tag.created_at,
+        tag.updated_at,
+        tag.aliases ? JSON.stringify(tag.aliases) : null,
+      ]
     )
 
     return tag
@@ -26,21 +56,24 @@ export class TagRepository {
 
   getTag(id: string, includeTrashed = false): Tag | null {
     const sql = includeTrashed
-      ? `SELECT id, name, icon, color, created_at, updated_at, deleted_at FROM tags WHERE id = ?`
-      : `SELECT id, name, icon, color, created_at, updated_at, deleted_at FROM tags WHERE id = ? AND deleted_at IS NULL`
-    return this.db.queryOne<Tag>(sql, [id])
+      ? `SELECT id, name, icon, color, created_at, updated_at, deleted_at, aliases FROM tags WHERE id = ?`
+      : `SELECT id, name, icon, color, created_at, updated_at, deleted_at, aliases FROM tags WHERE id = ? AND deleted_at IS NULL`
+    const row = this.db.queryOne<any>(sql, [id])
+    return row ? this.mapTagRow(row) : null
   }
 
   listTags(): Tag[] {
-    return this.db.query<Tag>(
-      `SELECT id, name, icon, color, created_at, updated_at, deleted_at FROM tags WHERE deleted_at IS NULL ORDER BY name ASC`
+    const rows = this.db.query<any>(
+      `SELECT id, name, icon, color, created_at, updated_at, deleted_at, aliases FROM tags WHERE deleted_at IS NULL ORDER BY name ASC`
     )
+    return rows.map((r) => this.mapTagRow(r))
   }
 
   listTrashedTags(): Tag[] {
-    return this.db.query<Tag>(
-      `SELECT id, name, icon, color, created_at, updated_at, deleted_at FROM tags WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC`
+    const rows = this.db.query<any>(
+      `SELECT id, name, icon, color, created_at, updated_at, deleted_at, aliases FROM tags WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC`
     )
+    return rows.map((r) => this.mapTagRow(r))
   }
 
   trashTag(id: string): void {
@@ -51,7 +84,7 @@ export class TagRepository {
     this.db.execute(`UPDATE tags SET deleted_at = NULL WHERE id = ?`, [id])
   }
 
-  updateTag(id: string, updates: Partial<Pick<Tag, 'name' | 'icon' | 'color'>>): Tag | null {
+  updateTag(id: string, updates: Partial<Pick<Tag, 'name' | 'icon' | 'color' | 'aliases'>>): Tag | null {
     const existing = this.getTag(id)
     if (!existing) return null
 
@@ -59,13 +92,21 @@ export class TagRepository {
     const newName = updates.name ?? existing.name
     const newIcon = updates.icon !== undefined ? updates.icon : existing.icon
     const newColor = updates.color !== undefined ? updates.color : existing.color
+    const newAliases = updates.aliases !== undefined ? updates.aliases : existing.aliases
 
     this.db.execute(
-      `UPDATE tags SET name = ?, icon = ?, color = ?, updated_at = ? WHERE id = ?`,
-      [newName, newIcon ?? null, newColor ?? null, now, id]
+      `UPDATE tags SET name = ?, icon = ?, color = ?, aliases = ?, updated_at = ? WHERE id = ?`,
+      [newName, newIcon ?? null, newColor ?? null, newAliases ? JSON.stringify(newAliases) : null, now, id]
     )
 
-    return { ...existing, name: newName, icon: newIcon, color: newColor, updated_at: now }
+    return {
+      ...existing,
+      name: newName,
+      icon: newIcon,
+      color: newColor,
+      aliases: newAliases,
+      updated_at: now,
+    }
   }
 
   deleteTag(id: string): void {
@@ -777,5 +818,318 @@ export class TagRepository {
   deleteTagPreset(id: string): void {
     this.db.execute(`DELETE FROM tag_preset_values WHERE preset_id = ?`, [id])
     this.db.execute(`DELETE FROM tag_presets WHERE id = ?`, [id])
+  }
+
+  // --- Tag & Preset Dynamic Evolution (Merge & Promote) ---
+
+  /**
+   * Scenario A: Tag -> Tag merge.
+   * Completely merges sourceTagId into targetTagId:
+   * 1. Copies all properties to targetTag if missing
+   * 2. Migrates block_tags (deduped)
+   * 3. Migrates block_tag_values
+   * 4. Re-binds tag_relations (deduped, self-loops removed)
+   * 5. Migrates tag_presets
+   * 6. Adds sourceTag.name to targetTag.aliases
+   * 7. Deletes sourceTag
+   */
+  mergeTags(sourceTagId: string, targetTagId: string): void {
+    if (sourceTagId === targetTagId) {
+      throw new Error('无法合并相同标签')
+    }
+    const sourceTag = this.getTag(sourceTagId, true)
+    const targetTag = this.getTag(targetTagId, true)
+    if (!sourceTag) throw new Error(`源标签不存在: ${sourceTagId}`)
+    if (!targetTag) throw new Error(`目标标签不存在: ${targetTagId}`)
+
+    // 1. Inherit properties from sourceTag to targetTag
+    const sourceProps = this.getTagProperties(sourceTagId)
+    const targetPropIds = new Set(this.getTagProperties(targetTagId).map((p) => p.id))
+    for (const sp of sourceProps) {
+      if (!targetPropIds.has(sp.id)) {
+        this.attachPropertyToTag(targetTagId, sp.id)
+      }
+    }
+
+    // 2. Migrate block_tags:
+    // For blocks that already have targetTagId, delete sourceTagId entry
+    this.db.execute(
+      `DELETE FROM block_tags
+       WHERE tag_id = ? AND block_id IN (
+         SELECT block_id FROM block_tags WHERE tag_id = ?
+       )`,
+      [sourceTagId, targetTagId]
+    )
+    // For remaining blocks, update sourceTagId -> targetTagId
+    this.db.execute(
+      `UPDATE block_tags SET tag_id = ? WHERE tag_id = ?`,
+      [targetTagId, sourceTagId]
+    )
+
+    // 3. Migrate block_tag_values:
+    // If targetTagId already has a value for this (block_id, property_id), delete the source one
+    this.db.execute(
+      `DELETE FROM block_tag_values
+       WHERE tag_id = ? AND (block_id, property_id) IN (
+         SELECT block_id, property_id FROM block_tag_values WHERE tag_id = ?
+       )`,
+      [sourceTagId, targetTagId]
+    )
+    // Update remaining source block_tag_values to targetTagId
+    this.db.execute(
+      `UPDATE block_tag_values SET tag_id = ? WHERE tag_id = ?`,
+      [targetTagId, sourceTagId]
+    )
+
+    // 4. Migrate tag_relations:
+    // Delete self-relations between sourceTagId and targetTagId
+    this.db.execute(
+      `DELETE FROM tag_relations
+       WHERE (source_tag_id = ? AND target_tag_id = ?)
+          OR (source_tag_id = ? AND target_tag_id = ?)`,
+      [sourceTagId, targetTagId, targetTagId, sourceTagId]
+    )
+    // Update source_tag_id where it was sourceTagId
+    this.db.execute(
+      `UPDATE tag_relations SET source_tag_id = ? WHERE source_tag_id = ?`,
+      [targetTagId, sourceTagId]
+    )
+    // Update target_tag_id where it was sourceTagId
+    this.db.execute(
+      `UPDATE tag_relations SET target_tag_id = ? WHERE target_tag_id = ?`,
+      [targetTagId, sourceTagId]
+    )
+    // Deduplicate any duplicate relations
+    this.db.execute(
+      `DELETE FROM tag_relations WHERE rowid NOT IN (
+         SELECT MIN(rowid) FROM tag_relations
+         GROUP BY source_tag_id, target_tag_id, relation_name
+       )`
+    )
+
+    // 5. Migrate tag_presets:
+    this.db.execute(
+      `UPDATE tag_presets SET tag_id = ? WHERE tag_id = ?`,
+      [targetTagId, sourceTagId]
+    )
+
+    // 6. Update targetTag Aliases with sourceTag name & aliases
+    const currentAliases: string[] = targetTag.aliases ? [...targetTag.aliases] : []
+    if (!currentAliases.includes(sourceTag.name)) {
+      currentAliases.push(sourceTag.name)
+    }
+    if (sourceTag.aliases && Array.isArray(sourceTag.aliases)) {
+      for (const a of sourceTag.aliases) {
+        if (!currentAliases.includes(a)) {
+          currentAliases.push(a)
+        }
+      }
+    }
+    this.db.execute(
+      `UPDATE tags SET aliases = ?, updated_at = ? WHERE id = ?`,
+      [JSON.stringify(currentAliases), Date.now(), targetTagId]
+    )
+
+    // 7. Delete sourceTag completely
+    this.db.execute(`DELETE FROM tags WHERE id = ?`, [sourceTagId])
+  }
+
+  /**
+   * Scenario B: Tag -> Preset demotion.
+   * Demotes an independent tag into a shortcut preset under targetTagId:
+   * 1. Creates a preset under targetTagId
+   * 2. Replaces sourceTagId on blocks with targetTagId & writes preset values
+   * 3. Deletes sourceTagId
+   */
+  demoteTagToPreset(
+    sourceTagId: string,
+    targetTagId: string,
+    params?: { preset_name?: string; preset_values?: Record<string, any> }
+  ): TagPreset {
+    if (sourceTagId === targetTagId) {
+      throw new Error('无法将标签收编为自身的预设')
+    }
+    const sourceTag = this.getTag(sourceTagId, true)
+    const targetTag = this.getTag(targetTagId, true)
+    if (!sourceTag) throw new Error(`源标签不存在: ${sourceTagId}`)
+    if (!targetTag) throw new Error(`目标标签不存在: ${targetTagId}`)
+
+    const presetName = params?.preset_name?.trim() || sourceTag.name
+    const presetValues = params?.preset_values || {}
+
+    // 1. Create Preset under targetTag
+    const preset = this.createTagPreset({
+      tag_id: targetTagId,
+      name: presetName,
+      icon: sourceTag.icon || '⚡',
+      color: sourceTag.color || '#f59e0b',
+      preset_values: presetValues,
+    })
+
+    // 2. Find all blocks tagged with sourceTag
+    const blockRows = this.db.query<{ block_id: string }>(
+      `SELECT DISTINCT block_id FROM block_tags WHERE tag_id = ?`,
+      [sourceTagId]
+    )
+
+    // 3. Migrate each block to targetTag and apply preset values
+    for (const { block_id } of blockRows) {
+      const hasTarget = this.db.queryOne<any>(
+        `SELECT 1 FROM block_tags WHERE block_id = ? AND tag_id = ?`,
+        [block_id, targetTagId]
+      )
+      if (hasTarget) {
+        this.db.execute(`DELETE FROM block_tags WHERE block_id = ? AND tag_id = ?`, [block_id, sourceTagId])
+      } else {
+        this.db.execute(
+          `UPDATE block_tags SET tag_id = ? WHERE block_id = ? AND tag_id = ?`,
+          [targetTagId, block_id, sourceTagId]
+        )
+      }
+
+      // Write preset_values to block_tag_values for targetTag
+      for (const [propId, val] of Object.entries(presetValues)) {
+        if (val !== undefined && val !== null && val !== '') {
+          this.setBlockTagValue({
+            block_id,
+            tag_id: targetTagId,
+            property_id: propId,
+            val_json: JSON.stringify(val),
+          })
+        }
+      }
+
+      // Also migrate any existing properties that were on sourceTag if targetTag has them
+      const existingSourceValues = this.db.query<any>(
+        `SELECT property_id, val_json, val_num_min, val_num_max FROM block_tag_values
+         WHERE block_id = ? AND tag_id = ?`,
+        [block_id, sourceTagId]
+      )
+      for (const sv of existingSourceValues) {
+        if (!(sv.property_id in presetValues)) {
+          this.db.execute(
+            `INSERT OR IGNORE INTO block_tag_values (block_id, tag_id, property_id, val_json, val_num_min, val_num_max)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+            [block_id, targetTagId, sv.property_id, sv.val_json, sv.val_num_min, sv.val_num_max]
+          )
+        }
+      }
+      this.db.execute(`DELETE FROM block_tag_values WHERE block_id = ? AND tag_id = ?`, [block_id, sourceTagId])
+    }
+
+    // 4. Clean up sourceTag relations & presets
+    this.db.execute(`DELETE FROM tag_relations WHERE source_tag_id = ? OR target_tag_id = ?`, [sourceTagId, sourceTagId])
+    this.db.execute(`DELETE FROM tag_presets WHERE tag_id = ?`, [sourceTagId])
+
+    // 5. Delete sourceTag
+    this.db.execute(`DELETE FROM tags WHERE id = ?`, [sourceTagId])
+    this.db.execute(`UPDATE tags SET updated_at = ? WHERE id = ?`, [Date.now(), targetTagId])
+
+    return preset
+  }
+
+  /**
+   * Scenario C: Preset -> Tag promotion.
+   * Promotes a preset into an independent first-class Tag:
+   * 1. Creates independent Tag C
+   * 2. Inherits parent tag's property configurations
+   * 3. Batch migrates blocks matching this preset's features to Tag C
+   * 4. Destroys the original preset
+   * 5. Establishes 【形态】 and taxonomy relation with parent tag
+   */
+  promotePresetToTag(
+    presetId: string,
+    options?: { newTagName?: string; newTagIcon?: string; newTagColor?: string }
+  ): Tag {
+    const preset = this.getPreset(presetId)
+    if (!preset) throw new Error(`预设不存在: ${presetId}`)
+    const parentTag = this.getTag(preset.tag_id, true)
+    if (!parentTag) throw new Error(`母标签不存在: ${preset.tag_id}`)
+
+    const newTagId = `tag_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+    const newTagName = options?.newTagName?.trim() || preset.name
+    const newTagIcon = options?.newTagIcon || preset.icon || parentTag.icon || '🏷️'
+    const newTagColor = options?.newTagColor || preset.color || parentTag.color || '#3b82f6'
+
+    // 1. Create independent Tag C
+    const newTag = this.createTag({
+      id: newTagId,
+      name: newTagName,
+      icon: newTagIcon,
+      color: newTagColor,
+    })
+
+    // 2. Inherit parent tag's properties
+    const parentProps = this.getTagProperties(parentTag.id)
+    for (const prop of parentProps) {
+      this.attachPropertyToTag(newTagId, prop.id)
+    }
+
+    // 3. Find blocks matching this preset:
+    const presetEntries = Object.entries(preset.preset_values || {})
+    let matchingBlockIds: string[] = []
+
+    if (presetEntries.length > 0) {
+      let sql = `
+        SELECT DISTINCT bt.block_id FROM block_tags bt
+        WHERE bt.tag_id = ?
+      `
+      const args: any[] = [parentTag.id]
+      for (const [propId, val] of presetEntries) {
+        if (val === undefined || val === null || val === '') continue
+        const valStr = JSON.stringify(val)
+        const rawStr = String(val)
+        sql += ` AND EXISTS (
+          SELECT 1 FROM block_tag_values btv
+          WHERE btv.block_id = bt.block_id AND btv.tag_id = ? AND btv.property_id = ?
+          AND (btv.val_json = ? OR btv.val_json LIKE ?)
+        )`
+        args.push(parentTag.id, propId, valStr, `%${rawStr}%`)
+      }
+      matchingBlockIds = this.db.query<{ block_id: string }>(sql, args).map((r) => r.block_id)
+    } else {
+      const refRows = this.db.query<{ block_id: string }>(
+        `SELECT DISTINCT block_id FROM block_tag_values WHERE val_json LIKE ?`,
+        [`%"preset_id":"${presetId}"%`]
+      )
+      matchingBlockIds = refRows.map((r) => r.block_id)
+    }
+
+    // Upgrade matching blocks to newTag
+    for (const blockId of matchingBlockIds) {
+      this.db.execute(
+        `INSERT OR IGNORE INTO block_tags (block_id, tag_id, created_at) VALUES (?, ?, ?)`,
+        [blockId, newTagId, Date.now()]
+      )
+      for (const [propId, val] of presetEntries) {
+        if (val !== undefined && val !== null && val !== '') {
+          this.setBlockTagValue({
+            block_id: blockId,
+            tag_id: newTagId,
+            property_id: propId,
+            val_json: JSON.stringify(val),
+          })
+        }
+      }
+    }
+
+    // 4. Destroy the original preset
+    this.deleteTagPreset(presetId)
+
+    // 5. Establish relations:
+    // (a) Graph relation: 形态 (branch/form)
+    this.createTagRelation({
+      id: `rel_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      source_tag_id: parentTag.id,
+      relation_name: '形态',
+      target_tag_id: newTagId,
+      inverse_name: '母体',
+      is_bidirectional: false,
+    })
+    // (b) Taxonomy hierarchy: newTag belongs to parentTag
+    this.addParentTag(newTagId, parentTag.id)
+
+    this.db.execute(`UPDATE tags SET updated_at = ? WHERE id = ?`, [Date.now(), parentTag.id])
+    return newTag
   }
 }

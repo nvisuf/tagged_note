@@ -1,6 +1,7 @@
 import { render, screen, fireEvent } from '@testing-library/react'
 import { describe, it, expect, vi } from 'vitest'
 import { TagBadge } from './TagBadge'
+import { useAppStore } from '../../store/useAppStore'
 import type { Tag, TagProperty, BlockTagValue, TagPreset } from '../../types/domain'
 
 describe('TagBadge and Property Popover', () => {
@@ -469,5 +470,79 @@ describe('TagBadge and Property Popover', () => {
       undefined,
       undefined
     )
+  })
+
+  it('triggers onRemove when clicking the trash icon in the popover header', () => {
+    const onRemove = vi.fn()
+    render(
+      <TagBadge
+        tag={mockTag}
+        properties={mockProps}
+        values={mockValues}
+        onUpdateValue={vi.fn()}
+        onRemove={onRemove}
+      />
+    )
+
+    // Open popover
+    fireEvent.click(screen.getByTestId('tag-badge-tag_vergil'))
+
+    // Find and click trash can button
+    const removeBtn = screen.getByTestId('remove-tag-btn-tag_vergil')
+    expect(removeBtn).toBeDefined()
+    expect(removeBtn.getAttribute('title')).toBe('移除此标签')
+    fireEvent.click(removeBtn)
+
+    expect(onRemove).toHaveBeenCalledTimes(1)
+  })
+
+  it('triggers onNavigateToTag and closes popover when clicking the goto tag edit button in popover header', () => {
+    const onNavigateToTag = vi.fn()
+    render(
+      <TagBadge
+        tag={mockTag}
+        properties={mockProps}
+        values={mockValues}
+        onNavigateToTag={onNavigateToTag}
+      />
+    )
+
+    // Open popover
+    fireEvent.click(screen.getByTestId('tag-badge-tag_vergil'))
+
+    // Find and click goto tag edit button
+    const gotoBtn = screen.getByTestId('goto-tag-edit-btn-tag_vergil')
+    expect(gotoBtn).toBeDefined()
+    expect(gotoBtn.getAttribute('title')).toBe('前往此标签的编辑/管理页面')
+    fireEvent.click(gotoBtn)
+
+    expect(onNavigateToTag).toHaveBeenCalledWith('tag_vergil')
+    // Popover should close
+    expect(screen.queryByTestId('goto-tag-edit-btn-tag_vergil')).toBeNull()
+  })
+
+  it('navigates via useAppStore when onNavigateToTag is not provided', () => {
+    useAppStore.setState({ activeView: 'editor', selectedTagId: null })
+
+    render(
+      <TagBadge
+        tag={mockTag}
+        properties={mockProps}
+        values={mockValues}
+      />
+    )
+
+    // Open popover
+    fireEvent.click(screen.getByTestId('tag-badge-tag_vergil'))
+
+    // Click goto tag edit button
+    const gotoBtn = screen.getByTestId('goto-tag-edit-btn-tag_vergil')
+    fireEvent.click(gotoBtn)
+
+    // Verify store routing state
+    expect(useAppStore.getState().activeView).toBe('tags')
+    expect(useAppStore.getState().selectedTagId).toBe('tag_vergil')
+    // Popover should close
+    expect(screen.queryByTestId('goto-tag-edit-btn-tag_vergil')).toBeNull()
   })
 })

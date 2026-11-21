@@ -48,3 +48,4 @@ build/
 *.log
 *.tsbuildinfo
 .superpowers/
+data/

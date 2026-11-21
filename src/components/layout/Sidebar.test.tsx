@@ -27,6 +27,31 @@ describe('Sidebar Navigation and Controls', () => {
     fireEvent.click(searchBtn)
     expect(useAppStore.getState().activeView).toBe('search')
 
+    // Home button
+    const homeBtn = screen.getByTestId('nav-home')
+    fireEvent.click(homeBtn)
+    expect(useAppStore.getState().activeView).toBe('home')
+
+    // TipTap button
+    const tiptapBtn = screen.getByTestId('nav-tiptap')
+    fireEvent.click(tiptapBtn)
+    expect(useAppStore.getState().activeView).toBe('tiptap')
+
+    // Gallery button
+    const galleryBtn = screen.getByTestId('nav-gallery')
+    fireEvent.click(galleryBtn)
+    expect(useAppStore.getState().activeView).toBe('gallery')
+
+    // Database button
+    const dbBtn = screen.getByTestId('nav-database')
+    fireEvent.click(dbBtn)
+    expect(useAppStore.getState().activeView).toBe('database')
+
+    // Test button
+    const testBtn = screen.getByTestId('nav-test')
+    fireEvent.click(testBtn)
+    expect(useAppStore.getState().activeView).toBe('test')
+
     // Theme toggle
     const themeBtn = screen.getByTestId('theme-toggle')
     fireEvent.click(themeBtn)

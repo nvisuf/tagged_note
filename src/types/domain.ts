@@ -32,6 +32,7 @@ export interface Tag {
   created_at: number
   updated_at: number
   deleted_at?: number | null
+  aliases?: string[]
 }
 
 export type PropertyType = 'text' | 'number' | 'range' | 'select' | 'multi_select' | 'tag_ref'

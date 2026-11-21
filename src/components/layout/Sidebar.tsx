@@ -1,5 +1,19 @@
 import React from 'react'
-import { FileText, Tag, Search, Plus, Moon, Sun, Trash2, PanelLeftClose } from 'lucide-react'
+import {
+  FileText,
+  Tag,
+  Search,
+  Plus,
+  Moon,
+  Sun,
+  Trash2,
+  PanelLeftClose,
+  Home,
+  PenTool,
+  Image,
+  Database,
+  FlaskConical,
+} from 'lucide-react'
 import { useAppStore } from '../../store/useAppStore'
 import { Button } from '../ui/button'
 
@@ -24,9 +38,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ onCreateDocument, onDeleteDocu
   return (
     <aside
       data-testid="sidebar"
-      className={`h-screen border-r border-border bg-card flex flex-col select-none transition-all duration-200 ease-in-out shrink-0 overflow-hidden ${
-        isSidebarCollapsed ? 'w-0 border-r-0' : 'w-64'
-      }`}
+      className={`h-screen border-r border-border bg-card flex flex-col select-none transition-all duration-200 ease-in-out shrink-0 overflow-hidden ${isSidebarCollapsed ? 'w-0 border-r-0' : 'w-64'
+        }`}
     >
       {/* App Branding & Collapse Button */}
       <div className="p-4 border-b border-border flex items-center justify-between min-w-[16rem]">
@@ -48,37 +61,104 @@ export const Sidebar: React.FC<SidebarProps> = ({ onCreateDocument, onDeleteDocu
 
       {/* Main Views Navigation */}
       <div className="p-3 space-y-1">
+        {/* 1. 主页 */}
+        <button
+          onClick={() => setActiveView('home')}
+          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-sm font-medium transition-colors ${activeView === 'home'
+            ? 'bg-accent text-accent-foreground font-semibold'
+            : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
+            }`}
+          data-testid="nav-home"
+        >
+          <Home className="w-4 h-4 text-emerald-500" />
+          <span>主页</span>
+        </button>
+
+        {/* 2. tiptapeditor */}
+        <button
+          onClick={() => setActiveView('tiptap')}
+          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-sm font-medium transition-colors ${activeView === 'tiptap'
+            ? 'bg-accent text-accent-foreground font-semibold'
+            : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
+            }`}
+          data-testid="nav-tiptap"
+        >
+          <PenTool className="w-4 h-4 text-violet-500" />
+          <span>TipTap 编辑器</span>
+        </button>
+
+        {/* 3. 相册 */}
+        <button
+          onClick={() => setActiveView('gallery')}
+          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-sm font-medium transition-colors ${activeView === 'gallery'
+            ? 'bg-accent text-accent-foreground font-semibold'
+            : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
+            }`}
+          data-testid="nav-gallery"
+        >
+          <Image className="w-4 h-4 text-pink-500" />
+          <span>相册</span>
+        </button>
+
+        {/* 4. 标签 */}
         <button
           onClick={() => setActiveView('tags')}
-          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-sm font-medium transition-colors ${
-            activeView === 'tags'
-              ? 'bg-accent text-accent-foreground font-semibold'
-              : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
-          }`}
+          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-sm font-medium transition-colors ${activeView === 'tags'
+            ? 'bg-accent text-accent-foreground font-semibold'
+            : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
+            }`}
+          data-testid="nav-tags"
         >
-          <Tag className="w-4 h-4 text-blue-500" />
+          <Tag className="w-4 h-4 text-yellow-500" />
           <span>标签管理</span>
         </button>
 
+        {/* 5. 检索 */}
         <button
           onClick={() => setActiveView('search')}
-          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-sm font-medium transition-colors ${
-            activeView === 'search'
-              ? 'bg-accent text-accent-foreground font-semibold'
-              : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
-          }`}
+          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-sm font-medium transition-colors ${activeView === 'search'
+            ? 'bg-accent text-accent-foreground font-semibold'
+            : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
+            }`}
+          data-testid="nav-search"
         >
           <Search className="w-4 h-4 text-purple-500" />
           <span>检索与查询</span>
         </button>
 
+        {/* 6. 数据库 */}
+        <button
+          onClick={() => setActiveView('database')}
+          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-sm font-medium transition-colors ${activeView === 'database'
+            ? 'bg-accent text-accent-foreground font-semibold'
+            : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
+            }`}
+          data-testid="nav-database"
+        >
+          <Database className="w-4 h-4 text-cyan-500" />
+          <span>数据库</span>
+        </button>
+
+        {/* 7. 测试 */}
+        <button
+          onClick={() => setActiveView('test')}
+          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-sm font-medium transition-colors ${activeView === 'test'
+            ? 'bg-accent text-accent-foreground font-semibold'
+            : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
+            }`}
+          data-testid="nav-test"
+        >
+          <FlaskConical className="w-4 h-4 text-orange-500" />
+          <span>测试</span>
+        </button>
+
+        {/* 8. 回收站 */}
         <button
           onClick={() => setActiveView('trash')}
-          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-sm font-medium transition-colors ${
-            activeView === 'trash'
-              ? 'bg-accent text-accent-foreground font-semibold'
-              : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
-          }`}
+          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-sm font-medium transition-colors ${activeView === 'trash'
+            ? 'bg-accent text-accent-foreground font-semibold'
+            : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
+            }`}
           data-testid="nav-trash"
         >
           <Trash2 className="w-4 h-4 text-rose-500" />
@@ -115,11 +195,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ onCreateDocument, onDeleteDocu
                 <div
                   key={doc.id}
                   onClick={() => setActiveDocumentId(doc.id)}
-                  className={`group flex items-center justify-between px-2.5 py-1.5 rounded-md text-sm cursor-pointer transition-colors ${
-                    isActive
-                      ? 'bg-accent text-accent-foreground font-medium'
-                      : 'text-muted-foreground hover:bg-accent/40 hover:text-foreground'
-                  }`}
+                  className={`group flex items-center justify-between px-2.5 py-1.5 rounded-md text-sm cursor-pointer transition-colors ${isActive
+                    ? 'bg-accent text-accent-foreground font-medium'
+                    : 'text-muted-foreground hover:bg-accent/40 hover:text-foreground'
+                    }`}
                 >
                   <div className="flex items-center gap-2 truncate">
                     <FileText className="w-4 h-4 shrink-0 text-muted-foreground" />

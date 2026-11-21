@@ -326,6 +326,70 @@ describe('SQLite Repositories Integration', () => {
     expect(vergilProps[0].name).toBe('旧武器')
   })
 
+  it('migrates legacy block_tag_values referencing tag_properties to properties without foreign key mismatch', async () => {
+    const initSqlJs = (await import('sql.js')).default
+    const SQL = await initSqlJs()
+    const rawDb = new SQL.Database()
+
+    rawDb.run(`
+      CREATE TABLE documents (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        deleted_at INTEGER
+      );
+      CREATE TABLE blocks (
+        id TEXT PRIMARY KEY,
+        document_id TEXT NOT NULL,
+        parent_block_id TEXT,
+        type TEXT NOT NULL DEFAULT 'paragraph',
+        content_json TEXT NOT NULL,
+        content_text TEXT NOT NULL,
+        sort_order TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        FOREIGN KEY(document_id) REFERENCES documents(id) ON DELETE CASCADE
+      );
+      CREATE TABLE tags (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at INTEGER, updated_at INTEGER);
+      CREATE TABLE tag_properties (
+        id TEXT PRIMARY KEY,
+        tag_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        type TEXT NOT NULL,
+        options_json TEXT
+      );
+      CREATE TABLE block_tag_values (
+        block_id TEXT NOT NULL,
+        tag_id TEXT NOT NULL,
+        property_id TEXT NOT NULL,
+        val_json TEXT NOT NULL,
+        val_num_min REAL,
+        val_num_max REAL,
+        PRIMARY KEY (block_id, tag_id, property_id),
+        FOREIGN KEY(block_id) REFERENCES blocks(id) ON DELETE CASCADE,
+        FOREIGN KEY(tag_id) REFERENCES tags(id) ON DELETE CASCADE,
+        FOREIGN KEY(property_id) REFERENCES tag_properties(id) ON DELETE CASCADE
+      );
+
+      INSERT INTO documents VALUES ('doc_1', 'Test Trash', 100, 100, 100);
+      INSERT INTO blocks VALUES ('b_1', 'doc_1', NULL, 'paragraph', '{}', 'test', '0', 100, 100);
+      INSERT INTO tags VALUES ('tag_v', '维吉尔', 100, 100);
+      INSERT INTO tag_properties VALUES ('prop_old', 'tag_v', '旧武器', 'text', NULL);
+      INSERT INTO block_tag_values VALUES ('b_1', 'tag_v', 'prop_old', '{"type":"text","value":"阎魔刀"}', NULL, NULL);
+    `)
+
+    const legacyData = rawDb.export()
+    rawDb.close()
+
+    const adapter = await createSqliteAdapter({ initialData: legacyData })
+    const docRepo = new DocumentRepository(adapter)
+
+    // Attempting to clear trash documents should NOT throw foreign key mismatch
+    expect(() => docRepo.clearTrashDocuments()).not.toThrow()
+    expect(docRepo.getDocument('doc_1')).toBeNull()
+  })
+
   it('performs CRUD on Tag Presets (shortcut tags) and cascades on tag delete', () => {
     tagRepo.createTag({ id: 'tag_v', name: '维吉尔', icon: '🗡️' })
     tagRepo.createProperty({ id: 'prop_franchise', name: '代数', type: 'select' })
@@ -822,5 +886,206 @@ describe('SQLite Repositories Integration', () => {
     expect(dmcIds).not.toContain('b_game_only')
     expect(dmcIds).toContain('b_dmc_only')
     expect(dmcIds).toContain('b_vergil_only')
+  })
+
+  describe('Tag & Preset Dynamic Evolution (Merge & Promote)', () => {
+    it('Scenario A: merges Tag A into Tag B completely and records alias', () => {
+      docRepo.createDocument({ id: 'doc_merge', title: '合并测试文档' })
+      tagRepo.createTag({ id: 'tag_vge', name: 'V哥' })
+      tagRepo.createTag({ id: 'tag_vergil', name: '维吉尔' })
+      tagRepo.createTag({ id: 'tag_dante', name: '但丁' })
+
+      tagRepo.createProperty({ id: 'prop_weapon', name: '武器', type: 'text' })
+      tagRepo.attachPropertyToTag('tag_vge', 'prop_weapon')
+
+      // Block 1 has tag_vge with weapon property
+      blockRepo.createBlock({
+        id: 'b_m1',
+        document_id: 'doc_merge',
+        parent_block_id: null,
+        type: 'paragraph',
+        content_json: '{}',
+        content_text: 'V哥挥舞阎魔刀',
+        sort_order: 'm0',
+      })
+      tagRepo.setBlockTags('b_m1', ['tag_vge'])
+      tagRepo.setBlockTagValue({
+        block_id: 'b_m1',
+        tag_id: 'tag_vge',
+        property_id: 'prop_weapon',
+        val_json: JSON.stringify('阎魔刀'),
+      })
+
+      // Block 2 has both tags (duplicate situation)
+      blockRepo.createBlock({
+        id: 'b_m2',
+        document_id: 'doc_merge',
+        parent_block_id: null,
+        type: 'paragraph',
+        content_json: '{}',
+        content_text: '维吉尔即是V哥',
+        sort_order: 'm1',
+      })
+      tagRepo.setBlockTags('b_m2', ['tag_vge', 'tag_vergil'])
+
+      // Relation between V哥 and 但丁
+      tagRepo.createTagRelation({
+        id: 'rel_rival',
+        source_tag_id: 'tag_vge',
+        relation_name: '宿敌',
+        target_tag_id: 'tag_dante',
+        is_bidirectional: true,
+      })
+
+      // Perform Merge
+      tagRepo.mergeTags('tag_vge', 'tag_vergil')
+
+      // 1. sourceTag is gone
+      expect(tagRepo.getTag('tag_vge')).toBeNull()
+
+      // 2. targetTag has alias 'V哥'
+      const updatedTarget = tagRepo.getTag('tag_vergil')!
+      expect(updatedTarget.aliases).toContain('V哥')
+
+      // 3. Block 1 migrated to tag_vergil with weapon property preserved
+      const b1Tags = tagRepo.getBlockTags('b_m1')
+      expect(b1Tags).toEqual(['tag_vergil'])
+      const b1Vals = tagRepo.getBlockTagValues('b_m1')
+      expect(b1Vals.length).toBe(1)
+      expect(b1Vals[0].tag_id).toBe('tag_vergil')
+      expect(b1Vals[0].property_id).toBe('prop_weapon')
+      expect(JSON.parse(b1Vals[0].val_json)).toBe('阎魔刀')
+
+      // 4. Block 2 deduped to single tag_vergil
+      const b2Tags = tagRepo.getBlockTags('b_m2')
+      expect(b2Tags).toEqual(['tag_vergil'])
+
+      // 5. Relation migrated to tag_vergil
+      const danteRels = tagRepo.getTagRelations('tag_dante')
+      expect(danteRels.some((r) => r.target_tag_id === 'tag_vergil' || r.source_tag_id === 'tag_vergil')).toBe(true)
+    })
+
+    it('Scenario B: demotes Tag A into a preset under Tag B', () => {
+      docRepo.createDocument({ id: 'doc_demote', title: '降级测试文档' })
+      tagRepo.createTag({ id: 'tag_3v_standalone', name: '3V' })
+      tagRepo.createTag({ id: 'tag_vergil_host', name: '维吉尔' })
+
+      tagRepo.createProperty({ id: 'prop_diff', name: '难度', type: 'text' })
+      tagRepo.attachPropertyToTag('tag_vergil_host', 'prop_diff')
+
+      blockRepo.createBlock({
+        id: 'b_d1',
+        document_id: 'doc_demote',
+        parent_block_id: null,
+        type: 'paragraph',
+        content_json: '{}',
+        content_text: '3V Boss战记录',
+        sort_order: 'd0',
+      })
+      tagRepo.setBlockTags('b_d1', ['tag_3v_standalone'])
+
+      // Demote 3V into preset under 维吉尔 with preset values
+      const preset = tagRepo.demoteTagToPreset('tag_3v_standalone', 'tag_vergil_host', {
+        preset_name: '3V魔人形态',
+        preset_values: { prop_diff: 'DMD' },
+      })
+
+      expect(preset.name).toBe('3V魔人形态')
+      expect(preset.tag_id).toBe('tag_vergil_host')
+
+      // tag_3v_standalone should be deleted
+      expect(tagRepo.getTag('tag_3v_standalone')).toBeNull()
+
+      // Block 1 should now be tagged with tag_vergil_host and have DMD difficulty set
+      const b1Tags = tagRepo.getBlockTags('b_d1')
+      expect(b1Tags).toEqual(['tag_vergil_host'])
+
+      const b1Vals = tagRepo.getBlockTagValues('b_d1')
+      const diffVal = b1Vals.find((v) => v.property_id === 'prop_diff')
+      expect(diffVal).toBeDefined()
+      expect(JSON.parse(diffVal!.val_json)).toBe('DMD')
+    })
+
+    it('Scenario C: promotes Preset into an independent top-level Tag', () => {
+      docRepo.createDocument({ id: 'doc_promote', title: '提拔测试文档' })
+      tagRepo.createTag({ id: 'tag_v_parent', name: '维吉尔', icon: '🗡️' })
+      tagRepo.createProperty({ id: 'prop_form_name', name: '形态名称', type: 'text' })
+      tagRepo.attachPropertyToTag('tag_v_parent', 'prop_form_name')
+
+      // Create preset under 维吉尔
+      tagRepo.createTagPreset({
+        id: 'preset_5v',
+        tag_id: 'tag_v_parent',
+        name: '5代终极维吉尔',
+        icon: '⚡',
+        preset_values: { prop_form_name: '5V' },
+      })
+
+      // Block 1 matches preset (tagged with tag_v_parent + prop_form_name = '5V')
+      blockRepo.createBlock({
+        id: 'b_p1',
+        document_id: 'doc_promote',
+        parent_block_id: null,
+        type: 'paragraph',
+        content_json: '{}',
+        content_text: '5代维吉尔终极连招',
+        sort_order: 'p0',
+      })
+      tagRepo.setBlockTags('b_p1', ['tag_v_parent'])
+      tagRepo.setBlockTagValue({
+        block_id: 'b_p1',
+        tag_id: 'tag_v_parent',
+        property_id: 'prop_form_name',
+        val_json: JSON.stringify('5V'),
+      })
+
+      // Block 2 tagged with tag_v_parent but has different value '3V'
+      blockRepo.createBlock({
+        id: 'b_p2',
+        document_id: 'doc_promote',
+        parent_block_id: null,
+        type: 'paragraph',
+        content_json: '{}',
+        content_text: '3代普通维吉尔',
+        sort_order: 'p1',
+      })
+      tagRepo.setBlockTags('b_p2', ['tag_v_parent'])
+      tagRepo.setBlockTagValue({
+        block_id: 'b_p2',
+        tag_id: 'tag_v_parent',
+        property_id: 'prop_form_name',
+        val_json: JSON.stringify('3V'),
+      })
+
+      // Promote preset to Tag
+      const newTag = tagRepo.promotePresetToTag('preset_5v')
+
+      expect(newTag.name).toBe('5代终极维吉尔')
+      // Preset should be destroyed
+      expect(tagRepo.getPreset('preset_5v')).toBeNull()
+
+      // Properties inherited
+      const newTagProps = tagRepo.getTagProperties(newTag.id)
+      expect(newTagProps.some((p) => p.id === 'prop_form_name')).toBe(true)
+
+      // Block 1 should now have newTag
+      const b1Tags = tagRepo.getBlockTags('b_p1')
+      expect(b1Tags).toContain(newTag.id)
+      const b1NewTagVals = tagRepo.getBlockTagValues('b_p1').filter((v) => v.tag_id === newTag.id)
+      expect(b1NewTagVals.length).toBe(1)
+      expect(JSON.parse(b1NewTagVals[0].val_json)).toBe('5V')
+
+      // Block 2 should NOT have newTag
+      const b2Tags = tagRepo.getBlockTags('b_p2')
+      expect(b2Tags).not.toContain(newTag.id)
+
+      // Graph relation: 维吉尔 --(形态)--> 5代终极维吉尔
+      const rels = tagRepo.getTagRelations('tag_v_parent')
+      expect(rels.some((r) => r.relation_name === '形态' && r.target_tag_id === newTag.id)).toBe(true)
+
+      // Taxonomy hierarchy: 5代终极维吉尔 belongs to 维吉尔
+      const parentTags = tagRepo.getParentTags(newTag.id)
+      expect(parentTags.some((t) => t.id === 'tag_v_parent')).toBe(true)
+    })
   })
 })

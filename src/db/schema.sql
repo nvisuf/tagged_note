@@ -1,4 +1,4 @@
--- SQLite DDL for Tagged Note Core
+ -- SQLite DDL for Tagged Note Core
 
 -- 1. Documents Table
 CREATE TABLE IF NOT EXISTS documents (
@@ -36,7 +36,8 @@ CREATE TABLE IF NOT EXISTS tags (
     color TEXT,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
-    deleted_at INTEGER
+    deleted_at INTEGER,
+    aliases TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_tags_name ON tags(name);

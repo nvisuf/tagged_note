@@ -503,5 +503,104 @@ describe('TagManagerView Integration', () => {
     expect(screen.queryByTestId('parent-tag-pill-tag_dmc')).toBeNull()
     expect(tagRepo.getParentTags('tag_vergil').length).toBe(0)
   })
+
+  it('allows merging a tag into another tag (Scenario A: Tag -> Tag)', () => {
+    render(<TagManagerView tagRepo={tagRepo} />)
+
+    // Select Dante
+    fireEvent.click(screen.getAllByText('但丁')[0])
+    expect(screen.getByText('UID: tag_dante')).toBeDefined()
+
+    // Click "合并" button
+    const openMergeBtn = screen.getByTestId('open-merge-tag-modal-btn')
+    fireEvent.click(openMergeBtn)
+
+    // Merge modal opens
+    expect(screen.getByTestId('merge-tag-modal')).toBeDefined()
+    const targetSelect = screen.getByTestId('merge-target-select') as HTMLSelectElement
+    fireEvent.change(targetSelect, { target: { value: 'tag_vergil' } })
+
+    // Confirm merge
+    const confirmBtn = screen.getByTestId('confirm-merge-tag-btn')
+    fireEvent.click(confirmBtn)
+
+    // Modal closes, Dante is gone, Vergil is now selected
+    expect(screen.queryByTestId('merge-tag-modal')).toBeNull()
+    expect(tagRepo.getTag('tag_dante')).toBeNull()
+    const vergil = tagRepo.getTag('tag_vergil')!
+    expect(vergil.aliases).toContain('但丁')
+
+    // UI shows aliases
+    expect(screen.getByTestId('tag-aliases-container')).toBeDefined()
+    expect(screen.getByTestId('tag-alias-chip-但丁')).toBeDefined()
+  })
+
+  it('allows demoting a tag into a preset under parent tag (Scenario B: Tag -> Preset)', () => {
+    tagRepo.createTag({ id: 'tag_3v', name: '3V', icon: '⚡' })
+    render(<TagManagerView tagRepo={tagRepo} />)
+
+    // Select 3V
+    fireEvent.click(screen.getAllByText('3V')[0])
+    expect(screen.getByText('UID: tag_3v')).toBeDefined()
+
+    // Click "降级预设" button
+    const openDemoteBtn = screen.getByTestId('open-demote-tag-modal-btn')
+    fireEvent.click(openDemoteBtn)
+
+    // Demote modal opens
+    expect(screen.getByTestId('demote-tag-modal')).toBeDefined()
+    const parentSelect = screen.getByTestId('demote-parent-select') as HTMLSelectElement
+    fireEvent.change(parentSelect, { target: { value: 'tag_vergil' } })
+
+    const nameInput = screen.getByTestId('demote-preset-name-input') as HTMLInputElement
+    expect(nameInput.value).toBe('3V')
+
+    // Confirm demote
+    const confirmBtn = screen.getByTestId('confirm-demote-tag-btn')
+    fireEvent.click(confirmBtn)
+
+    // Modal closes, tag_3v is destroyed, tag_vergil has new preset
+    expect(screen.queryByTestId('demote-tag-modal')).toBeNull()
+    expect(tagRepo.getTag('tag_3v')).toBeNull()
+
+    const vergilPresets = tagRepo.getTagPresets('tag_vergil')
+    expect(vergilPresets.some((p) => p.name === '3V')).toBe(true)
+  })
+
+  it('allows promoting a preset to an independent tag (Scenario C: Preset -> Tag)', () => {
+    const preset = tagRepo.createTagPreset({
+      tag_id: 'tag_vergil',
+      name: '魔人形态',
+      icon: '😈',
+      preset_values: {},
+    })
+
+    const originalConfirm = window.confirm
+    window.confirm = () => true
+
+    try {
+      render(<TagManagerView tagRepo={tagRepo} />)
+
+      // Select Vergil
+      fireEvent.click(screen.getAllByText('维吉尔')[0])
+
+      // Preset item is rendered
+      expect(screen.getByTestId(`preset-item-${preset.id}`)).toBeDefined()
+
+      // Click "提拔为独立顶级实体标签"
+      const promoteBtn = screen.getByTestId(`promote-preset-${preset.id}`)
+      fireEvent.click(promoteBtn)
+
+      // Preset should be deleted, new tag should be created
+      expect(tagRepo.getPreset(preset.id)).toBeNull()
+      const newTag = tagRepo.listTags().find((t) => t.name === '魔人形态')
+      expect(newTag).toBeDefined()
+
+      // Should establish hierarchy / relations with parent tag
+      expect(tagRepo.getParentTags(newTag!.id).some((t) => t.id === 'tag_vergil')).toBe(true)
+    } finally {
+      window.confirm = originalConfirm
+    }
+  })
 })
 

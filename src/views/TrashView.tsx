@@ -12,6 +12,7 @@ interface TrashViewProps {
   onTagRestored?: (tagId: string) => void
   onPropertyRestored?: (propId: string) => void
   onPresetRestored?: (presetId: string) => void
+  onTrashCleared?: () => void
 }
 
 export const TrashView: React.FC<TrashViewProps> = ({
@@ -21,6 +22,7 @@ export const TrashView: React.FC<TrashViewProps> = ({
   onTagRestored,
   onPropertyRestored,
   onPresetRestored,
+  onTrashCleared,
 }) => {
   const [trashedDocs, setTrashedDocs] = useState<Document[]>([])
   const [trashedTags, setTrashedTags] = useState<Tag[]>([])
@@ -38,59 +40,121 @@ export const TrashView: React.FC<TrashViewProps> = ({
 
   useEffect(() => {
     reloadTrash()
-  }, [])
+  }, [docRepo, tagRepo])
+
+  const triggerPersist = () => {
+    try {
+      const db = (docRepo as any).db
+      if (db && typeof db.persistNow === 'function') {
+        db.persistNow()
+      }
+    } catch (e) {
+      console.error('Failed to trigger immediate persistence:', e)
+    }
+  }
 
   const handleRestoreDoc = (docId: string) => {
-    docRepo.restoreDocument(docId)
-    reloadTrash()
-    onDocumentRestored?.(docId)
+    try {
+      docRepo.restoreDocument(docId)
+      triggerPersist()
+      onDocumentRestored?.(docId)
+    } finally {
+      reloadTrash()
+    }
   }
 
   const handleDeleteDocPermanently = (docId: string) => {
-    docRepo.deleteDocument(docId)
-    reloadTrash()
+    try {
+      docRepo.deleteDocument(docId)
+      triggerPersist()
+      onTrashCleared?.()
+    } catch (err) {
+      console.error('Failed to delete document permanently:', err)
+    } finally {
+      reloadTrash()
+    }
   }
 
   const handleRestoreTag = (tagId: string) => {
-    tagRepo.restoreTag(tagId)
-    reloadTrash()
-    onTagRestored?.(tagId)
+    try {
+      tagRepo.restoreTag(tagId)
+      triggerPersist()
+      onTagRestored?.(tagId)
+    } finally {
+      reloadTrash()
+    }
   }
 
   const handleDeleteTagPermanently = (tagId: string) => {
-    tagRepo.deleteTag(tagId)
-    reloadTrash()
+    try {
+      tagRepo.deleteTag(tagId)
+      triggerPersist()
+      onTrashCleared?.()
+    } catch (err) {
+      console.error('Failed to delete tag permanently:', err)
+    } finally {
+      reloadTrash()
+    }
   }
 
   const handleRestoreProperty = (propId: string) => {
-    tagRepo.restoreProperty(propId)
-    reloadTrash()
-    onPropertyRestored?.(propId)
+    try {
+      tagRepo.restoreProperty(propId)
+      triggerPersist()
+      onPropertyRestored?.(propId)
+    } finally {
+      reloadTrash()
+    }
   }
 
   const handleDeletePropertyPermanently = (propId: string) => {
-    tagRepo.deleteTagProperty(propId)
-    reloadTrash()
+    try {
+      tagRepo.deleteTagProperty(propId)
+      triggerPersist()
+      onTrashCleared?.()
+    } catch (err) {
+      console.error('Failed to delete property permanently:', err)
+    } finally {
+      reloadTrash()
+    }
   }
 
   const handleRestorePreset = (presetId: string) => {
-    tagRepo.restoreTagPreset(presetId)
-    reloadTrash()
-    onPresetRestored?.(presetId)
+    try {
+      tagRepo.restoreTagPreset(presetId)
+      triggerPersist()
+      onPresetRestored?.(presetId)
+    } finally {
+      reloadTrash()
+    }
   }
 
   const handleDeletePresetPermanently = (presetId: string) => {
-    tagRepo.deleteTagPreset(presetId)
-    reloadTrash()
+    try {
+      tagRepo.deleteTagPreset(presetId)
+      triggerPersist()
+      onTrashCleared?.()
+    } catch (err) {
+      console.error('Failed to delete preset permanently:', err)
+    } finally {
+      reloadTrash()
+    }
   }
 
   const handleClearAll = () => {
-    docRepo.clearTrashDocuments()
-    tagRepo.clearTrashTags()
-    tagRepo.clearTrashProperties()
-    tagRepo.clearTrashPresets()
-    setIsConfirmingClear(false)
-    reloadTrash()
+    try {
+      docRepo.clearTrashDocuments()
+      tagRepo.clearTrashTags()
+      tagRepo.clearTrashProperties()
+      tagRepo.clearTrashPresets()
+      triggerPersist()
+      onTrashCleared?.()
+    } catch (err) {
+      console.error('Failed to clear trash:', err)
+    } finally {
+      setIsConfirmingClear(false)
+      reloadTrash()
+    }
   }
 
   const formatTime = (ts?: number | null) => {

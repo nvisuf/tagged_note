@@ -1,7 +1,16 @@
 import { create } from 'zustand'
 import type { Document, Tag } from '../types/domain'
 
-export type ActiveView = 'editor' | 'tags' | 'search' | 'trash'
+export type ActiveView =
+  | 'home'
+  | 'tiptap'
+  | 'gallery'
+  | 'tags'
+  | 'search'
+  | 'database'
+  | 'test'
+  | 'trash'
+  | 'editor'
 export type ThemeMode = 'light' | 'dark'
 
 interface AppState {

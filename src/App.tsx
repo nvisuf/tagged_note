@@ -1,18 +1,18 @@
-import { useEffect, useState, useRef } from 'react'
+import { useEffect, useState } from 'react'
+import { FileText, Plus } from 'lucide-react'
+import { Button } from './components/ui/button'
 import { Sidebar } from './components/layout/Sidebar'
 import { Header } from './components/layout/Header'
-import { DocumentEditorView } from './views/DocumentEditorView'
 import { TagManagerView } from './views/TagManagerView'
 import { QuerySearchView } from './views/QuerySearchView'
 import { TrashView } from './views/TrashView'
+import { HomeView } from './views/HomeView'
+import { TiptapEditorView } from './views/TiptapEditorView'
+import { GalleryView } from './views/GalleryView'
+import { DatabaseView } from './views/DatabaseView'
+import { TestView } from './views/TestView'
 import { useAppStore } from './store/useAppStore'
-import { createSqliteAdapter } from './db/sqlite-adapter'
-import { saveDatabaseToIndexedDB, loadDatabaseFromIndexedDB } from './db/storage'
-import { DocumentRepository } from './db/repositories/document-repo'
-import { BlockRepository } from './db/repositories/block-repo'
-import { TagRepository } from './db/repositories/tag-repo'
-import { QueryRepository } from './db/repositories/query-repo'
-import type { DatabaseAdapter } from './db/adapter'
+import { getDatabaseService, type AppRepositories } from './db/database-service'
 
 export default function App() {
   const {
@@ -29,131 +29,38 @@ export default function App() {
   const [isLoading, setIsLoading] = useState(true)
   const [initError, setInitError] = useState<string | null>(null)
   const [isSaving] = useState(false)
+  const [repos, setRepos] = useState<AppRepositories | null>(null)
 
-  // Stable Repository references
-  const adapterRef = useRef<DatabaseAdapter | null>(null)
-  const docRepoRef = useRef<DocumentRepository | null>(null)
-  const blockRepoRef = useRef<BlockRepository | null>(null)
-  const tagRepoRef = useRef<TagRepository | null>(null)
-  const queryRepoRef = useRef<QueryRepository | null>(null)
-
-  // Initialize DB and Seed default document if empty
+  // Initialize DB singleton and seed default document if empty
   useEffect(() => {
-    async function init() {
-      try {
-        const isNode = typeof process !== 'undefined' && Boolean(process.versions?.node)
-        let initialData: Uint8Array | undefined = undefined
+    let isMounted = true
 
-        if (!isNode) {
-          const saved = await loadDatabaseFromIndexedDB()
-          if (saved && saved.byteLength > 0) {
-            initialData = saved
-          }
-        }
-
-        const adapter = await createSqliteAdapter({
-          initialData,
-          onPersist: (data) => {
-            saveDatabaseToIndexedDB(data).catch((err) =>
-              console.error('IndexedDB save failed:', err)
-            )
-          },
-        })
-
-        adapterRef.current = adapter
-        const docRepo = new DocumentRepository(adapter)
-        const blockRepo = new BlockRepository(adapter)
-        const tagRepo = new TagRepository(adapter)
-        const queryRepo = new QueryRepository(adapter)
-
-      docRepoRef.current = docRepo
-      blockRepoRef.current = blockRepo
-      tagRepoRef.current = tagRepo
-      queryRepoRef.current = queryRepo
-
-      let docs = docRepo.listDocuments()
-      if (docs.length === 0) {
-        // Create demo document
-        const welcomeDoc = docRepo.createDocument({
-          id: 'doc_welcome',
-          title: '欢迎使用 Tagged Note',
-        })
-
-        // Create sample tags
-        tagRepo.createTag({
-          id: 'tag_vergil',
-          name: '维吉尔',
-          icon: '🗡️',
-          color: '#3b82f6',
-        })
-        tagRepo.addTagProperty({
-          id: 'prop_weapon',
-          tag_id: 'tag_vergil',
-          name: '武器',
-          type: 'text',
-        })
-
-        tagRepo.createTag({
-          id: 'tag_dante',
-          name: '但丁',
-          icon: '🔫',
-          color: '#ef4444',
-        })
-
-        tagRepo.createTagRelation({
-          id: 'rel_brother',
-          source_tag_id: 'tag_vergil',
-          relation_name: '弟弟',
-          target_tag_id: 'tag_dante',
-          inverse_name: '哥哥',
-          is_bidirectional: false,
-        })
-
-        // Create initial sample blocks
-        blockRepo.createBlock({
-          id: 'b_1',
-          document_id: welcomeDoc.id,
-          type: 'heading1',
-          content_json: JSON.stringify({ type: 'doc', content: [{ type: 'text', text: 'Tagged Note 快速开始' }] }),
-          content_text: 'Tagged Note 快速开始',
-          sort_order: 'a0',
-        })
-
-        const b2 = blockRepo.createBlock({
-          id: 'b_2',
-          document_id: welcomeDoc.id,
-          type: 'paragraph',
-          content_json: JSON.stringify({ type: 'doc', content: [{ type: 'text', text: '这是一个本地优先的原子化 Block 笔记。可以在正文任意位置输入 # 触发标签补全。' }] }),
-          content_text: '这是一个本地优先的原子化 Block 笔记。可以在正文任意位置输入 # 触发标签补全。',
-          sort_order: 'a1',
-        })
-
-        tagRepo.setBlockTags(b2.id, ['tag_vergil'])
-
-        docs = [welcomeDoc]
-      }
-
-      setDocuments(docs)
-      setTags(tagRepo.listTags())
-      setActiveDocumentId(docs[0].id)
-      setIsLoading(false)
-    } catch (err: any) {
-      console.error('Failed to initialize SQLite database:', err)
-      setInitError(err?.message || String(err))
-      setIsLoading(false)
-    }
-  }
+    getDatabaseService()
+      .then((services) => {
+        if (!isMounted) return
+        setRepos(services)
+        const docs = services.docRepo.listDocuments()
+        setDocuments(docs)
+        setTags(services.tagRepo.listTags())
+        setActiveDocumentId(docs.length > 0 ? docs[0].id : null)
+        setIsLoading(false)
+      })
+      .catch((err) => {
+        if (!isMounted) return
+        console.error('Failed to initialize SQLite database:', err)
+        setInitError(err?.message || String(err))
+        setIsLoading(false)
+      })
 
     const handleBeforeUnload = () => {
-      if (adapterRef.current && 'persistNow' in adapterRef.current) {
-        (adapterRef.current as any).persistNow()
+      if (repos?.adapter && 'persistNow' in repos.adapter) {
+        (repos.adapter as any).persistNow()
       }
     }
     window.addEventListener('beforeunload', handleBeforeUnload)
 
-    init()
-
     return () => {
+      isMounted = false
       window.removeEventListener('beforeunload', handleBeforeUnload)
     }
   }, [])
@@ -168,19 +75,19 @@ export default function App() {
   }, [theme])
 
   const handleCreateDocument = () => {
-    if (!docRepoRef.current) return
-    const newDoc = docRepoRef.current.createDocument({
+    if (!repos) return
+    const newDoc = repos.docRepo.createDocument({
       id: `doc_${Date.now()}`,
       title: '新文档',
     })
-    setDocuments(docRepoRef.current.listDocuments())
+    setDocuments(repos.docRepo.listDocuments())
     setActiveDocumentId(newDoc.id)
   }
 
   const handleDeleteDocument = (id: string) => {
-    if (!docRepoRef.current) return
-    docRepoRef.current.trashDocument(id)
-    const remaining = docRepoRef.current.listDocuments()
+    if (!repos) return
+    repos.docRepo.trashDocument(id)
+    const remaining = repos.docRepo.listDocuments()
     setDocuments(remaining)
     if (activeDocumentId === id) {
       setActiveDocumentId(remaining.length > 0 ? remaining[0].id : null)
@@ -188,9 +95,9 @@ export default function App() {
   }
 
   const handleTitleChange = (newTitle: string) => {
-    if (!docRepoRef.current || !activeDocumentId) return
-    docRepoRef.current.updateDocument(activeDocumentId, { title: newTitle })
-    setDocuments(docRepoRef.current.listDocuments())
+    if (!repos || !activeDocumentId) return
+    repos.docRepo.updateDocument(activeDocumentId, { title: newTitle })
+    setDocuments(repos.docRepo.listDocuments())
   }
 
   const activeDoc = documents.find((d) => d.id === activeDocumentId)
@@ -231,14 +138,19 @@ export default function App() {
         <Header onTitleChange={handleTitleChange} isSaving={isSaving} />
 
         <main className="flex-1 overflow-y-auto">
-          {activeView === 'editor' && activeDocumentId && blockRepoRef.current && tagRepoRef.current && (
-            <div data-testid="view-editor" className="max-w-4xl mx-auto py-8 px-6">
-              <DocumentEditorView
-                documentId={activeDocumentId}
-                documentTitle={activeDoc?.title}
-                blockRepo={blockRepoRef.current}
-                tagRepo={tagRepoRef.current}
-                queryRepo={queryRepoRef.current || undefined}
+          {activeView === 'home' && (
+            <div data-testid="view-home" className="max-w-7xl mx-auto py-8 px-6">
+              <HomeView onNavigate={(view) => setActiveView(view)} />
+            </div>
+          )}
+
+          {activeView === 'tiptap' && (
+            <div data-testid="view-tiptap" className="max-w-7xl mx-auto py-8 px-6">
+              <TiptapEditorView
+                documentId={activeDocumentId || (documents[0]?.id ?? 'doc_default')}
+                documentTitle={activeDoc?.title || (documents[0]?.title ?? 'TipTap 编辑器测试')}
+                blockRepo={repos?.blockRepo}
+                tagRepo={repos?.tagRepo}
                 onNavigateToDocument={(id) => setActiveDocumentId(id)}
                 onTagClick={(tagId) => {
                   useAppStore.getState().setSelectedTagId(tagId)
@@ -248,37 +160,88 @@ export default function App() {
             </div>
           )}
 
-          {activeView === 'tags' && tagRepoRef.current && (
+          {activeView === 'gallery' && (
+            <div data-testid="view-gallery" className="max-w-7xl mx-auto py-8 px-6">
+              <GalleryView />
+            </div>
+          )}
+
+          {activeView === 'database' && (
+            <div data-testid="view-database" className="max-w-7xl mx-auto py-8 px-6">
+              <DatabaseView />
+            </div>
+          )}
+
+          {activeView === 'test' && (
+            <div data-testid="view-test" className="max-w-7xl mx-auto py-8 px-6">
+              <TestView />
+            </div>
+          )}
+
+          {activeView === 'editor' && activeDocumentId && repos && (
+            <div data-testid="view-editor" className="max-w-7xl mx-auto py-8 px-6">
+              <TiptapEditorView
+                key={activeDocumentId}
+                documentId={activeDocumentId}
+                documentTitle={activeDoc?.title}
+                blockRepo={repos.blockRepo}
+                tagRepo={repos.tagRepo}
+                onNavigateToDocument={(id) => setActiveDocumentId(id)}
+                onTagClick={(tagId) => {
+                  useAppStore.getState().setSelectedTagId(tagId)
+                  setActiveView('tags')
+                }}
+              />
+            </div>
+          )}
+
+          {activeView === 'editor' && !activeDocumentId && (
+            <div className="flex flex-col items-center justify-center h-full text-muted-foreground p-8 text-center space-y-3">
+              <FileText className="w-10 h-10 opacity-30" />
+              <p className="text-sm font-medium">暂无打开的文档</p>
+              <p className="text-xs text-muted-foreground/80">可在左侧新建文档，或在回收站中恢复已删除的文档</p>
+              <Button size="sm" onClick={handleCreateDocument} className="gap-1.5 text-xs">
+                <Plus className="w-3.5 h-3.5" />
+                新建文档
+              </Button>
+            </div>
+          )}
+
+          {activeView === 'tags' && repos && (
             <div data-testid="view-tags" className="max-w-5xl mx-auto py-8 px-6">
               <TagManagerView
-                tagRepo={tagRepoRef.current}
+                tagRepo={repos.tagRepo}
                 onSelectTagForQuery={() => setActiveView('search')}
               />
             </div>
           )}
 
-          {activeView === 'search' && queryRepoRef.current && tagRepoRef.current && (
-            <div data-testid="view-search" className="max-w-4xl mx-auto py-8 px-6">
+          {activeView === 'search' && repos && (
+            <div data-testid="view-search" className="max-w-7xl mx-auto py-8 px-6">
               <QuerySearchView
-                queryRepo={queryRepoRef.current}
-                tagRepo={tagRepoRef.current}
+                queryRepo={repos.queryRepo}
+                tagRepo={repos.tagRepo}
                 onNavigateToDocument={(docId) => setActiveDocumentId(docId)}
               />
             </div>
           )}
 
-          {activeView === 'trash' && docRepoRef.current && tagRepoRef.current && (
-            <div data-testid="view-trash" className="max-w-4xl mx-auto py-8 px-6">
+          {activeView === 'trash' && repos && (
+            <div data-testid="view-trash" className="max-w-7xl mx-auto py-8 px-6">
               <TrashView
-                docRepo={docRepoRef.current}
-                tagRepo={tagRepoRef.current}
+                docRepo={repos.docRepo}
+                tagRepo={repos.tagRepo}
                 onDocumentRestored={(docId) => {
-                  const updatedDocs = docRepoRef.current!.listDocuments()
+                  const updatedDocs = repos.docRepo.listDocuments()
                   setDocuments(updatedDocs)
                   setActiveDocumentId(docId)
                 }}
                 onTagRestored={() => {
-                  setTags(tagRepoRef.current!.listTags())
+                  setTags(repos.tagRepo.listTags())
+                }}
+                onTrashCleared={() => {
+                  setDocuments(repos.docRepo.listDocuments())
+                  setTags(repos.tagRepo.listTags())
                 }}
               />
             </div>

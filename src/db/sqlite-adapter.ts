@@ -101,8 +101,8 @@ export async function createSqliteAdapter(options: SqliteAdapterOptions = {}): P
   const SQL = await sqlPromise
   const db = options.initialData ? new SQL.Database(options.initialData) : new SQL.Database()
   
-  // Enable foreign keys
-  db.run('PRAGMA foreign_keys = ON;')
+  // Disable foreign keys during startup migrations and schema initialization
+  db.run('PRAGMA foreign_keys = OFF;')
 
   // Check and perform migration if loaded database has legacy tag_properties table
   try {
@@ -141,13 +141,45 @@ export async function createSqliteAdapter(options: SqliteAdapterOptions = {}): P
     console.error('Migration error for tag_properties:', err)
   }
 
+  // Check and perform migration if block_tag_values still has legacy foreign key referencing tag_properties
+  try {
+    const btvFkInfo = db.exec("PRAGMA foreign_key_list(block_tag_values);")
+    const hasLegacyBtvFk = btvFkInfo.length > 0 && btvFkInfo[0].values.some((row: any[]) => row[2] === 'tag_properties')
+    const btvMaster = db.exec("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'block_tag_values';")
+    const ddl = btvMaster.length > 0 && btvMaster[0].values.length > 0 ? String(btvMaster[0].values[0][0]) : ''
+    const ddlHasLegacyFk = ddl.toLowerCase().includes('references tag_properties')
+
+    if (hasLegacyBtvFk || ddlHasLegacyFk) {
+      db.run(`
+        CREATE TABLE IF NOT EXISTS block_tag_values_new (
+          block_id TEXT NOT NULL,
+          tag_id TEXT NOT NULL,
+          property_id TEXT NOT NULL,
+          val_json TEXT NOT NULL,
+          val_num_min REAL,
+          val_num_max REAL,
+          PRIMARY KEY (block_id, tag_id, property_id),
+          FOREIGN KEY(block_id) REFERENCES blocks(id) ON DELETE CASCADE,
+          FOREIGN KEY(tag_id) REFERENCES tags(id) ON DELETE CASCADE,
+          FOREIGN KEY(property_id) REFERENCES properties(id) ON DELETE CASCADE
+        );
+        INSERT OR IGNORE INTO block_tag_values_new (block_id, tag_id, property_id, val_json, val_num_min, val_num_max)
+        SELECT block_id, tag_id, property_id, val_json, val_num_min, val_num_max FROM block_tag_values;
+
+        DROP TABLE block_tag_values;
+        ALTER TABLE block_tag_values_new RENAME TO block_tag_values;
+        CREATE INDEX IF NOT EXISTS idx_btv_query ON block_tag_values(tag_id, property_id, val_num_min, val_num_max);
+      `)
+    }
+  } catch (err) {
+    console.error('Migration error for block_tag_values:', err)
+  }
+
   // Check and perform migration for legacy tag_presets with preset_values_json column
   try {
     const presetTableInfo = db.exec("PRAGMA table_info(tag_presets);")
     const hasPresetValuesJson = presetTableInfo.length > 0 && presetTableInfo[0].values.some((col: any[]) => col[1] === 'preset_values_json')
     if (hasPresetValuesJson) {
-      db.run("PRAGMA foreign_keys = OFF;")
-
       // 1. Ensure tag_preset_values table exists
       db.run(`
         CREATE TABLE IF NOT EXISTS tag_preset_values (
@@ -217,8 +249,6 @@ export async function createSqliteAdapter(options: SqliteAdapterOptions = {}): P
         CREATE INDEX IF NOT EXISTS idx_tag_presets_tag ON tag_presets(tag_id);
         CREATE INDEX IF NOT EXISTS idx_tag_presets_name ON tag_presets(name);
       `)
-
-      db.run("PRAGMA foreign_keys = ON;")
     }
   } catch (err) {
     console.error('Migration error for tag_presets:', err)
@@ -236,6 +266,9 @@ export async function createSqliteAdapter(options: SqliteAdapterOptions = {}): P
   } catch {}
   try {
     db.run("ALTER TABLE tag_presets ADD COLUMN deleted_at INTEGER;")
+  } catch {}
+  try {
+    db.run("ALTER TABLE tags ADD COLUMN aliases TEXT;")
   } catch {}
 
   // Apply schema
@@ -260,6 +293,9 @@ export async function createSqliteAdapter(options: SqliteAdapterOptions = {}): P
   } catch (err) {
     console.error('Error during orphan cleanup:', err)
   }
+
+  // Re-enable foreign keys for runtime
+  db.run('PRAGMA foreign_keys = ON;')
 
   return new SqliteAdapter(db, options.onPersist)
 }

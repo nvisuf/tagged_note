@@ -217,4 +217,228 @@ describe('TrashView Integration', () => {
     expect(tagRepo.listTrashedPresets().length).toBe(0)
     expect(screen.getByText('回收站是空的')).toBeDefined()
   })
+
+  it('reproduces page refresh after trashing and attempts to clear trash', async () => {
+    // 1. Initial state has trashed items in docRepo and tagRepo
+    const exportedData = (docRepo as any).db.exportData()
+
+    // 2. Simulate page reload by creating a new adapter with initialData
+    const newDb = await createSqliteAdapter({ initialData: exportedData })
+    const newDocRepo = new DocumentRepository(newDb)
+    const newTagRepo = new TagRepository(newDb)
+
+    // 3. Render TrashView with reloaded repos
+    render(<TrashView docRepo={newDocRepo} tagRepo={newTagRepo} />)
+
+    expect(screen.getByText('被删除的备忘录')).toBeDefined()
+    expect(screen.getByText(/共 4 项/i)).toBeDefined()
+
+    // 4. Click clear trash
+    const clearBtn = screen.getByTestId('clear-trash-btn')
+    fireEvent.click(clearBtn)
+
+    const confirmBtn = screen.getByTestId('confirm-clear-trash-btn')
+    fireEvent.click(confirmBtn)
+
+    // Check if cleared
+    expect(newDocRepo.listTrashedDocuments().length).toBe(0)
+    expect(newTagRepo.listTrashedTags().length).toBe(0)
+    expect(newTagRepo.listTrashedProperties().length).toBe(0)
+    expect(newTagRepo.listTrashedPresets().length).toBe(0)
+  })
+
+  it('tests clearing trash with realistic seeded data (tag_vergil, blocks, relations, etc.)', async () => {
+    const db = await createSqliteAdapter({ inMemory: true })
+    const dRepo = new DocumentRepository(db)
+    const tRepo = new TagRepository(db)
+
+    // Create realistic seed data as App.tsx does
+    dRepo.createDocument({ id: 'doc_welcome', title: '欢迎使用 Tagged Note' })
+    tRepo.createTag({ id: 'tag_vergil', name: '维吉尔', icon: '🗡️', color: '#3b82f6' })
+    tRepo.addTagProperty({ id: 'prop_weapon', tag_id: 'tag_vergil', name: '武器', type: 'text' })
+    tRepo.createTag({ id: 'tag_dante', name: '但丁', icon: '🔫', color: '#ef4444' })
+    tRepo.createTagRelation({
+      id: 'rel_brother',
+      source_tag_id: 'tag_vergil',
+      relation_name: '弟弟',
+      target_tag_id: 'tag_dante',
+      inverse_name: '哥哥',
+      is_bidirectional: false,
+    })
+    tRepo.createTagPreset({
+      id: 'preset_3v',
+      tag_id: 'tag_vergil',
+      name: '3v',
+      preset_values: { prop_weapon: '阎魔刀' },
+    })
+
+    // Now trash welcomeDoc, tag_vergil, prop_weapon, and preset_3v
+    dRepo.trashDocument('doc_welcome')
+    tRepo.trashTag('tag_vergil')
+    tRepo.trashProperty('prop_weapon')
+    tRepo.trashTagPreset('preset_3v')
+
+    // Export DB data (simulating persistence to IndexedDB)
+    const exported = (db as any).exportData()
+
+    // Simulate page reload with exported data
+    const reloadedDb = await createSqliteAdapter({ initialData: exported })
+    const reloadedDocRepo = new DocumentRepository(reloadedDb)
+    const reloadedTagRepo = new TagRepository(reloadedDb)
+
+    render(<TrashView docRepo={reloadedDocRepo} tagRepo={reloadedTagRepo} />)
+
+    // Try to clear trash
+    const clearBtn = screen.getByTestId('clear-trash-btn')
+    fireEvent.click(clearBtn)
+    const confirmBtn = screen.getByTestId('confirm-clear-trash-btn')
+    fireEvent.click(confirmBtn)
+
+    expect(reloadedDocRepo.listTrashedDocuments().length).toBe(0)
+    expect(reloadedTagRepo.listTrashedTags().length).toBe(0)
+    expect(reloadedTagRepo.listTrashedProperties().length).toBe(0)
+    expect(reloadedTagRepo.listTrashedPresets().length).toBe(0)
+  })
+
+  it('safely handles page reload when all documents including doc_welcome are in trash', async () => {
+    const db = await createSqliteAdapter({ inMemory: true })
+    const dRepo = new DocumentRepository(db)
+
+    // Seed doc_welcome
+    dRepo.createDocument({ id: 'doc_welcome', title: '欢迎使用 Tagged Note' })
+    dRepo.trashDocument('doc_welcome')
+
+    const exported = (db as any).exportData()
+
+    // Reload DB
+    const reloadedDb = await createSqliteAdapter({ initialData: exported })
+    const reloadedDocRepo = new DocumentRepository(reloadedDb)
+
+    const docs = reloadedDocRepo.listDocuments()
+    const trashedDocs = reloadedDocRepo.listTrashedDocuments()
+    const totalDocsCount = docs.length + trashedDocs.length
+
+    // App logic: should NOT try to re-seed doc_welcome when totalDocsCount > 0
+    expect(totalDocsCount).toBe(1)
+    expect(docs.length).toBe(0)
+    expect(trashedDocs.length).toBe(1)
+  })
+
+  it('tests trashing and clearing ONLY tag_dante after reload', async () => {
+    const db = await createSqliteAdapter({ inMemory: true })
+    const dRepo = new DocumentRepository(db)
+    const tRepo = new TagRepository(db)
+
+    dRepo.createDocument({ id: 'doc_welcome', title: '欢迎使用 Tagged Note' })
+    tRepo.createTag({ id: 'tag_vergil', name: '维吉尔', icon: '🗡️', color: '#3b82f6' })
+    tRepo.createTag({ id: 'tag_dante', name: '但丁', icon: '🔫', color: '#ef4444' })
+    tRepo.createTagRelation({
+      id: 'rel_brother',
+      source_tag_id: 'tag_vergil',
+      relation_name: '弟弟',
+      target_tag_id: 'tag_dante',
+      inverse_name: '哥哥',
+      is_bidirectional: false,
+    })
+
+    // Trash ONLY tag_dante
+    tRepo.trashTag('tag_dante')
+
+    // Reload
+    const exported = (db as any).exportData()
+    const reloadedDb = await createSqliteAdapter({ initialData: exported })
+    const reloadedDocRepo = new DocumentRepository(reloadedDb)
+    const reloadedTagRepo = new TagRepository(reloadedDb)
+
+    render(<TrashView docRepo={reloadedDocRepo} tagRepo={reloadedTagRepo} />)
+    fireEvent.click(screen.getByTestId('clear-trash-btn'))
+    fireEvent.click(screen.getByTestId('confirm-clear-trash-btn'))
+
+    expect(reloadedTagRepo.listTrashedTags().length).toBe(0)
+  })
+
+  it('tests trashing and clearing ONLY tag_vergil after reload', async () => {
+    const db = await createSqliteAdapter({ inMemory: true })
+    const dRepo = new DocumentRepository(db)
+    const tRepo = new TagRepository(db)
+
+    dRepo.createDocument({ id: 'doc_welcome', title: '欢迎使用 Tagged Note' })
+    tRepo.createTag({ id: 'tag_vergil', name: '维吉尔', icon: '🗡️', color: '#3b82f6' })
+    tRepo.createTag({ id: 'tag_dante', name: '但丁', icon: '🔫', color: '#ef4444' })
+    tRepo.createTagRelation({
+      id: 'rel_brother',
+      source_tag_id: 'tag_vergil',
+      relation_name: '弟弟',
+      target_tag_id: 'tag_dante',
+      inverse_name: '哥哥',
+      is_bidirectional: false,
+    })
+
+    // Trash ONLY tag_vergil
+    tRepo.trashTag('tag_vergil')
+
+    // Reload
+    const exported = (db as any).exportData()
+    const reloadedDb = await createSqliteAdapter({ initialData: exported })
+    const reloadedDocRepo = new DocumentRepository(reloadedDb)
+    const reloadedTagRepo = new TagRepository(reloadedDb)
+
+    render(<TrashView docRepo={reloadedDocRepo} tagRepo={reloadedTagRepo} />)
+    fireEvent.click(screen.getByTestId('clear-trash-btn'))
+    fireEvent.click(screen.getByTestId('confirm-clear-trash-btn'))
+
+    expect(reloadedTagRepo.listTrashedTags().length).toBe(0)
+  })
+
+  it('tests trashing and clearing ONLY a property after reload', async () => {
+    const db = await createSqliteAdapter({ inMemory: true })
+    const tRepo = new TagRepository(db)
+
+    tRepo.createTag({ id: 'tag_vergil', name: '维吉尔', icon: '🗡️' })
+    tRepo.addTagProperty({ id: 'prop_weapon', tag_id: 'tag_vergil', name: '武器', type: 'text' })
+
+    // Trash ONLY property
+    tRepo.trashProperty('prop_weapon')
+
+    // Reload
+    const exported = (db as any).exportData()
+    const reloadedDb = await createSqliteAdapter({ initialData: exported })
+    const reloadedDocRepo = new DocumentRepository(reloadedDb)
+    const reloadedTagRepo = new TagRepository(reloadedDb)
+
+    render(<TrashView docRepo={reloadedDocRepo} tagRepo={reloadedTagRepo} />)
+    fireEvent.click(screen.getByTestId('clear-trash-btn'))
+    fireEvent.click(screen.getByTestId('confirm-clear-trash-btn'))
+
+    expect(reloadedTagRepo.listTrashedProperties().length).toBe(0)
+  })
+
+  it('tests trashing and clearing ONLY a preset after reload', async () => {
+    const db = await createSqliteAdapter({ inMemory: true })
+    const tRepo = new TagRepository(db)
+
+    tRepo.createTag({ id: 'tag_vergil', name: '维吉尔', icon: '🗡️' })
+    tRepo.addTagProperty({ id: 'prop_weapon', tag_id: 'tag_vergil', name: '武器', type: 'text' })
+    tRepo.createTagPreset({
+      id: 'preset_3v',
+      tag_id: 'tag_vergil',
+      name: '3v',
+      preset_values: { prop_weapon: '阎魔刀' },
+    })
+
+    // Trash ONLY preset
+    tRepo.trashTagPreset('preset_3v')
+
+    // Reload
+    const exported = (db as any).exportData()
+    const reloadedDb = await createSqliteAdapter({ initialData: exported })
+    const reloadedDocRepo = new DocumentRepository(reloadedDb)
+    const reloadedTagRepo = new TagRepository(reloadedDb)
+
+    render(<TrashView docRepo={reloadedDocRepo} tagRepo={reloadedTagRepo} />)
+    fireEvent.click(screen.getByTestId('clear-trash-btn'))
+    fireEvent.click(screen.getByTestId('confirm-clear-trash-btn'))
+
+    expect(reloadedTagRepo.listTrashedPresets().length).toBe(0)
+  })
 })

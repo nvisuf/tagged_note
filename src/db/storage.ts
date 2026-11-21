@@ -2,8 +2,12 @@ const DB_NAME = 'tagged_note_db'
 const STORE_NAME = 'sqlite_storage'
 const KEY_NAME = 'database_file'
 
+let cachedDbPromise: Promise<IDBDatabase> | null = null
+
 function openDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+  if (cachedDbPromise) return cachedDbPromise
+
+  cachedDbPromise = new Promise((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
       return reject(new Error('IndexedDB not supported in this environment'))
     }
@@ -14,9 +18,23 @@ function openDb(): Promise<IDBDatabase> {
         db.createObjectStore(STORE_NAME)
       }
     }
-    req.onsuccess = () => resolve(req.result)
-    req.onerror = () => reject(req.error)
+    req.onsuccess = () => {
+      const db = req.result
+      db.onclose = () => {
+        cachedDbPromise = null
+      }
+      db.onerror = () => {
+        cachedDbPromise = null
+      }
+      resolve(db)
+    }
+    req.onerror = () => {
+      cachedDbPromise = null
+      reject(req.error)
+    }
   })
+
+  return cachedDbPromise
 }
 
 export async function saveDatabaseToIndexedDB(data: Uint8Array): Promise<void> {
@@ -51,6 +69,32 @@ export async function loadDatabaseFromIndexedDB(): Promise<Uint8Array | null> {
       }
       req.onerror = () => reject(req.error)
     })
+  } catch {
+    return null
+  }
+}
+
+export async function saveDatabaseToLocalFile(data: Uint8Array): Promise<boolean> {
+  if (typeof fetch === 'undefined') return false
+  try {
+    const res = await fetch('/api/db', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: new Uint8Array(data),
+    })
+    return res.ok
+  } catch {
+    return false
+  }
+}
+
+export async function loadDatabaseFromLocalFile(): Promise<Uint8Array | null> {
+  if (typeof fetch === 'undefined') return null
+  try {
+    const res = await fetch('/api/db')
+    if (res.status === 204 || !res.ok) return null
+    const buf = await res.arrayBuffer()
+    return buf.byteLength > 0 ? new Uint8Array(buf) : null
   } catch {
     return null
   }

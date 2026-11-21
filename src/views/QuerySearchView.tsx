@@ -84,20 +84,18 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
     if (selectedTagId) {
       const props = tagRepo.getTagProperties(selectedTagId)
       setProperties(props)
-      if (props.length > 0) {
-        setSelectedPropId(props[0].id)
-      } else {
-        setSelectedPropId('')
-      }
     } else {
       const allProps = tagRepo.listAllProperties()
       setProperties(allProps as any)
-      if (allProps.length > 0) {
-        setSelectedPropId(allProps[0].id)
-      } else {
-        setSelectedPropId('')
-      }
     }
+    // 默认选用全部属性（不强制绑定首个属性）
+    setSelectedPropId('')
+    setNumMin('')
+    setNumMax('')
+    setNumOp('between')
+    setTextMatch('')
+    setSelectedOptionVal('')
+    setSelectedRefTagId('')
   }, [selectedTagId, tagRepo])
 
   const getTagName = (tagId: string) => {
@@ -499,7 +497,7 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
                   className="w-full h-8 px-2.5 bg-muted/40 border border-input rounded text-xs focus:outline-none"
                   data-testid="filter-property-select"
                 >
-                  <option value="">全部属性（仅按标签/快捷标签）</option>
+                  <option value="">全部属性</option>
                   {properties.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name} ({p.type})
