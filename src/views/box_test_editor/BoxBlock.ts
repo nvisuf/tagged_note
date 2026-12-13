@@ -1,0 +1,752 @@
+import { Node, mergeAttributes } from '@tiptap/core'
+import Document from '@tiptap/extension-document'
+import type { Node as ProseMirrorNode, ResolvedPos } from '@tiptap/pm/model'
+import { GapCursor } from '@tiptap/pm/gapcursor'
+import {
+  NodeSelection,
+  Plugin,
+  PluginKey,
+  TextSelection,
+  type EditorState,
+  type Transaction,
+} from '@tiptap/pm/state'
+import type { EditorView } from '@tiptap/pm/view'
+import { ReactNodeViewRenderer } from '@tiptap/react'
+import { BoxNodeView } from './BoxNodeView'
+
+export const SNAP_WIDTHS = [25, 33, 50, 66, 75, 100] as const
+const SNAP_THRESHOLD = 2.5
+const MIN_BOX_WIDTH = 20
+const MAX_BOX_WIDTH = 100
+const DROP_EDGE_RATIO = 0.25
+const AUTO_SCROLL_EDGE_PX = 80
+
+export const boxDropAssistPluginKey = new PluginKey('boxDropAssist')
+export const imageSideCursorPluginKey = new PluginKey('imageSideCursor')
+
+declare module '@tiptap/core' {
+  interface Commands<ReturnType> {
+    boxBlock: {
+      insertSiblingBox: () => ReturnType
+      insertNestedBox: () => ReturnType
+      exitToParentBoxNextLine: () => ReturnType
+      wrapParagraphInNestedBox: () => ReturnType
+    }
+  }
+}
+
+/**
+ * Clamp width percentage to [20, 100] and snap to common column fractions unless disabled.
+ */
+export function snapBoxWidth(rawPercent: number, disableSnap = false): number {
+  if (!Number.isFinite(rawPercent)) return MAX_BOX_WIDTH
+  const clamped = Math.min(MAX_BOX_WIDTH, Math.max(MIN_BOX_WIDTH, rawPercent))
+  if (!disableSnap) {
+    for (const target of SNAP_WIDTHS) {
+      if (Math.abs(clamped - target) <= SNAP_THRESHOLD) {
+        return target
+      }
+    }
+  }
+  return Math.round(clamped)
+}
+
+function firstNonEmptyLine(text: string): string | null {
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (trimmed) return trimmed
+  }
+  return null
+}
+
+/**
+ * Extract a single-line summary from the first child of a boxBlock.
+ */
+export function getBoxSummaryText(node: ProseMirrorNode): string {
+  const firstChild = node.firstChild
+  if (!firstChild) return '空盒子'
+
+  const typeName = firstChild.type.name
+
+  if (typeName === 'boxBlock') {
+    const nested = getBoxSummaryText(firstChild)
+    return nested === '空盒子' ? '嵌套盒子' : `↳ ${nested}`
+  }
+
+  if (typeName === 'image') {
+    const alt = typeof firstChild.attrs?.alt === 'string' ? firstChild.attrs.alt.trim() : ''
+    return `[图片] ${alt || '未命名图片'}`
+  }
+
+  if (typeName === 'rawHtmlBlock') {
+    const rawHtml = typeof firstChild.attrs?.html === 'string' ? firstChild.attrs.html : ''
+    const plain = rawHtml
+      .replace(/<\/(p|div|li|h[1-6]|tr|blockquote|pre)>/gi, '\n')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<[^>]*>/g, '')
+    return firstNonEmptyLine(plain) || '[HTML 块]'
+  }
+
+  if (typeName === 'horizontalRule') {
+    return '[分割线]'
+  }
+
+  if (typeName === 'blockMath') {
+    const latex = typeof firstChild.attrs?.latex === 'string' ? firstChild.attrs.latex.trim() : ''
+    return latex ? `[公式] ${latex}` : '[公式]'
+  }
+
+  const text = firstChild.textBetween(0, firstChild.content.size, '\n', '\n')
+  return firstNonEmptyLine(text) || '空盒子'
+}
+
+function findClosestBoxBlockDepth($pos: ResolvedPos): number | null {
+  for (let d = $pos.depth; d >= 1; d--) {
+    if ($pos.node(d).type.name === 'boxBlock') {
+      return d
+    }
+  }
+  return null
+}
+
+/**
+ * Move a boxBlock node before or after another boxBlock node cleanly.
+ * Returns null if source/target are invalid or target is inside source.
+ */
+export function moveBoxBlockRelative(
+  state: EditorState,
+  sourcePos: number,
+  targetPos: number,
+  placement: 'before' | 'after'
+): Transaction | null {
+  const sourceNode = state.doc.nodeAt(sourcePos)
+  const targetNode = state.doc.nodeAt(targetPos)
+  if (!sourceNode || sourceNode.type.name !== 'boxBlock') return null
+  if (!targetNode || targetNode.type.name !== 'boxBlock') return null
+
+  if (targetPos >= sourcePos && targetPos < sourcePos + sourceNode.nodeSize) {
+    return null
+  }
+
+  const rawInsertPos =
+    placement === 'before' ? targetPos : targetPos + targetNode.nodeSize
+  const tr = state.tr
+  tr.delete(sourcePos, sourcePos + sourceNode.nodeSize)
+  const mappedInsertPos = tr.mapping.map(rawInsertPos)
+  tr.insert(mappedInsertPos, sourceNode)
+  tr.setSelection(
+    TextSelection.near(
+      tr.doc.resolve(Math.min(mappedInsertPos + 2, tr.doc.content.size))
+    )
+  )
+  return tr.scrollIntoView()
+}
+
+function findScrollableContainer(startEl: HTMLElement): HTMLElement | null {
+  let el: HTMLElement | null = startEl.parentElement
+  while (el) {
+    const style = window.getComputedStyle(el)
+    const overflowY = style.overflowY
+    if (
+      (overflowY === 'auto' || overflowY === 'scroll') &&
+      el.scrollHeight > el.clientHeight
+    ) {
+      return el
+    }
+    el = el.parentElement
+  }
+  return (document.scrollingElement as HTMLElement | null) ?? null
+}
+
+function resolveBoxShellTarget(
+  view: EditorView,
+  event: DragEvent
+): { shellEl: HTMLElement; pos: number; placement: 'before' | 'after' | null } | null {
+  const targetEl = event.target as HTMLElement | null
+  if (!targetEl) return null
+
+  let shellEl = targetEl.closest?.('.box-block-shell') as HTMLElement | null
+  if (!shellEl) {
+    const renderer = targetEl.closest?.('.node-boxBlock') as HTMLElement | null
+    shellEl = (renderer?.querySelector?.(':scope > .box-block-shell') as HTMLElement | null) ?? null
+  }
+  if (!shellEl || !view.dom.contains(shellEl)) return null
+
+  try {
+    const domPos = view.posAtDOM(shellEl, 0)
+    const $pos = view.state.doc.resolve(domPos)
+    const expectedRenderer = shellEl.parentElement?.classList.contains('react-renderer')
+      ? shellEl.parentElement
+      : shellEl
+
+    let matchedPos: number | null = null
+    for (let d = $pos.depth; d >= 1; d--) {
+      if ($pos.node(d).type.name === 'boxBlock') {
+        const candidatePos = $pos.before(d)
+        const candidateDom = view.nodeDOM(candidatePos)
+        if (candidateDom === expectedRenderer || candidateDom === shellEl) {
+          matchedPos = candidatePos
+          break
+        }
+        if (matchedPos === null) {
+          matchedPos = candidatePos
+        }
+      }
+    }
+
+    if (matchedPos === null) return null
+
+    const rect = shellEl.getBoundingClientRect()
+    const ratio = rect.height > 0 ? (event.clientY - rect.top) / rect.height : 0.5
+    const placement: 'before' | 'after' | null =
+      ratio <= DROP_EDGE_RATIO
+        ? 'before'
+        : ratio >= 1 - DROP_EDGE_RATIO
+          ? 'after'
+          : null
+
+    return { shellEl, pos: matchedPos, placement }
+  } catch {
+    return null
+  }
+}
+
+function createBoxDropAssistPlugin(): Plugin {
+  return new Plugin({
+    key: boxDropAssistPluginKey,
+    view(editorView) {
+      let isEditorDragging = false
+      let scrollRafId: number | null = null
+      let scrollSpeed = 0
+      let scrollTargetEl: HTMLElement | null = null
+
+      const clearDropIndicator = () => {
+        editorView.dom
+          .querySelectorAll('[data-drop-position]')
+          .forEach((el) => el.removeAttribute('data-drop-position'))
+      }
+
+      const stopAutoScroll = () => {
+        scrollSpeed = 0
+        scrollTargetEl = null
+        if (scrollRafId !== null) {
+          window.cancelAnimationFrame(scrollRafId)
+          scrollRafId = null
+        }
+      }
+
+      const stepAutoScroll = () => {
+        if (scrollSpeed !== 0 && scrollTargetEl) {
+          scrollTargetEl.scrollTop += scrollSpeed
+          scrollRafId = window.requestAnimationFrame(stepAutoScroll)
+        } else {
+          scrollRafId = null
+        }
+      }
+
+      const updateAutoScroll = (clientY: number) => {
+        const container = findScrollableContainer(editorView.dom)
+        if (!container) {
+          stopAutoScroll()
+          return
+        }
+
+        const isRootScroller =
+          container === document.scrollingElement ||
+          container === document.documentElement ||
+          container === document.body
+        const rect = isRootScroller
+          ? { top: 0, bottom: window.innerHeight }
+          : container.getBoundingClientRect()
+
+        let nextSpeed = 0
+        if (clientY < rect.top + AUTO_SCROLL_EDGE_PX) {
+          const factor = 1 - Math.max(0, clientY - rect.top) / AUTO_SCROLL_EDGE_PX
+          nextSpeed = -Math.round(6 + 12 * factor)
+        } else if (clientY > rect.bottom - AUTO_SCROLL_EDGE_PX) {
+          const factor = 1 - Math.max(0, rect.bottom - clientY) / AUTO_SCROLL_EDGE_PX
+          nextSpeed = Math.round(6 + 12 * factor)
+        }
+
+        if (nextSpeed === 0) {
+          stopAutoScroll()
+          return
+        }
+
+        scrollSpeed = nextSpeed
+        scrollTargetEl = container
+        if (scrollRafId === null) {
+          scrollRafId = window.requestAnimationFrame(stepAutoScroll)
+        }
+      }
+
+      const onWindowDragStart = (event: DragEvent) => {
+        const target = event.target as HTMLElement | null
+        if (target && editorView.dom.contains(target)) {
+          isEditorDragging = true
+        }
+      }
+
+      const onWindowDragOver = (event: DragEvent) => {
+        if (!isEditorDragging && !(editorView as unknown as { dragging?: unknown }).dragging) {
+          return
+        }
+        updateAutoScroll(event.clientY)
+      }
+
+      const onWindowDragFinish = () => {
+        isEditorDragging = false
+        clearDropIndicator()
+        stopAutoScroll()
+      }
+
+      editorView.dom.addEventListener('dragstart', onWindowDragStart)
+      window.addEventListener('dragover', onWindowDragOver)
+      window.addEventListener('drop', onWindowDragFinish)
+      window.addEventListener('dragend', onWindowDragFinish)
+
+      return {
+        destroy() {
+          editorView.dom.removeEventListener('dragstart', onWindowDragStart)
+          window.removeEventListener('dragover', onWindowDragOver)
+          window.removeEventListener('drop', onWindowDragFinish)
+          window.removeEventListener('dragend', onWindowDragFinish)
+          clearDropIndicator()
+          stopAutoScroll()
+        },
+      }
+    },
+    props: {
+      handleDOMEvents: {
+        dragover(view, event) {
+          const dragging = (view as unknown as {
+            dragging?: { slice?: { content?: { firstChild?: ProseMirrorNode | null } } }
+          }).dragging
+          const draggedNode = dragging?.slice?.content?.firstChild
+          if (!draggedNode || draggedNode.type.name !== 'boxBlock') {
+            return false
+          }
+
+          const resolved = resolveBoxShellTarget(view, event)
+          if (!resolved || !resolved.placement) {
+            // Clear existing indicator on middle 50% so native dropcursor takes over
+            view.dom
+              .querySelectorAll('[data-drop-position]')
+              .forEach((el) => el.removeAttribute('data-drop-position'))
+            return false
+          }
+
+          const sel = view.state.selection
+          if (sel instanceof NodeSelection && sel.node.type.name === 'boxBlock') {
+            if (resolved.pos >= sel.from && resolved.pos < sel.from + sel.node.nodeSize) {
+              view.dom
+                .querySelectorAll('[data-drop-position]')
+                .forEach((el) => el.removeAttribute('data-drop-position'))
+              return false
+            }
+          }
+
+          event.preventDefault()
+          view.dom
+            .querySelectorAll('[data-drop-position]')
+            .forEach((el) => {
+              if (el !== resolved.shellEl) el.removeAttribute('data-drop-position')
+            })
+          resolved.shellEl.setAttribute('data-drop-position', resolved.placement)
+          return true
+        },
+      },
+      handleDrop(view, event, slice, moved) {
+        if (!moved) return false
+        const draggedNode = slice.content.firstChild
+        if (!draggedNode || draggedNode.type.name !== 'boxBlock') {
+          return false
+        }
+
+        const resolved = resolveBoxShellTarget(view, event)
+        view.dom
+          .querySelectorAll('[data-drop-position]')
+          .forEach((el) => el.removeAttribute('data-drop-position'))
+
+        if (!resolved || !resolved.placement) {
+          return false
+        }
+
+        const sel = view.state.selection
+        if (!(sel instanceof NodeSelection) || sel.node.type.name !== 'boxBlock') {
+          return false
+        }
+
+        const tr = moveBoxBlockRelative(
+          view.state,
+          sel.from,
+          resolved.pos,
+          resolved.placement
+        )
+        if (!tr) return false
+
+        view.dispatch(tr)
+        return true
+      },
+    },
+  })
+}
+
+/**
+ * Detect whether current GapCursor sits immediately on the left or right of a block image.
+ */
+export function getImageSideCursor(
+  state: EditorState
+): { pos: number; side: 'left' | 'right' } | null {
+  if (!(state.selection instanceof GapCursor)) return null
+  const { $from } = state.selection
+  if ($from.nodeAfter?.type.name === 'image') {
+    return { pos: $from.pos, side: 'left' }
+  }
+  if ($from.nodeBefore?.type.name === 'image') {
+    return { pos: $from.pos - $from.nodeBefore.nodeSize, side: 'right' }
+  }
+  return null
+}
+
+function createImageSideCursorPlugin(): Plugin {
+  return new Plugin({
+    key: imageSideCursorPluginKey,
+    view(editorView) {
+      let activeEl: HTMLElement | null = null
+
+      const clear = () => {
+        if (activeEl) {
+          activeEl.classList.remove('image-cursor-left', 'image-cursor-right')
+          activeEl = null
+        }
+      }
+
+      const sync = (view: EditorView) => {
+        clear()
+        const hit = getImageSideCursor(view.state)
+        if (!hit) return
+        const rawDom = view.nodeDOM(hit.pos)
+        if (!(rawDom instanceof HTMLElement)) return
+        const targetEl =
+          (rawDom.closest?.('[data-resize-container]') as HTMLElement | null) ?? rawDom
+        targetEl.classList.add(
+          hit.side === 'left' ? 'image-cursor-left' : 'image-cursor-right'
+        )
+        activeEl = targetEl
+      }
+
+      sync(editorView)
+
+      return {
+        update(view) {
+          sync(view)
+        },
+        destroy() {
+          clear()
+        },
+      }
+    },
+    props: {
+      handleDOMEvents: {
+        mousedown(view, event) {
+          if (event.button !== 0 || !view.editable) return false
+          const target = event.target as HTMLElement | null
+          if (!target || target.closest?.('[data-resize-handle]')) return false
+
+          const container = target.closest?.(
+            '[data-resize-container][data-node="image"]'
+          ) as HTMLElement | null
+          if (!container || !view.dom.contains(container)) return false
+
+          const imgEl = (container.querySelector('img') ??
+            container.querySelector('[data-resize-wrapper]') ??
+            container) as HTMLElement
+          const rect = imgEl.getBoundingClientRect()
+          const isLeft = event.clientX <= rect.left + 8
+          const isRight = event.clientX >= rect.right - 8
+          if (!isLeft && !isRight) return false
+
+          try {
+            const domPos = view.posAtDOM(container, 0)
+            let imgPos: number | null = null
+            if (view.state.doc.nodeAt(domPos)?.type.name === 'image') {
+              imgPos = domPos
+            } else if (
+              domPos > 0 &&
+              view.state.doc.nodeAt(domPos - 1)?.type.name === 'image'
+            ) {
+              imgPos = domPos - 1
+            }
+            if (imgPos === null) return false
+
+            const imgNode = view.state.doc.nodeAt(imgPos)
+            if (!imgNode) return false
+
+            const targetPos = isLeft ? imgPos : imgPos + imgNode.nodeSize
+            event.preventDefault()
+            view.dispatch(
+              view.state.tr.setSelection(
+                new GapCursor(view.state.doc.resolve(targetPos))
+              )
+            )
+            view.focus()
+            return true
+          } catch {
+            return false
+          }
+        },
+      },
+    },
+  })
+}
+
+export const BoxDocument = Document.extend({
+  content: 'boxBlock+',
+})
+
+export const BoxBlock = Node.create({
+  name: 'boxBlock',
+  priority: 1000,
+  group: 'block',
+  content: 'block+',
+  defining: true,
+  draggable: true,
+
+  addAttributes() {
+    return {
+      width: {
+        default: 100,
+        parseHTML: (element) => {
+          const raw = element.getAttribute('data-width')
+          if (!raw) return 100
+          const parsed = Number(raw)
+          return Number.isFinite(parsed)
+            ? Math.min(MAX_BOX_WIDTH, Math.max(MIN_BOX_WIDTH, Math.round(parsed)))
+            : 100
+        },
+        renderHTML: (attributes) => {
+          return { 'data-width': String(attributes.width ?? 100) }
+        },
+      },
+      collapsed: {
+        default: false,
+        parseHTML: (element) => element.getAttribute('data-collapsed') === 'true',
+        renderHTML: (attributes) => {
+          if (!attributes.collapsed) return {}
+          return { 'data-collapsed': 'true' }
+        },
+      },
+    }
+  },
+
+  parseHTML() {
+    return [{ tag: 'div[data-type="box-block"]' }]
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return ['div', mergeAttributes(HTMLAttributes, { 'data-type': 'box-block' }), 0]
+  },
+
+  addNodeView() {
+    return ReactNodeViewRenderer(BoxNodeView)
+  },
+
+  addProseMirrorPlugins() {
+    return [createBoxDropAssistPlugin(), createImageSideCursorPlugin()]
+  },
+
+  addCommands() {
+    return {
+      insertSiblingBox:
+        () =>
+        ({ state, tr, dispatch }) => {
+          const boxType = state.schema.nodes.boxBlock
+          const paragraphType = state.schema.nodes.paragraph
+          if (!boxType || !paragraphType) return false
+
+          const { $from } = state.selection
+          const depth = findClosestBoxBlockDepth($from)
+          const insertPos = depth !== null ? $from.after(depth) : state.doc.content.size
+          const newBox = boxType.create(
+            { width: 100, collapsed: false },
+            paragraphType.create()
+          )
+
+          if (dispatch) {
+            tr.insert(insertPos, newBox)
+            const cursorPos = Math.min(insertPos + 2, tr.doc.content.size)
+            tr.setSelection(TextSelection.near(tr.doc.resolve(cursorPos)))
+            dispatch(tr.scrollIntoView())
+          }
+          return true
+        },
+
+      insertNestedBox:
+        () =>
+        ({ state, tr, dispatch }) => {
+          const boxType = state.schema.nodes.boxBlock
+          const paragraphType = state.schema.nodes.paragraph
+          if (!boxType || !paragraphType) return false
+
+          const { $from } = state.selection
+          const depth = findClosestBoxBlockDepth($from)
+          if (depth === null) return false
+
+          const parentPos = $from.before(depth)
+          const parentNode = $from.node(depth)
+          const insertPos =
+            $from.depth >= depth + 1 ? $from.after(depth + 1) : $from.end(depth)
+          const newBox = boxType.create(
+            { width: 100, collapsed: false },
+            paragraphType.create()
+          )
+
+          if (dispatch) {
+            if (parentNode.attrs.collapsed) {
+              tr.setNodeMarkup(parentPos, undefined, {
+                ...parentNode.attrs,
+                collapsed: false,
+              })
+            }
+            tr.insert(insertPos, newBox)
+            const cursorPos = Math.min(insertPos + 2, tr.doc.content.size)
+            tr.setSelection(TextSelection.near(tr.doc.resolve(cursorPos)))
+            dispatch(tr.scrollIntoView())
+          }
+          return true
+        },
+
+      exitToParentBoxNextLine:
+        () =>
+        ({ state, tr, dispatch }) => {
+          const paragraphType = state.schema.nodes.paragraph
+          if (!paragraphType) return false
+
+          const { $from } = state.selection
+          let innerDepth: number | null = null
+          let parentDepth: number | null = null
+          for (let d = $from.depth; d >= 1; d--) {
+            if ($from.node(d).type.name === 'boxBlock') {
+              if (innerDepth === null) {
+                innerDepth = d
+              } else {
+                parentDepth = d
+                break
+              }
+            }
+          }
+
+          if (innerDepth === null || parentDepth === null) return false
+
+          const afterInnerPos = $from.after(innerDepth)
+          const nextNode = state.doc.nodeAt(afterInnerPos)
+
+          if (dispatch) {
+            if (
+              nextNode &&
+              nextNode.type.name === 'paragraph' &&
+              nextNode.content.size === 0
+            ) {
+              tr.setSelection(TextSelection.near(tr.doc.resolve(afterInnerPos + 1)))
+            } else {
+              tr.insert(afterInnerPos, paragraphType.create())
+              tr.setSelection(TextSelection.near(tr.doc.resolve(afterInnerPos + 1)))
+            }
+            dispatch(tr.scrollIntoView())
+          }
+          return true
+        },
+
+      wrapParagraphInNestedBox:
+        () =>
+        ({ state, tr, dispatch }) => {
+          const boxType = state.schema.nodes.boxBlock
+          const paragraphType = state.schema.nodes.paragraph
+          if (!boxType || !paragraphType) return false
+
+          const { selection } = state
+          const { $from } = selection
+
+          // 情况 1：块级图片左侧（GapCursor 或 empty）按 Tab 将图片原地包裹进子盒
+          if (
+            (selection instanceof GapCursor || selection.empty) &&
+            $from.parent.type.name === 'boxBlock' &&
+            $from.nodeAfter?.type.name === 'image'
+          ) {
+            const imgPos = $from.pos
+            const imgNode = $from.nodeAfter
+            const newBox = boxType.create({ width: 100, collapsed: false }, imgNode)
+            if (dispatch) {
+              tr.replaceWith(imgPos, imgPos + imgNode.nodeSize, newBox)
+              tr.setSelection(new GapCursor(tr.doc.resolve(imgPos + 1)))
+              dispatch(tr.scrollIntoView())
+            }
+            return true
+          }
+
+          if (!selection.empty) return false
+          if ($from.parent.type.name !== 'paragraph') return false
+          if ($from.depth < 2 || $from.node($from.depth - 1)?.type.name !== 'boxBlock') {
+            return false
+          }
+
+          // 情况 2a：段落首按 Tab 将整段包裹进子盒
+          if ($from.parentOffset === 0) {
+            const paraPos = $from.before($from.depth)
+            const paraNode = $from.parent
+            const newBox = boxType.create(
+              { width: 100, collapsed: false },
+              paraNode
+            )
+
+            if (dispatch) {
+              tr.replaceWith(paraPos, paraPos + paraNode.nodeSize, newBox)
+              tr.setSelection(
+                TextSelection.near(
+                  tr.doc.resolve(Math.min(paraPos + 2, tr.doc.content.size))
+                )
+              )
+              dispatch(tr.scrollIntoView())
+            }
+            return true
+          }
+
+          // 情况 2b：段落中间的行内图片左侧按 Tab 将该行内图抽离包裹成新子盒
+          const inlineImgNode = $from.nodeAfter
+          if (inlineImgNode?.type.name === 'inlineImage') {
+            const inlineImgPos = $from.pos
+            const afterParaPos = $from.after($from.depth)
+            const newBox = boxType.create(
+              { width: 100, collapsed: false },
+              paragraphType.create(null, inlineImgNode)
+            )
+
+            if (dispatch) {
+              tr.delete(inlineImgPos, inlineImgPos + inlineImgNode.nodeSize)
+              const mappedAfterPara = tr.mapping.map(afterParaPos)
+              tr.insert(mappedAfterPara, newBox)
+              tr.setSelection(
+                TextSelection.near(
+                  tr.doc.resolve(Math.min(mappedAfterPara + 2, tr.doc.content.size))
+                )
+              )
+              dispatch(tr.scrollIntoView())
+            }
+            return true
+          }
+
+          return false
+        },
+    }
+  },
+
+  addKeyboardShortcuts() {
+    return {
+      'Mod-Enter': () => this.editor.commands.insertSiblingBox(),
+      'Mod-Shift-Enter': () => this.editor.commands.insertNestedBox(),
+      'Alt-Enter': () => this.editor.commands.exitToParentBoxNextLine(),
+      Tab: () => this.editor.commands.wrapParagraphInNestedBox(),
+    }
+  },
+})

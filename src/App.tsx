@@ -11,6 +11,7 @@ import { TiptapEditorView } from './views/TiptapEditorView'
 import { GalleryView } from './views/GalleryView'
 import { DatabaseView } from './views/DatabaseView'
 import { TestView } from './views/test_editor/TestView'
+import { BoxTestView } from './views/box_test_editor/BoxTestView'
 import { useAppStore } from './store/useAppStore'
 import { getDatabaseService, type AppRepositories } from './db/database-service'
 
@@ -42,7 +43,11 @@ export default function App() {
         const docs = services.docRepo.listDocuments()
         setDocuments(docs)
         setTags(services.tagRepo.listTags())
-        setActiveDocumentId(docs.length > 0 ? docs[0].id : null)
+        const currentActiveId = useAppStore.getState().activeDocumentId
+        const hasValidActiveDoc = currentActiveId !== null && docs.some((d) => d.id === currentActiveId)
+        if (!hasValidActiveDoc) {
+          useAppStore.setState({ activeDocumentId: docs.length > 0 ? docs[0].id : null })
+        }
         setIsLoading(false)
       })
       .catch((err) => {
@@ -172,6 +177,12 @@ export default function App() {
           {activeView === 'test' && (
             <div data-testid="view-test" className="max-w-[86rem] mx-auto py-8 px-6">
               <TestView />
+            </div>
+          )}
+
+          {activeView === 'box-test' && (
+            <div data-testid="view-box-test" className="max-w-[86rem] mx-auto py-8 px-6">
+              <BoxTestView />
             </div>
           )}
 

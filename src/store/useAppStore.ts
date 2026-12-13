@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { persist } from 'zustand/middleware'
 import type { Document, Tag } from '../types/domain'
 
 export type ActiveView =
@@ -9,6 +10,7 @@ export type ActiveView =
   | 'search'
   | 'database'
   | 'test'
+  | 'box-test'
   | 'trash'
   | 'editor'
 export type ThemeMode = 'light' | 'dark'
@@ -37,48 +39,62 @@ interface AppState {
   setSelectedBlockIds: (ids: string[]) => void
 }
 
-export const useAppStore = create<AppState>((set) => ({
-  activeView: 'editor',
-  activeDocumentId: null,
-  theme: 'dark', // default to dark mode as requested in plan
-  documents: [],
-  tags: [],
-  selectedTagId: null,
-  selectedBlockIds: [],
-  isSidebarCollapsed: false,
+export const useAppStore = create<AppState>()(
+  persist(
+    (set) => ({
+      activeView: 'editor',
+      activeDocumentId: null,
+      theme: 'dark', // default to dark mode as requested in plan
+      documents: [],
+      tags: [],
+      selectedTagId: null,
+      selectedBlockIds: [],
+      isSidebarCollapsed: false,
 
-  setActiveView: (view) => set({ activeView: view }),
-  setActiveDocumentId: (id) => set({ activeDocumentId: id, activeView: 'editor' }),
-  setSelectedTagId: (tagId) => set({ selectedTagId: tagId }),
-  setTheme: (theme) => {
-    if (typeof document !== 'undefined') {
-      if (theme === 'dark') {
-        document.documentElement.classList.add('dark')
-      } else {
-        document.documentElement.classList.remove('dark')
-      }
+      setActiveView: (view) => set({ activeView: view }),
+      setActiveDocumentId: (id) => set({ activeDocumentId: id, activeView: 'editor' }),
+      setSelectedTagId: (tagId) => set({ selectedTagId: tagId }),
+      setTheme: (theme) => {
+        if (typeof document !== 'undefined') {
+          if (theme === 'dark') {
+            document.documentElement.classList.add('dark')
+          } else {
+            document.documentElement.classList.remove('dark')
+          }
+        }
+        set({ theme })
+      },
+      toggleTheme: () => set((state) => {
+        const nextTheme: ThemeMode = state.theme === 'light' ? 'dark' : 'light'
+        if (typeof document !== 'undefined') {
+          if (nextTheme === 'dark') {
+            document.documentElement.classList.add('dark')
+          } else {
+            document.documentElement.classList.remove('dark')
+          }
+        }
+        return { theme: nextTheme }
+      }),
+      toggleSidebar: () => set((state) => ({ isSidebarCollapsed: !state.isSidebarCollapsed })),
+      setSidebarCollapsed: (isSidebarCollapsed) => set({ isSidebarCollapsed }),
+      setDocuments: (documents) => set({ documents }),
+      addDocument: (doc) => set((state) => ({ documents: [doc, ...state.documents] })),
+      removeDocument: (id) => set((state) => ({
+        documents: state.documents.filter((d) => d.id !== id),
+        activeDocumentId: state.activeDocumentId === id ? null : state.activeDocumentId,
+      })),
+      setTags: (tags) => set({ tags }),
+      setSelectedBlockIds: (selectedBlockIds) => set({ selectedBlockIds }),
+    }),
+    {
+      name: 'tagged-note-app-state',
+      partialize: (state) => ({
+        activeView: state.activeView,
+        activeDocumentId: state.activeDocumentId,
+        theme: state.theme,
+        selectedTagId: state.selectedTagId,
+        isSidebarCollapsed: state.isSidebarCollapsed,
+      }),
     }
-    set({ theme })
-  },
-  toggleTheme: () => set((state) => {
-    const nextTheme: ThemeMode = state.theme === 'light' ? 'dark' : 'light'
-    if (typeof document !== 'undefined') {
-      if (nextTheme === 'dark') {
-        document.documentElement.classList.add('dark')
-      } else {
-        document.documentElement.classList.remove('dark')
-      }
-    }
-    return { theme: nextTheme }
-  }),
-  toggleSidebar: () => set((state) => ({ isSidebarCollapsed: !state.isSidebarCollapsed })),
-  setSidebarCollapsed: (isSidebarCollapsed) => set({ isSidebarCollapsed }),
-  setDocuments: (documents) => set({ documents }),
-  addDocument: (doc) => set((state) => ({ documents: [doc, ...state.documents] })),
-  removeDocument: (id) => set((state) => ({
-    documents: state.documents.filter((d) => d.id !== id),
-    activeDocumentId: state.activeDocumentId === id ? null : state.activeDocumentId,
-  })),
-  setTags: (tags) => set({ tags }),
-  setSelectedBlockIds: (selectedBlockIds) => set({ selectedBlockIds }),
-}))
+  )
+)

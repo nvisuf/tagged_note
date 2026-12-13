@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Editor } from '@tiptap/react';
 import {
     Bold,
@@ -6,18 +6,23 @@ import {
     Strikethrough,
     Underline,
     Code,
-    Link,
     FileCode2,
+    Image as ImageIcon,
+    Sigma,
 } from 'lucide-react';
 import { pasteHtmlBlockFromClipboard } from './RawHtmlBlock';
 
 interface EditorToolbarProps {
     editor: Editor | null;
+    extraActions?: React.ReactNode;
+    className?: string;
 }
 
-export const Toolbar = ({ editor }: EditorToolbarProps) => {
+export const Toolbar = ({ editor, extraActions, className }: EditorToolbarProps) => {
     const [pasteError, setPasteError] = useState<string | null>(null);
     const errorTimerRef = useRef<number | null>(null);
+    const fileInputRef = useRef<HTMLInputElement | null>(null);
+    const inlineFileInputRef = useRef<HTMLInputElement | null>(null);
 
     useEffect(() => {
         return () => {
@@ -30,6 +35,58 @@ export const Toolbar = ({ editor }: EditorToolbarProps) => {
     if (!editor) {
         return null;
     }
+
+    const handleInsertImageFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+            const src = typeof reader.result === 'string' ? reader.result : '';
+            if (src) {
+                editor
+                    .chain()
+                    .focus()
+                    .insertContent({ type: 'image', attrs: { src, alt: file.name } })
+                    .run();
+            }
+        };
+        reader.readAsDataURL(file);
+        e.target.value = '';
+    };
+
+    const handleInsertInlineImageFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+            const src = typeof reader.result === 'string' ? reader.result : '';
+            if (src) {
+                editor
+                    .chain()
+                    .focus()
+                    .insertContent({ type: 'inlineImage', attrs: { src, alt: file.name, height: 32 } })
+                    .run();
+            }
+        };
+        reader.readAsDataURL(file);
+        e.target.value = '';
+    };
+
+    const hasInlineImage = Boolean(editor.schema.nodes.inlineImage);
+    const hasInlineMath = Boolean(editor.schema.nodes.inlineMath);
+    const hasBlockMath = Boolean(editor.schema.nodes.blockMath);
+
+    const handleInsertInlineMath = () => {
+        const latex = window.prompt('输入行内 LaTeX 公式', 'x^2 + y^2 = z^2');
+        if (!latex || !latex.trim()) return;
+        editor.chain().focus().insertInlineMath({ latex: latex.trim() }).run();
+    };
+
+    const handleInsertBlockMath = () => {
+        const latex = window.prompt('输入块级 LaTeX 公式', '\\sum_{i=1}^{n} x_i = X');
+        if (!latex || !latex.trim()) return;
+        editor.chain().focus().insertBlockMath({ latex: latex.trim() }).run();
+    };
 
     const handlePasteHtml = async () => {
         const result = await pasteHtmlBlockFromClipboard(editor);
@@ -48,7 +105,7 @@ export const Toolbar = ({ editor }: EditorToolbarProps) => {
     };
 
     return (
-        <div className="sticky top-0 z-10 flex flex-wrap items-center gap-1 p-1.5 bg-card border border-border rounded-lg shadow-sm">
+        <div className={className ?? "sticky top-0 z-10 flex flex-wrap items-center gap-1 p-1.5 bg-card border border-border rounded-lg shadow-sm"}>
             <button
                 type="button"
                 onClick={() => editor.chain().focus().toggleBold().run()}
@@ -98,6 +155,68 @@ export const Toolbar = ({ editor }: EditorToolbarProps) => {
 
             <div className="w-px h-4 bg-border mx-1" />
 
+            <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={handleInsertImageFile}
+            />
+            <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="flex items-center gap-1 px-2 py-1 rounded hover:bg-accent text-xs text-muted-foreground hover:text-foreground"
+                title="插入图片"
+            >
+                <ImageIcon className="w-4 h-4 text-sky-500" />
+                <span>插入图片</span>
+            </button>
+
+            {hasInlineImage && (
+                <>
+                    <input
+                        ref={inlineFileInputRef}
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={handleInsertInlineImageFile}
+                    />
+                    <button
+                        type="button"
+                        onClick={() => inlineFileInputRef.current?.click()}
+                        className="flex items-center gap-1 px-2 py-1 rounded hover:bg-accent text-xs text-muted-foreground hover:text-foreground"
+                        title="在当前光标行内插入图片"
+                    >
+                        <ImageIcon className="w-4 h-4 text-emerald-500" />
+                        <span>行内图</span>
+                    </button>
+                </>
+            )}
+
+            {hasInlineMath && (
+                <button
+                    type="button"
+                    onClick={handleInsertInlineMath}
+                    className="flex items-center gap-1 px-2 py-1 rounded hover:bg-accent text-xs text-muted-foreground hover:text-foreground"
+                    title="插入行内公式 (或输入 $$公式$$)"
+                >
+                    <Sigma className="w-4 h-4 text-violet-500" />
+                    <span>行内公式</span>
+                </button>
+            )}
+
+            {hasBlockMath && (
+                <button
+                    type="button"
+                    onClick={handleInsertBlockMath}
+                    className="flex items-center gap-1 px-2 py-1 rounded hover:bg-accent text-xs text-muted-foreground hover:text-foreground"
+                    title="插入块级公式 (或输入 $$$公式$$$)"
+                >
+                    <Sigma className="w-4 h-4 text-fuchsia-500" />
+                    <span>块公式</span>
+                </button>
+            )}
+
             <button
                 type="button"
                 onClick={() => void handlePasteHtml()}
@@ -107,6 +226,8 @@ export const Toolbar = ({ editor }: EditorToolbarProps) => {
                 <FileCode2 className="w-4 h-4" />
                 <span>粘贴 HTML</span>
             </button>
+
+            {extraActions}
 
             {pasteError && (
                 <span className="ml-2 text-xs text-destructive">{pasteError}</span>

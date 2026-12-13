@@ -59,7 +59,7 @@ export function BlockActionMenu({
         }
     }
 
-    const runAtBlock = (fn: () => void) => {
+    const runAtBlock = (fn: () => void, options?: { keepBlockquote?: boolean }) => {
         const targetPos = lockedPos ?? pos
         if (targetPos == null || targetPos < 0) return
         editor.chain().focus().setTextSelection(targetPos + 1).run()
@@ -71,6 +71,10 @@ export function BlockActionMenu({
             (editor.commands.liftListItem('listItem') || editor.commands.liftListItem('taskItem'))
         ) {
             // 循环直到完全脱离列表
+        }
+
+        if (!options?.keepBlockquote && editor.isActive('blockquote')) {
+            editor.commands.lift('blockquote')
         }
 
         fn()
@@ -93,25 +97,28 @@ export function BlockActionMenu({
                     <DropdownMenuSub>
                         <DropdownMenuSubTrigger>转换为</DropdownMenuSubTrigger>
                         <DropdownMenuSubContent>
-                            <DropdownMenuItem onSelect={() => runAtBlock(() => editor.chain().focus().clearNodes().setParagraph().run())}>
+                            <DropdownMenuItem onSelect={() => runAtBlock(() => editor.chain().focus().setParagraph().run())}>
                                 正文 (Text)
                             </DropdownMenuItem>
-                            <DropdownMenuItem onSelect={() => runAtBlock(() => editor.chain().focus().clearNodes().setHeading({ level: 1 }).run())}>
+                            <DropdownMenuItem onSelect={() => runAtBlock(() => editor.chain().focus().setHeading({ level: 1 }).run())}>
                                 标题 1 (H1)
                             </DropdownMenuItem>
-                            <DropdownMenuItem onSelect={() => runAtBlock(() => editor.chain().focus().clearNodes().setHeading({ level: 2 }).run())}>
+                            <DropdownMenuItem onSelect={() => runAtBlock(() => editor.chain().focus().setHeading({ level: 2 }).run())}>
                                 标题 2 (H2)
                             </DropdownMenuItem>
-                            <DropdownMenuItem onSelect={() => runAtBlock(() => editor.chain().focus().clearNodes().toggleBulletList().run())}>
+                            <DropdownMenuItem onSelect={() => runAtBlock(() => editor.chain().focus().toggleBulletList().run())}>
                                 无序列表
                             </DropdownMenuItem>
-                            <DropdownMenuItem onSelect={() => runAtBlock(() => editor.chain().focus().clearNodes().toggleOrderedList().run())}>
+                            <DropdownMenuItem onSelect={() => runAtBlock(() => editor.chain().focus().toggleOrderedList().run())}>
                                 有序列表
                             </DropdownMenuItem>
-                            <DropdownMenuItem onSelect={() => runAtBlock(() => editor.chain().focus().clearNodes().toggleBlockquote().run())}>
+                            <DropdownMenuItem onSelect={() => runAtBlock(() => editor.chain().focus().toggleTaskList().run())}>
+                                待办清单 (Check list)
+                            </DropdownMenuItem>
+                            <DropdownMenuItem onSelect={() => runAtBlock(() => editor.chain().focus().toggleBlockquote().run(), { keepBlockquote: true })}>
                                 引用块
                             </DropdownMenuItem>
-                            <DropdownMenuItem onSelect={() => runAtBlock(() => editor.chain().focus().clearNodes().toggleCodeBlock().run())}>
+                            <DropdownMenuItem onSelect={() => runAtBlock(() => editor.chain().focus().toggleCodeBlock().run())}>
                                 代码块
                             </DropdownMenuItem>
                         </DropdownMenuSubContent>

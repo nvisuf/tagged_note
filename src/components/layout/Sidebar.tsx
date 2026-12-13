@@ -13,6 +13,7 @@ import {
   Image,
   Database,
   FlaskConical,
+  LayoutGrid,
 } from 'lucide-react'
 import { useAppStore, type ActiveView } from '../../store/useAppStore'
 import { Badge, Button, Separator } from '@/components/ui'
@@ -36,6 +37,7 @@ const NAV_ITEMS: {
   { id: 'search', label: '检索与查询', testId: 'nav-search', icon: Search, iconClass: 'text-purple-500' },
   { id: 'database', label: '数据库', testId: 'nav-database', icon: Database, iconClass: 'text-cyan-500' },
   { id: 'test', label: '测试', testId: 'nav-test', icon: FlaskConical, iconClass: 'text-orange-500' },
+  { id: 'box-test', label: '盒子测试', testId: 'nav-box-test', icon: LayoutGrid, iconClass: 'text-sky-500' },
   { id: 'trash', label: '回收站', testId: 'nav-trash', icon: Trash2, iconClass: 'text-rose-500' },
 ]
 

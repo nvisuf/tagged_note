@@ -1,0 +1,562 @@
+import { describe, it, expect } from 'vitest'
+import { Editor } from '@tiptap/core'
+import { GapCursor } from '@tiptap/pm/gapcursor'
+import StarterKit from '@tiptap/starter-kit'
+import Image from '@tiptap/extension-image'
+import Mathematics from '@tiptap/extension-mathematics'
+import { RawHtmlBlock } from '../test_editor/RawHtmlBlock'
+import { InlineImage } from './InlineImage'
+import { collectDocumentImages } from './ImageLightbox'
+import {
+  BoxBlock,
+  BoxDocument,
+  getBoxSummaryText,
+  getImageSideCursor,
+  moveBoxBlockRelative,
+  snapBoxWidth,
+} from './BoxBlock'
+
+function createBoxEditor(content: string) {
+  return new Editor({
+    extensions: [
+      BoxDocument,
+      BoxBlock,
+      StarterKit.configure({ document: false }),
+      Image,
+      RawHtmlBlock,
+    ],
+    content,
+  })
+}
+
+describe('snapBoxWidth', () => {
+  it('clamps out-of-range and non-finite values', () => {
+    expect(snapBoxWidth(5)).toBe(20)
+    expect(snapBoxWidth(130)).toBe(100)
+    expect(snapBoxWidth(Number.NaN)).toBe(100)
+  })
+
+  it('snaps to standard column percentages within threshold', () => {
+    expect(snapBoxWidth(23.5)).toBe(25)
+    expect(snapBoxWidth(34.5)).toBe(33)
+    expect(snapBoxWidth(48.2)).toBe(50)
+    expect(snapBoxWidth(52.4)).toBe(50)
+    expect(snapBoxWidth(64.5)).toBe(66)
+    expect(snapBoxWidth(76.5)).toBe(75)
+    expect(snapBoxWidth(98.0)).toBe(100)
+  })
+
+  it('skips snapping and rounds when disableSnap is true', () => {
+    expect(snapBoxWidth(48.2, true)).toBe(48)
+    expect(snapBoxWidth(52.4, true)).toBe(52)
+    expect(snapBoxWidth(12, true)).toBe(20)
+  })
+})
+
+describe('getBoxSummaryText', () => {
+  it('extracts first line for paragraph and multi-line text', () => {
+    const editor = createBoxEditor(`
+      <div data-type="box-block"><p>第一行内容</p><p>第二行内容</p></div>
+      <div data-type="box-block"><p><br/>  第二行才是正文<br/>第三行</p></div>
+      <div data-type="box-block"><p>   </p></div>
+    `)
+
+    expect(getBoxSummaryText(editor.state.doc.child(0))).toBe('第一行内容')
+    expect(getBoxSummaryText(editor.state.doc.child(1))).toBe('第二行才是正文')
+    expect(getBoxSummaryText(editor.state.doc.child(2))).toBe('空盒子')
+
+    editor.destroy()
+  })
+
+  it('formats image, rawHtmlBlock, horizontalRule, and nested boxBlock summaries', () => {
+    const editor = createBoxEditor(`
+      <div data-type="box-block"><img src="https://example.com/a.png" alt="架构图" /></div>
+      <div data-type="box-block"><img src="https://example.com/b.png" /></div>
+      <div data-type="box-block"><div data-type="raw-html-block" data-html="<p></p><div>HTML 第一行</div><p>第二行</p>"></div></div>
+      <div data-type="box-block"><div data-type="raw-html-block" data-html="<span></span>"></div></div>
+      <div data-type="box-block"><hr /></div>
+      <div data-type="box-block"><div data-type="box-block"><p>内层标题</p></div></div>
+      <div data-type="box-block"><div data-type="box-block"><p></p></div></div>
+    `)
+
+    expect(getBoxSummaryText(editor.state.doc.child(0))).toBe('[图片] 架构图')
+    expect(getBoxSummaryText(editor.state.doc.child(1))).toBe('[图片] 未命名图片')
+    expect(getBoxSummaryText(editor.state.doc.child(2))).toBe('HTML 第一行')
+    expect(getBoxSummaryText(editor.state.doc.child(3))).toBe('[HTML 块]')
+    expect(getBoxSummaryText(editor.state.doc.child(4))).toBe('[分割线]')
+    expect(getBoxSummaryText(editor.state.doc.child(5))).toBe('↳ 内层标题')
+    expect(getBoxSummaryText(editor.state.doc.child(6))).toBe('嵌套盒子')
+
+    editor.destroy()
+  })
+})
+
+describe('BoxBlock TipTap schema and commands', () => {
+  it('parses width, collapsed, and nested boxBlocks accurately', () => {
+    const editor = createBoxEditor(`
+      <div data-type="box-block" data-width="50" data-collapsed="true">
+        <p>父盒子</p>
+        <div data-type="box-block" data-width="33">
+          <p>子盒子</p>
+        </div>
+      </div>
+    `)
+
+    const outerDoc = editor.state.doc.child(0)
+    expect(outerDoc.type.name).toBe('boxBlock')
+    expect(outerDoc.attrs.width).toBe(50)
+    expect(outerDoc.attrs.collapsed).toBe(true)
+
+    const innerDoc = outerDoc.child(1)
+    expect(innerDoc.type.name).toBe('boxBlock')
+    expect(innerDoc.attrs.width).toBe(33)
+    expect(innerDoc.attrs.collapsed).toBe(false)
+
+    editor.destroy()
+  })
+
+  it('inserts sibling and nested boxes with commands', () => {
+    const editor = createBoxEditor(
+      '<div data-type="box-block" data-width="50" data-collapsed="true"><p>初始内容</p></div>'
+    )
+
+    editor.commands.setTextSelection(2)
+    expect(editor.commands.insertSiblingBox()).toBe(true)
+    expect(editor.state.doc.childCount).toBe(2)
+
+    editor.commands.setTextSelection(2)
+    expect(editor.commands.insertNestedBox()).toBe(true)
+
+    const firstBox = editor.state.doc.child(0)
+    expect(firstBox.attrs.collapsed).toBe(false)
+    expect(firstBox.childCount).toBe(2)
+    expect(firstBox.child(1).type.name).toBe('boxBlock')
+
+    editor.destroy()
+  })
+
+  it('inserts nested box right after the current child block instead of bottom', () => {
+    const editor = createBoxEditor(
+      '<div data-type="box-block"><p>第一段</p><p>第二段</p></div>'
+    )
+
+    // 光标停留在第一段末尾（pos = 5）
+    editor.commands.setTextSelection(5)
+    expect(editor.commands.insertNestedBox()).toBe(true)
+
+    const firstBox = editor.state.doc.child(0)
+    expect(firstBox.childCount).toBe(3)
+    expect(firstBox.child(0).type.name).toBe('paragraph')
+    expect(firstBox.child(0).textContent).toBe('第一段')
+    expect(firstBox.child(1).type.name).toBe('boxBlock')
+    expect(firstBox.child(2).type.name).toBe('paragraph')
+    expect(firstBox.child(2).textContent).toBe('第二段')
+
+    editor.destroy()
+  })
+
+  it('prioritizes BoxBlock Mod-Enter over HardBreak to insert sibling box', () => {
+    expect(BoxBlock.config.priority).toBeGreaterThan(100)
+
+    const editor = createBoxEditor(
+      '<div data-type="box-block"><p>测试快捷键</p></div>'
+    )
+    editor.commands.setTextSelection(4)
+
+    const event = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    const handled = editor.view.someProp('handleKeyDown', (fn) => fn(editor.view, event))
+
+    expect(handled).toBe(true)
+    expect(editor.state.doc.childCount).toBe(2)
+    expect(editor.state.doc.child(0).textContent).toBe('测试快捷键')
+
+    editor.destroy()
+  })
+
+  it('exits from nested box to next line of parent box on Alt-Enter', () => {
+    const editor = createBoxEditor(
+      '<div data-type="box-block"><p>父段落</p><div data-type="box-block"><p>子盒内容</p></div></div>'
+    )
+
+    // 光标放在子盒内容中
+    let innerCursor = 0
+    editor.state.doc.descendants((node, pos) => {
+      if (node.isText && node.text === '子盒内容') {
+        innerCursor = pos + 2
+        return false
+      }
+      return true
+    })
+    editor.commands.setTextSelection(innerCursor)
+
+    const event = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    const handled = editor.view.someProp('handleKeyDown', (fn) => fn(editor.view, event))
+    expect(handled).toBe(true)
+
+    const parentBox = editor.state.doc.child(0)
+    expect(parentBox.childCount).toBe(3)
+    expect(parentBox.child(1).type.name).toBe('boxBlock')
+    expect(parentBox.child(2).type.name).toBe('paragraph')
+    expect(parentBox.child(2).textContent).toBe('')
+
+    // 光标现在位于父盒第 3 个子块（新段落）内
+    const { $from } = editor.state.selection
+    expect($from.depth).toBe(2)
+    expect($from.parent.type.name).toBe('paragraph')
+    expect($from.index(1)).toBe(2)
+
+    // 顶层盒子无父盒，Alt-Enter 返回 false
+    editor.commands.setTextSelection(3)
+    expect(editor.commands.exitToParentBoxNextLine()).toBe(false)
+
+    editor.destroy()
+  })
+
+  it('keeps nested box intact when converting inner paragraph to heading without clearNodes', () => {
+    const editor = createBoxEditor(
+      '<div data-type="box-block"><p>父块</p><div data-type="box-block"><p>子块标题</p></div></div>'
+    )
+
+    let innerCursor = 0
+    editor.state.doc.descendants((node, pos) => {
+      if (node.isText && node.text === '子块标题') {
+        innerCursor = pos + 1
+        return false
+      }
+      return true
+    })
+    editor.commands.setTextSelection(innerCursor)
+    editor.chain().setHeading({ level: 1 }).run()
+
+    const parentBox = editor.state.doc.child(0)
+    expect(parentBox.childCount).toBe(2)
+    expect(parentBox.child(1).type.name).toBe('boxBlock')
+    expect(parentBox.child(1).child(0).type.name).toBe('heading')
+    expect(parentBox.child(1).child(0).attrs.level).toBe(1)
+    expect(parentBox.child(1).child(0).textContent).toBe('子块标题')
+
+    editor.destroy()
+  })
+
+  it('wraps paragraph at start into a nested box on Tab and ignores non-start or list items', () => {
+    const editor = createBoxEditor(`
+      <div data-type="box-block">
+        <p>第一段</p>
+        <p>待转子盒段落</p>
+        <ul><li><p>列表项</p></li></ul>
+      </div>
+    `)
+
+    let targetStart = 0
+    let listItemStart = 0
+    editor.state.doc.descendants((node, pos) => {
+      if (node.isText && node.text === '待转子盒段落') {
+        targetStart = pos
+      }
+      if (node.isText && node.text === '列表项') {
+        listItemStart = pos
+      }
+      return true
+    })
+
+    // 1. 不在段首时 Tab 返回 false
+    editor.commands.setTextSelection(targetStart + 2)
+    expect(editor.commands.wrapParagraphInNestedBox()).toBe(false)
+
+    // 2. 在列表项段首时 Tab 返回 false（不抢占列表缩进）
+    editor.commands.setTextSelection(listItemStart)
+    expect(editor.commands.wrapParagraphInNestedBox()).toBe(false)
+
+    // 3. 在父盒内普通段落段首按 Tab 转为子盒
+    editor.commands.setTextSelection(targetStart)
+    const tabEvent = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    })
+    const handled = editor.view.someProp('handleKeyDown', (fn) => fn(editor.view, tabEvent))
+    expect(handled).toBe(true)
+
+    const rootBox = editor.state.doc.child(0)
+    expect(rootBox.childCount).toBe(3)
+    expect(rootBox.child(1).type.name).toBe('boxBlock')
+    expect(rootBox.child(1).textContent).toBe('待转子盒段落')
+
+    editor.destroy()
+  })
+
+  it('moves boxBlock before/after another sibling box and rejects invalid targets', () => {
+    const editor = createBoxEditor(`
+      <div data-type="box-block"><p>A</p><div data-type="box-block"><p>A-子盒</p></div></div>
+      <div data-type="box-block"><p>B</p></div>
+      <div data-type="box-block"><p>C</p></div>
+    `)
+
+    const posA = 0
+    const boxA = editor.state.doc.child(0)
+    const posAInner = posA + 1 + boxA.child(0).nodeSize
+    const posB = posA + boxA.nodeSize
+    const boxB = editor.state.doc.child(1)
+    const posC = posB + boxB.nodeSize
+
+    // 非法：不能拖到自己或自己的子盒
+    expect(moveBoxBlockRelative(editor.state, posA, posA, 'before')).toBeNull()
+    expect(moveBoxBlockRelative(editor.state, posA, posAInner, 'after')).toBeNull()
+
+    // 把 A 移动到 C 之后
+    const trAfterC = moveBoxBlockRelative(editor.state, posA, posC, 'after')
+    expect(trAfterC).not.toBeNull()
+    editor.view.dispatch(trAfterC!)
+    expect(editor.state.doc.child(0).textContent).toBe('B')
+    expect(editor.state.doc.child(1).textContent).toBe('C')
+    expect(editor.state.doc.child(2).firstChild?.textContent).toBe('A')
+
+    // 把最后一个盒子（原 A）移动到第一个盒子（B）之前
+    const newPosB = 0
+    const newPosA =
+      editor.state.doc.child(0).nodeSize + editor.state.doc.child(1).nodeSize
+    const trBeforeB = moveBoxBlockRelative(editor.state, newPosA, newPosB, 'before')
+    expect(trBeforeB).not.toBeNull()
+    editor.view.dispatch(trBeforeB!)
+    expect(editor.state.doc.child(0).firstChild?.textContent).toBe('A')
+    expect(editor.state.doc.child(1).textContent).toBe('B')
+    expect(editor.state.doc.child(2).textContent).toBe('C')
+
+    editor.destroy()
+  })
+
+  it('supports block resizable Image and InlineImage coexisting inside paragraphs', () => {
+    const editor = new Editor({
+      extensions: [
+        BoxDocument,
+        BoxBlock,
+        StarterKit.configure({ document: false }),
+        Image.configure({
+          allowBase64: true,
+          resize: {
+            enabled: true,
+            directions: ['bottom-right', 'bottom-left', 'top-right', 'top-left'],
+            minWidth: 60,
+            minHeight: 40,
+            alwaysPreserveAspectRatio: true,
+          },
+        }),
+        InlineImage,
+      ],
+      content: `
+        <div data-type="box-block">
+          <img src="https://example.com/block.png" alt="块级图" />
+          <p>文字前<img data-inline-image="true" src="https://example.com/inline.png" alt="行内图" width="32" height="32" />文字后</p>
+        </div>
+      `,
+    })
+
+    const box = editor.state.doc.child(0)
+    expect(box.child(0).type.name).toBe('image')
+    expect(box.child(0).type.isBlock).toBe(true)
+
+    const para = box.child(1)
+    expect(para.type.name).toBe('paragraph')
+    expect(para.childCount).toBe(3)
+    expect(para.child(0).text).toBe('文字前')
+    expect(para.child(1).type.name).toBe('inlineImage')
+    expect(para.child(1).type.isInline).toBe(true)
+    expect(para.child(1).attrs.width).toBe(32)
+    expect(para.child(2).text).toBe('文字后')
+
+    // 使用 setInlineImage 命令在纯文本段落中间插入行内图片
+    editor.commands.setContent('<div data-type="box-block"><p>你好世界</p></div>')
+    let textStart = 0
+    editor.state.doc.descendants((node, pos) => {
+      if (node.isText && node.text === '你好世界') {
+        textStart = pos
+        return false
+      }
+      return true
+    })
+    editor.commands.setTextSelection(textStart + 2)
+    expect(
+      editor.commands.setInlineImage({
+        src: 'data:image/png;base64,iVBORw0KGgo=',
+        alt: '表情',
+        height: 24,
+      })
+    ).toBe(true)
+
+    const updatedPara = editor.state.doc.child(0).child(0)
+    expect(updatedPara.childCount).toBe(3)
+    expect(updatedPara.child(0).text).toBe('你好')
+    expect(updatedPara.child(1).type.name).toBe('inlineImage')
+    expect(updatedPara.child(2).text).toBe('世界')
+
+    editor.destroy()
+  })
+
+  it('collects block and inline images in document order for lightbox navigation', () => {
+    const editor = new Editor({
+      extensions: [
+        BoxDocument,
+        BoxBlock,
+        StarterKit.configure({ document: false }),
+        Image.configure({ allowBase64: true }),
+        InlineImage,
+      ],
+      content: `
+        <div data-type="box-block">
+          <img src="https://example.com/1.png" alt="图1" />
+          <p>文内<img data-inline-image="true" src="https://example.com/2.png" alt="内图" />结束</p>
+          <div data-type="box-block">
+            <img src="https://example.com/3.png" />
+          </div>
+        </div>
+      `,
+    })
+
+    const items = collectDocumentImages(editor.state.doc)
+    expect(items).toEqual([
+      { src: 'https://example.com/1.png', alt: '图1', isInline: false },
+      { src: 'https://example.com/2.png', alt: '内图', isInline: true },
+      { src: 'https://example.com/3.png', alt: undefined, isInline: false },
+    ])
+
+    editor.destroy()
+  })
+
+  it('detects left/right GapCursor around block image and wraps image into sub-box on Tab', () => {
+    const editor = new Editor({
+      extensions: [
+        BoxDocument,
+        BoxBlock,
+        StarterKit.configure({ document: false }),
+        Image.configure({ allowBase64: true }),
+      ],
+      content: `
+        <div data-type="box-block">
+          <img src="https://example.com/1.png" alt="大图" />
+          <p>后续说明</p>
+        </div>
+      `,
+    })
+
+    try {
+      // 1. 光标放在块级图片右侧（pos = 2）时应识别为 right 侧光标
+      editor.view.dispatch(
+        editor.state.tr.setSelection(new GapCursor(editor.state.doc.resolve(2)))
+      )
+      expect(getImageSideCursor(editor.state)).toEqual({ pos: 1, side: 'right' })
+
+      // 2. 光标放在块级图片左侧（pos = 1）时应识别为 left 侧光标，按 Tab 包裹成子盒
+      editor.view.dispatch(
+        editor.state.tr.setSelection(new GapCursor(editor.state.doc.resolve(1)))
+      )
+      expect(getImageSideCursor(editor.state)).toEqual({ pos: 1, side: 'left' })
+
+      const tabEvent = new KeyboardEvent('keydown', {
+        key: 'Tab',
+        bubbles: true,
+        cancelable: true,
+      })
+      const handled = editor.view.someProp('handleKeyDown', (fn) => fn(editor.view, tabEvent))
+      expect(handled).toBe(true)
+
+      const rootBox = editor.state.doc.child(0)
+      expect(rootBox.childCount).toBe(2)
+      expect(rootBox.child(0).type.name).toBe('boxBlock')
+      expect(rootBox.child(0).child(0).type.name).toBe('image')
+      expect(rootBox.child(1).type.name).toBe('paragraph')
+
+      // 光标留在新子盒内图片左侧
+      expect(editor.state.selection instanceof GapCursor).toBe(true)
+      expect(editor.state.selection.$from.nodeAfter?.type.name).toBe('image')
+      expect(editor.state.selection.$from.parent.type.name).toBe('boxBlock')
+      expect(getImageSideCursor(editor.state)).toEqual({ pos: 2, side: 'left' })
+    } finally {
+      editor.destroy()
+    }
+  })
+
+  it('wraps inlineImage into a new sub-box when Tab is pressed on its left', () => {
+    const editor = new Editor({
+      extensions: [
+        BoxDocument,
+        BoxBlock,
+        StarterKit.configure({ document: false }),
+        Image.configure({ allowBase64: true }),
+        InlineImage,
+      ],
+      content: `
+        <div data-type="box-block">
+          <p>前面<img data-inline-image="true" src="https://example.com/in.png" alt="行内" />后面</p>
+        </div>
+      `,
+    })
+
+    let inlineImgPos = 0
+    editor.state.doc.descendants((node, pos) => {
+      if (node.type.name === 'inlineImage') {
+        inlineImgPos = pos
+        return false
+      }
+      return true
+    })
+
+    editor.commands.setTextSelection(inlineImgPos)
+    const tabEvent = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    })
+    const handled = editor.view.someProp('handleKeyDown', (fn) => fn(editor.view, tabEvent))
+    expect(handled).toBe(true)
+
+    const rootBox = editor.state.doc.child(0)
+    expect(rootBox.childCount).toBe(2)
+    expect(rootBox.child(0).type.name).toBe('paragraph')
+    expect(rootBox.child(0).textContent).toBe('前面后面')
+    expect(rootBox.child(1).type.name).toBe('boxBlock')
+    expect(rootBox.child(1).child(0).type.name).toBe('paragraph')
+    expect(rootBox.child(1).child(0).child(0).type.name).toBe('inlineImage')
+
+    editor.destroy()
+  })
+
+  it('supports inlineMath and blockMath nodes and extracts blockMath summary text', () => {
+    const editor = new Editor({
+      extensions: [
+        BoxDocument,
+        BoxBlock,
+        StarterKit.configure({ document: false }),
+        Mathematics.configure({ katexOptions: { throwOnError: false } }),
+      ],
+      content: `
+        <div data-type="box-block">
+          <div data-type="block-math" data-latex="E = mc^2"></div>
+          <p>行内：<span data-type="inline-math" data-latex="a^2 + b^2 = c^2"></span></p>
+        </div>
+      `,
+    })
+
+    try {
+      const box = editor.state.doc.child(0)
+      expect(box.child(0).type.name).toBe('blockMath')
+      expect(box.child(0).attrs.latex).toBe('E = mc^2')
+      expect(getBoxSummaryText(box)).toBe('[公式] E = mc^2')
+
+      const para = box.child(1)
+      expect(para.child(1).type.name).toBe('inlineMath')
+      expect(para.child(1).attrs.latex).toBe('a^2 + b^2 = c^2')
+    } finally {
+      editor.destroy()
+    }
+  })
+})

@@ -10,6 +10,7 @@ import {
   Image,
   Database,
   FlaskConical,
+  LayoutGrid,
   Trash2,
 } from 'lucide-react'
 import { Button, Input } from '@/components/ui'
@@ -28,6 +29,7 @@ const VIEW_META: Record<string, { icon: React.ComponentType<{ className?: string
   search: { icon: Search, iconClass: 'text-purple-500', title: '全局检索与属性查询' },
   database: { icon: Database, iconClass: 'text-cyan-500', title: '数据库' },
   test: { icon: FlaskConical, iconClass: 'text-orange-500', title: '集成测试与调试' },
+  'box-test': { icon: LayoutGrid, iconClass: 'text-sky-500', title: '通用盒子模型测试 (MVP)' },
   trash: { icon: Trash2, iconClass: 'text-rose-500', title: '回收站' },
 }
 
