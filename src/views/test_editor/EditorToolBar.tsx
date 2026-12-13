@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Editor } from '@tiptap/react';
 import {
+    List,
     Bold,
     Italic,
     Strikethrough,
@@ -14,14 +15,14 @@ import { pasteHtmlBlockFromClipboard } from './RawHtmlBlock';
 
 interface EditorToolbarProps {
     editor: Editor | null;
+    leadingActions?: React.ReactNode;
     extraActions?: React.ReactNode;
     className?: string;
 }
 
-export const Toolbar = ({ editor, extraActions, className }: EditorToolbarProps) => {
+export const Toolbar = ({ editor, leadingActions, extraActions, className }: EditorToolbarProps) => {
     const [pasteError, setPasteError] = useState<string | null>(null);
     const errorTimerRef = useRef<number | null>(null);
-    const fileInputRef = useRef<HTMLInputElement | null>(null);
     const inlineFileInputRef = useRef<HTMLInputElement | null>(null);
 
     useEffect(() => {
@@ -35,24 +36,6 @@ export const Toolbar = ({ editor, extraActions, className }: EditorToolbarProps)
     if (!editor) {
         return null;
     }
-
-    const handleInsertImageFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-        const file = e.target.files?.[0];
-        if (!file) return;
-        const reader = new FileReader();
-        reader.onload = () => {
-            const src = typeof reader.result === 'string' ? reader.result : '';
-            if (src) {
-                editor
-                    .chain()
-                    .focus()
-                    .insertContent({ type: 'image', attrs: { src, alt: file.name } })
-                    .run();
-            }
-        };
-        reader.readAsDataURL(file);
-        e.target.value = '';
-    };
 
     const handleInsertInlineImageFile = (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
@@ -74,18 +57,14 @@ export const Toolbar = ({ editor, extraActions, className }: EditorToolbarProps)
 
     const hasInlineImage = Boolean(editor.schema.nodes.inlineImage);
     const hasInlineMath = Boolean(editor.schema.nodes.inlineMath);
-    const hasBlockMath = Boolean(editor.schema.nodes.blockMath);
+    const hasTextStyle = Boolean(editor.schema.marks.textStyle);
+    const currentFontFamily = (editor.getAttributes('textStyle').fontFamily as string) || '';
+    const currentFontSize = (editor.getAttributes('textStyle').fontSize as string) || '';
 
     const handleInsertInlineMath = () => {
         const latex = window.prompt('输入行内 LaTeX 公式', 'x^2 + y^2 = z^2');
         if (!latex || !latex.trim()) return;
         editor.chain().focus().insertInlineMath({ latex: latex.trim() }).run();
-    };
-
-    const handleInsertBlockMath = () => {
-        const latex = window.prompt('输入块级 LaTeX 公式', '\\sum_{i=1}^{n} x_i = X');
-        if (!latex || !latex.trim()) return;
-        editor.chain().focus().insertBlockMath({ latex: latex.trim() }).run();
     };
 
     const handlePasteHtml = async () => {
@@ -106,6 +85,62 @@ export const Toolbar = ({ editor, extraActions, className }: EditorToolbarProps)
 
     return (
         <div className={className ?? "sticky top-0 z-10 flex flex-wrap items-center gap-1 p-1.5 bg-card border border-border rounded-lg shadow-sm"}>
+            {leadingActions}
+
+            {hasTextStyle && (
+                <>
+                    <select
+                        title="字体"
+                        aria-label="字体"
+                        value={currentFontFamily}
+                        onChange={(e) => {
+                            const value = e.target.value;
+                            if (!value) {
+                                editor.chain().focus().unsetFontFamily().run();
+                            } else {
+                                editor.chain().focus().setFontFamily(value).run();
+                            }
+                        }}
+                        className="h-7 px-1.5 rounded border border-border bg-background text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                    >
+                        <option value="">默认字体</option>
+                        <option value="Microsoft YaHei, sans-serif">微软雅黑</option>
+                        <option value="SimSun, serif">宋体</option>
+                        <option value="KaiTi, serif">楷体</option>
+                        <option value="SimHei, sans-serif">黑体</option>
+                        <option value="sans-serif">无衬线</option>
+                        <option value="serif">衬线</option>
+                        <option value="monospace">等宽</option>
+                    </select>
+                    <select
+                        title="字号"
+                        aria-label="字号"
+                        value={currentFontSize}
+                        onChange={(e) => {
+                            const value = e.target.value;
+                            if (!value) {
+                                editor.chain().focus().unsetFontSize().run();
+                            } else {
+                                editor.chain().focus().setFontSize(value).run();
+                            }
+                        }}
+                        className="h-7 px-1.5 rounded border border-border bg-background text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                    >
+                        <option value="">默认</option>
+                        <option value="12px">12px</option>
+                        <option value="14px">14px</option>
+                        <option value="16px">16px</option>
+                        <option value="18px">18px</option>
+                        <option value="20px">20px</option>
+                        <option value="24px">24px</option>
+                        <option value="28px">28px</option>
+                        <option value="32px">32px</option>
+                    </select>
+                </>
+            )}
+
+            <div className="w-px h-4 bg-border mx-1" />
+
             <button
                 type="button"
                 onClick={() => editor.chain().focus().toggleBold().run()}
@@ -153,24 +188,17 @@ export const Toolbar = ({ editor, extraActions, className }: EditorToolbarProps)
                 <Code className="w-4 h-4 text-amber-500" />
             </button>
 
-            <div className="w-px h-4 bg-border mx-1" />
-
-            <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*"
-                className="hidden"
-                onChange={handleInsertImageFile}
-            />
             <button
                 type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="flex items-center gap-1 px-2 py-1 rounded hover:bg-accent text-xs text-muted-foreground hover:text-foreground"
-                title="插入图片"
+                onClick={() => editor.chain().focus().toggleBulletList().run()}
+                className={`p-1.5 rounded hover:bg-accent text-xs ${editor.isActive('bulletList') ? 'bg-accent text-accent-foreground' : 'text-muted-foreground'
+                    }`}
+                title="无序列表 (- )"
             >
-                <ImageIcon className="w-4 h-4 text-sky-500" />
-                <span>插入图片</span>
+                <List className="w-4 h-4" />
             </button>
+
+            <div className="w-px h-4 bg-border mx-1" />
 
             {hasInlineImage && (
                 <>
@@ -202,18 +230,6 @@ export const Toolbar = ({ editor, extraActions, className }: EditorToolbarProps)
                 >
                     <Sigma className="w-4 h-4 text-violet-500" />
                     <span>行内公式</span>
-                </button>
-            )}
-
-            {hasBlockMath && (
-                <button
-                    type="button"
-                    onClick={handleInsertBlockMath}
-                    className="flex items-center gap-1 px-2 py-1 rounded hover:bg-accent text-xs text-muted-foreground hover:text-foreground"
-                    title="插入块级公式 (或输入 $$$公式$$$)"
-                >
-                    <Sigma className="w-4 h-4 text-fuchsia-500" />
-                    <span>块公式</span>
                 </button>
             )}
 

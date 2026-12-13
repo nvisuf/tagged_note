@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import React, { useRef, useState } from 'react'
 import type { Editor } from '@tiptap/core'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import {
@@ -12,7 +12,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { ChevronDown, ChevronRight, Trash2 } from 'lucide-react'
+import { ChevronDown, ChevronRight, Image as ImageIcon, Sigma, Tag as TagIcon, Trash2 } from 'lucide-react'
 import { SNAP_WIDTHS } from './BoxBlock'
 
 const DRAG_THRESHOLD_PX = 5
@@ -27,11 +27,12 @@ export interface BoxActionMenuProps {
   onToggleCollapse: () => void
   onDelete: () => void
   onOpenChange: (open: boolean) => void
+  onOpenTagPicker?: (anchor: { x: number; y: number }) => void
 }
 
 export function BoxActionMenu({
   editor,
-  node: _node,
+  node,
   getPos,
   width,
   collapsed,
@@ -39,8 +40,11 @@ export function BoxActionMenu({
   onToggleCollapse,
   onDelete,
   onOpenChange,
+  onOpenTagPicker,
 }: BoxActionMenuProps) {
   const [open, setOpen] = useState(false)
+  const handleRef = useRef<HTMLDivElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
   const pointerStartRef = useRef<{ x: number; y: number } | null>(null)
   const wasOpenOnPointerDownRef = useRef(false)
 
@@ -100,8 +104,44 @@ export function BoxActionMenu({
     fn()
   }
 
+  const insertNodeAtBoxEnd = (content: { type: string; attrs: Record<string, unknown> }) => {
+    const pos = getPos()
+    if (typeof pos !== 'number' || pos < 0) return
+    const insertPos = pos + node.nodeSize - 1
+    editor.chain().focus().insertContentAt(insertPos, content).run()
+  }
+
+  const handleInsertImageFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    const reader = new FileReader()
+    reader.onload = () => {
+      const src = typeof reader.result === 'string' ? reader.result : ''
+      if (src) {
+        insertNodeAtBoxEnd({ type: 'image', attrs: { src, alt: file.name } })
+      }
+    }
+    reader.readAsDataURL(file)
+    e.target.value = ''
+  }
+
+  const handleInsertBlockMath = () => {
+    const latex = window.prompt('输入块级 LaTeX 公式', '\\sum_{i=1}^{n} x_i = X')
+    if (!latex || !latex.trim()) return
+    insertNodeAtBoxEnd({ type: 'blockMath', attrs: { latex: latex.trim() } })
+  }
+
+  const hasBlockMath = Boolean(editor.schema.nodes.blockMath)
+
   return (
-    <div className="relative flex items-center" contentEditable={false}>
+    <div ref={handleRef} className="relative flex items-center" contentEditable={false}>
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={handleInsertImageFile}
+      />
       <div
         data-drag-handle=""
         draggable={true}
@@ -149,6 +189,42 @@ export function BoxActionMenu({
               )
             })}
           </div>
+
+          <DropdownMenuSeparator />
+
+          {onOpenTagPicker && (
+            <DropdownMenuItem
+              onSelect={() => {
+                const rect = handleRef.current?.getBoundingClientRect()
+                onOpenTagPicker(
+                  rect ? { x: rect.right + 6, y: rect.top } : { x: 120, y: 120 }
+                )
+              }}
+            >
+              <TagIcon className="w-3.5 h-3.5 mr-2 text-blue-500" />
+              <span>添加标签 (Tag)</span>
+            </DropdownMenuItem>
+          )}
+
+          <DropdownMenuItem
+            onSelect={() => {
+              fileInputRef.current?.click()
+            }}
+          >
+            <ImageIcon className="w-3.5 h-3.5 mr-2 text-sky-500" />
+            <span>插入图片</span>
+          </DropdownMenuItem>
+
+          {hasBlockMath && (
+            <DropdownMenuItem
+              onSelect={() => {
+                handleInsertBlockMath()
+              }}
+            >
+              <Sigma className="w-3.5 h-3.5 mr-2 text-fuchsia-500" />
+              <span>插入块公式</span>
+            </DropdownMenuItem>
+          )}
 
           <DropdownMenuSeparator />
 

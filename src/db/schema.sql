@@ -43,12 +43,13 @@ CREATE TABLE IF NOT EXISTS tags (
 CREATE INDEX IF NOT EXISTS idx_tags_name ON tags(name);
 CREATE INDEX IF NOT EXISTS idx_tags_deleted ON tags(deleted_at);
 
--- 4. Block Tags (Direct / Metadata Tag Bindings)
+-- 4. Block Tags (Direct / Metadata Tag Bindings, supports multiple instances per tag)
 CREATE TABLE IF NOT EXISTS block_tags (
     block_id TEXT NOT NULL,
     tag_id TEXT NOT NULL,
+    instance_id TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL,
-    PRIMARY KEY (block_id, tag_id),
+    PRIMARY KEY (block_id, tag_id, instance_id),
     FOREIGN KEY(block_id) REFERENCES blocks(id) ON DELETE CASCADE,
     FOREIGN KEY(tag_id) REFERENCES tags(id) ON DELETE CASCADE
 );
@@ -85,11 +86,12 @@ CREATE INDEX IF NOT EXISTS idx_tag_props_prop ON tag_properties(property_id);
 CREATE TABLE IF NOT EXISTS block_tag_values (
     block_id TEXT NOT NULL,
     tag_id TEXT NOT NULL,
+    instance_id TEXT NOT NULL DEFAULT '',
     property_id TEXT NOT NULL,
     val_json TEXT NOT NULL,       -- structured json value e.g. {"type":"range", "min":25, "max":45}
     val_num_min REAL,             -- indexed lower-bound for range search
     val_num_max REAL,             -- indexed upper-bound for range search
-    PRIMARY KEY (block_id, tag_id, property_id),
+    PRIMARY KEY (block_id, tag_id, instance_id, property_id),
     FOREIGN KEY(block_id) REFERENCES blocks(id) ON DELETE CASCADE,
     FOREIGN KEY(tag_id) REFERENCES tags(id) ON DELETE CASCADE,
     FOREIGN KEY(property_id) REFERENCES properties(id) ON DELETE CASCADE

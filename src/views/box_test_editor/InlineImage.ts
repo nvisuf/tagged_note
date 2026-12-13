@@ -4,11 +4,37 @@ import Image, { type SetImageOptions } from '@tiptap/extension-image'
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
     inlineImage: {
-      setInlineImage: (options: SetImageOptions) => ReturnType
+      setInlineImage: (options: SetImageOptions & { mediaId?: string | null }) => ReturnType
     }
   }
 }
 
+const mediaIdAttribute = {
+  mediaId: {
+    default: null,
+    parseHTML: (element: HTMLElement) => element.getAttribute('data-media-id') || null,
+    renderHTML: (attributes: Record<string, unknown>) => {
+      if (!attributes.mediaId) return {}
+      return { 'data-media-id': String(attributes.mediaId) }
+    },
+  },
+}
+
+/**
+ * 块级图片扩展：在官方 Image 基础上预留 mediaId 属性，用于后续与相册/数据库资产联动。
+ */
+export const BoxImage = Image.extend({
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      ...mediaIdAttribute,
+    }
+  },
+})
+
+/**
+ * 行内图片扩展：支持在文字流内插入并拖动右上角等比缩放，同时预留 mediaId。
+ */
 export const InlineImage = Image.extend({
   name: 'inlineImage',
   priority: 110,
@@ -26,6 +52,13 @@ export const InlineImage = Image.extend({
         minHeight: 20,
         alwaysPreserveAspectRatio: true,
       },
+    }
+  },
+
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      ...mediaIdAttribute,
     }
   },
 
@@ -51,7 +84,7 @@ export const InlineImage = Image.extend({
   addCommands() {
     return {
       setInlineImage:
-        (options: SetImageOptions) =>
+        (options) =>
         ({ commands }) => {
           return commands.insertContent({
             type: this.name,

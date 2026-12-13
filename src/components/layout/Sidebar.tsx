@@ -14,6 +14,7 @@ import {
   Database,
   FlaskConical,
   LayoutGrid,
+  Calendar,
 } from 'lucide-react'
 import { useAppStore, type ActiveView } from '../../store/useAppStore'
 import { Badge, Button, Separator } from '@/components/ui'
@@ -30,16 +31,17 @@ const NAV_ITEMS: {
   icon: React.ComponentType<{ className?: string }>
   iconClass: string
 }[] = [
-  { id: 'home', label: '主页', testId: 'nav-home', icon: Home, iconClass: 'text-emerald-500' },
-  { id: 'tiptap', label: 'TipTap 编辑器', testId: 'nav-tiptap', icon: PenTool, iconClass: 'text-violet-500' },
-  { id: 'gallery', label: '相册', testId: 'nav-gallery', icon: Image, iconClass: 'text-pink-500' },
-  { id: 'tags', label: '标签管理', testId: 'nav-tags', icon: Tag, iconClass: 'text-yellow-500' },
-  { id: 'search', label: '检索与查询', testId: 'nav-search', icon: Search, iconClass: 'text-purple-500' },
-  { id: 'database', label: '数据库', testId: 'nav-database', icon: Database, iconClass: 'text-cyan-500' },
-  { id: 'test', label: '测试', testId: 'nav-test', icon: FlaskConical, iconClass: 'text-orange-500' },
-  { id: 'box-test', label: '盒子测试', testId: 'nav-box-test', icon: LayoutGrid, iconClass: 'text-sky-500' },
-  { id: 'trash', label: '回收站', testId: 'nav-trash', icon: Trash2, iconClass: 'text-rose-500' },
-]
+    { id: 'home', label: '主页', testId: 'nav-home', icon: Home, iconClass: 'text-emerald-500' },
+    { id: 'calendar', label: '日历', testId: 'nav-calendar', icon: Calendar, iconClass: 'text-yellow-500' },
+    { id: 'tiptap', label: 'TipTap 编辑器', testId: 'nav-tiptap', icon: PenTool, iconClass: 'text-violet-500' },
+    { id: 'gallery', label: '相册', testId: 'nav-gallery', icon: Image, iconClass: 'text-pink-500' },
+    { id: 'tags', label: '标签管理', testId: 'nav-tags', icon: Tag, iconClass: 'text-yellow-500' },
+    { id: 'search', label: '检索与查询', testId: 'nav-search', icon: Search, iconClass: 'text-purple-500' },
+    { id: 'database', label: '数据库', testId: 'nav-database', icon: Database, iconClass: 'text-cyan-500' },
+    { id: 'test', label: '测试', testId: 'nav-test', icon: FlaskConical, iconClass: 'text-orange-500' },
+    { id: 'box-test', label: '盒子测试', testId: 'nav-box-test', icon: LayoutGrid, iconClass: 'text-sky-500' },
+    { id: 'trash', label: '回收站', testId: 'nav-trash', icon: Trash2, iconClass: 'text-rose-500' },
+  ]
 
 export const Sidebar: React.FC<SidebarProps> = ({ onCreateDocument, onDeleteDocument }) => {
   const {
@@ -85,11 +87,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ onCreateDocument, onDeleteDocu
             key={id}
             variant="ghost"
             onClick={() => setActiveView(id)}
-            className={`w-full justify-start gap-2.5 px-3 py-2 h-auto text-sm font-medium ${
-              activeView === id
-                ? 'bg-accent text-accent-foreground font-semibold'
-                : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
-            }`}
+            className={`w-full justify-start gap-2.5 px-3 py-2 h-auto text-sm font-medium ${activeView === id
+              ? 'bg-accent text-accent-foreground font-semibold'
+              : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
+              }`}
             data-testid={testId}
           >
             <Icon className={`w-4 h-4 ${iconClass}`} />

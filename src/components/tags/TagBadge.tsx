@@ -12,6 +12,7 @@ interface TagBadgeProps {
   onNavigateToTag?: (tagId: string) => void
   onUpdateValue?: (propertyId: string, rawVal: any, numMin?: number, numMax?: number) => void
   onRemove?: () => void
+  inherited?: boolean
 }
 
 function formatPropertyValue(val: any): string {
@@ -55,6 +56,7 @@ export const TagBadge: React.FC<TagBadgeProps> = ({
   onNavigateToTag,
   onUpdateValue,
   onRemove,
+  inherited = false,
 }) => {
   const [isOpen, setIsOpen] = useState(false)
 
@@ -168,6 +170,51 @@ export const TagBadge: React.FC<TagBadgeProps> = ({
   for (const prop of properties) {
     const valObj = values.find((v) => v.property_id === prop.id)
     checkAndAddValue(prop, valObj?.val_json)
+  }
+
+  if (inherited) {
+    const displayLabel = matchedPreset ? matchedPreset.name : tag.name
+    return (
+      <span
+        data-testid={`inherited-tag-badge-${tag.id}`}
+        title={`继承自父盒: ${displayLabel}`}
+        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-dashed border-border/80 text-[10px] text-muted-foreground opacity-65 select-none"
+        style={
+          matchedPreset?.color
+            ? { color: matchedPreset.color, borderColor: `${matchedPreset.color}60`, backgroundColor: `${matchedPreset.color}10` }
+            : tag.color
+            ? { color: tag.color, borderColor: `${tag.color}60`, backgroundColor: `${tag.color}10` }
+            : undefined
+        }
+      >
+        {matchedPreset ? (
+          <span className="inline-flex items-center gap-0.5 font-medium text-amber-500">
+            <span>{matchedPreset.icon || '⚡'}</span>
+            <span>{matchedPreset.name}</span>
+            <span className="text-[9px] opacity-75 font-normal text-muted-foreground">({tag.name})</span>
+          </span>
+        ) : (
+          <>
+            {tag.icon ? (
+              <span>{tag.icon}</span>
+            ) : (
+              <span
+                className="w-1.5 h-1.5 rounded-full shrink-0"
+                style={{ backgroundColor: tag.color || '#8b5cf6' }}
+              />
+            )}
+            <span>{tag.name}</span>
+          </>
+        )}
+
+        {modifiedValueStrings.map((valStr, idx) => (
+          <React.Fragment key={idx}>
+            <span className="opacity-40 font-normal">|</span>
+            <span className="font-normal opacity-90">{valStr}</span>
+          </React.Fragment>
+        ))}
+      </span>
+    )
   }
 
   return (

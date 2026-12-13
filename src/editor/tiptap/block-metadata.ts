@@ -2,9 +2,32 @@ import { Extension } from '@tiptap/core'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { generateBlockId } from '../block-operations'
+import { getBoxTagBindings, getTagIdsFromBindings, mergeBoxTagBindings, type BoxTagBinding } from '../../utils/tag-instance'
 
 export interface BlockMetadataOptions {
   types?: string[]
+}
+
+function getOwnBodyNodes(node: ProseMirrorNode): ProseMirrorNode[] {
+  if (node.type.name === 'blockContainer') {
+    return node.firstChild ? [node.firstChild] : []
+  }
+  const result: ProseMirrorNode[] = []
+  for (let i = 0; i < node.childCount; i++) {
+    const child = node.child(i)
+    if (child.type.name !== 'boxBlock') {
+      result.push(child)
+    }
+  }
+  return result
+}
+
+function ownBodyChanged(oldNodes: ProseMirrorNode[], newNodes: ProseMirrorNode[]): boolean {
+  if (oldNodes.length !== newNodes.length) return true
+  for (let i = 0; i < oldNodes.length; i++) {
+    if (!oldNodes[i].eq(newNodes[i])) return true
+  }
+  return false
 }
 
 export const blockMetadataPluginKey = new PluginKey('blockMetadataPlugin')
@@ -73,6 +96,22 @@ export const BlockMetadata = Extension.create<BlockMetadataOptions>({
             },
             keepOnSplit: false,
           },
+          tagInstances: {
+            default: [],
+            parseHTML: (element) => {
+              const val = element.getAttribute('data-tag-instances')
+              try {
+                return val ? JSON.parse(val) : []
+              } catch {
+                return []
+              }
+            },
+            renderHTML: (attributes) => {
+              if (!attributes.tagInstances || !attributes.tagInstances.length) return {}
+              return { 'data-tag-instances': JSON.stringify(attributes.tagInstances) }
+            },
+            keepOnSplit: false,
+          },
           collapsed: {
             default: false,
             parseHTML: (element) => element.getAttribute('data-collapsed') === 'true',
@@ -100,16 +139,17 @@ export const BlockMetadata = Extension.create<BlockMetadataOptions>({
           const tr = newState.tr
           let modified = false
 
-          // Collect all old blockContainers across entire tree
-          const oldBlockMap = new Map<string, { tags: string[]; bodyNode: ProseMirrorNode | null }>()
-          const oldOrder: Array<{ id: string; tags: string[] }> = []
+          // Collect all old block containers across entire tree
+          const oldBlockMap = new Map<string, { tags: string[]; tagInstances: BoxTagBinding[]; bodyNodes: ProseMirrorNode[] }>()
+          const oldOrder: Array<{ id: string; tags: string[]; tagInstances: BoxTagBinding[] }> = []
 
           oldState.doc.descendants((node) => {
             if (types.includes(node.type.name) && node.attrs.blockId) {
               const tags = Array.isArray(node.attrs.tags) ? node.attrs.tags : []
-              const bodyNode = node.firstChild
-              oldOrder.push({ id: node.attrs.blockId, tags })
-              oldBlockMap.set(node.attrs.blockId, { tags, bodyNode })
+              const tagInstances = getBoxTagBindings(node.attrs)
+              const bodyNodes = getOwnBodyNodes(node)
+              oldOrder.push({ id: node.attrs.blockId, tags, tagInstances })
+              oldBlockMap.set(node.attrs.blockId, { tags, tagInstances, bodyNodes })
             }
           })
 
@@ -121,8 +161,9 @@ export const BlockMetadata = Extension.create<BlockMetadataOptions>({
           newState.doc.descendants((node, pos) => {
             if (types.includes(node.type.name)) {
               let id = node.attrs.blockId as string | null
+              const isDuplicate = Boolean(id && seenIds.has(id))
 
-              if (!id || seenIds.has(id)) {
+              if (!id || isDuplicate) {
                 id = generateBlockId()
                 tr.setNodeMarkup(pos, undefined, {
                   ...node.attrs,
@@ -130,7 +171,8 @@ export const BlockMetadata = Extension.create<BlockMetadataOptions>({
                   createdAt: now,
                   updatedAt: now,
                   tags: [], // 铁律 1: 新建或拆出块强制清空 tags
-                  collapsed: false,
+                  tagInstances: [],
+                  collapsed: isDuplicate ? false : Boolean(node.attrs.collapsed),
                 })
                 seenIds.add(id)
                 newBlockIdMap.set(id, pos)
@@ -141,8 +183,8 @@ export const BlockMetadata = Extension.create<BlockMetadataOptions>({
 
                 // Refresh updatedAt when this block's own body content changes (throttled >1s)
                 const oldEntry = oldBlockMap.get(id)
-                const newBody = node.firstChild
-                if (oldEntry?.bodyNode && newBody && !oldEntry.bodyNode.eq(newBody)) {
+                const newBodyNodes = getOwnBodyNodes(node)
+                if (oldEntry && ownBodyChanged(oldEntry.bodyNodes, newBodyNodes)) {
                   const lastUpdated = Number(node.attrs.updatedAt) || 0
                   if (now - lastUpdated > 1000) {
                     tr.setNodeMarkup(pos, undefined, {
@@ -168,11 +210,19 @@ export const BlockMetadata = Extension.create<BlockMetadataOptions>({
                     const currentTags: string[] = Array.isArray(targetNode.attrs.tags)
                       ? targetNode.attrs.tags
                       : []
-                    const mergedTags = Array.from(new Set([...currentTags, ...oldBlock.tags]))
-                    if (mergedTags.length !== currentTags.length) {
+                    const currentBindings = getBoxTagBindings(targetNode.attrs)
+                    const mergedBindings = mergeBoxTagBindings(currentBindings, oldBlock.tagInstances)
+                    const mergedTags = Array.from(
+                      new Set([...currentTags, ...oldBlock.tags, ...getTagIdsFromBindings(mergedBindings)])
+                    )
+                    if (
+                      mergedTags.length !== currentTags.length ||
+                      mergedBindings.length !== currentBindings.length
+                    ) {
                       tr.setNodeMarkup(prevPos, undefined, {
                         ...targetNode.attrs,
                         tags: mergedTags,
+                        tagInstances: mergedBindings,
                         updatedAt: now,
                       })
                       modified = true

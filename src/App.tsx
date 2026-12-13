@@ -9,6 +9,7 @@ import { TrashView } from './views/TrashView'
 import { HomeView } from './views/HomeView'
 import { TiptapEditorView } from './views/TiptapEditorView'
 import { GalleryView } from './views/GalleryView'
+import { CalendarView } from './views/calendar_view/CalendarView'
 import { DatabaseView } from './views/DatabaseView'
 import { TestView } from './views/test_editor/TestView'
 import { BoxTestView } from './views/box_test_editor/BoxTestView'
@@ -143,6 +144,12 @@ export default function App() {
           {activeView === 'home' && (
             <div data-testid="view-home" className="max-w-[86rem] mx-auto py-8 px-6">
               <HomeView onNavigate={(view) => setActiveView(view)} />
+            </div>
+          )}
+
+          {activeView === 'calendar' && (
+            <div data-testid="view-calendar" className="max-w-[86rem] mx-auto py-8 px-6">
+              <CalendarView />
             </div>
           )}
 

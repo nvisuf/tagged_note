@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { TiptapEditorView } from './TiptapEditorView'
+import { useAppStore } from '../store/useAppStore'
 import { createSqliteAdapter, type DatabaseAdapter } from '../db/sqlite-adapter'
 import { DocumentRepository } from '../db/repositories/document-repo'
 import { BlockRepository } from '../db/repositories/block-repo'
@@ -13,6 +14,8 @@ describe('TiptapEditorView Component Integration', () => {
   let tagRepo: TagRepository
 
   beforeEach(async () => {
+    localStorage.clear()
+    useAppStore.setState({ documentDisplayOptions: {} })
     db = await createSqliteAdapter({ inMemory: true })
     docRepo = new DocumentRepository(db)
     blockRepo = new BlockRepository(db)
@@ -91,12 +94,264 @@ describe('TiptapEditorView Component Integration', () => {
       />
     )
 
-    expect(screen.getByTitle('一级标题 (H1 / # )')).toBeInTheDocument()
-    expect(screen.getByTitle('二级标题 (H2 / ## )')).toBeInTheDocument()
-    expect(screen.getByTitle('三级标题 (H3 / ### )')).toBeInTheDocument()
+    expect(screen.getByTitle('字体')).toBeInTheDocument()
+    expect(screen.getByTitle('字号')).toBeInTheDocument()
+    expect(screen.queryByTitle('一级标题 (H1 / # )')).not.toBeInTheDocument()
+    expect(screen.queryByTitle('二级标题 (H2 / ## )')).not.toBeInTheDocument()
+    expect(screen.queryByTitle('三级标题 (H3 / ### )')).not.toBeInTheDocument()
     expect(screen.getByTitle('加粗 (Ctrl+B)')).toBeInTheDocument()
     expect(screen.getByTitle('无序列表 (- )')).toBeInTheDocument()
-    expect(screen.getByTitle('插入图片')).toBeInTheDocument()
+    expect(screen.queryByTitle('插入图片')).not.toBeInTheDocument()
     expect(screen.getByTitle('在光标处拆出新的独立 Block (Ctrl+Enter)')).toBeInTheDocument()
+  })
+
+  it('allows applying the same tag multiple times with different properties, and merges only when properties are identical', async () => {
+    tagRepo.createTag({ id: 'tag_weapon', name: '武器', color: '#ef4444' })
+    const propName = tagRepo.createProperty({ id: 'prop_wname', name: '名称', type: 'text' })
+    tagRepo.attachPropertyToTag('tag_weapon', propName.id)
+
+    tagRepo.createTagPreset({
+      id: 'preset_yamato',
+      tag_id: 'tag_weapon',
+      name: '阎魔刀',
+      preset_values: { [propName.id]: '阎魔刀' },
+    })
+    tagRepo.createTagPreset({
+      id: 'preset_rebellion',
+      tag_id: 'tag_weapon',
+      name: '叛逆之刃',
+      preset_values: { [propName.id]: '叛逆之刃' },
+    })
+
+    render(
+      <TiptapEditorView
+        documentId="doc_1"
+        documentTitle="TipTap 核心测试文档"
+        blockRepo={blockRepo}
+        tagRepo={tagRepo}
+      />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText(/段落 A 内容/)).toBeInTheDocument()
+    })
+
+    // Show tags bar
+    fireEvent.click(screen.getByTitle('切换正文中显示标签'))
+
+    const boxA = document.querySelector('[data-block-id="b1"]') as HTMLElement
+    expect(boxA).not.toBeNull()
+
+    // Open tag picker for box b1 via the '+' button inside boxA
+    const addTagBtn = boxA.querySelector('button[title="为该盒子添加标签"]') as HTMLButtonElement
+    expect(addTagBtn).not.toBeNull()
+
+    // 1. Add preset #阎魔刀
+    fireEvent.mouseDown(addTagBtn)
+    fireEvent.click(screen.getByTestId('select-preset-阎魔刀'))
+
+    await waitFor(() => {
+      expect(screen.getByText('阎魔刀')).toBeInTheDocument()
+    })
+
+    // 2. Add preset #叛逆之刃 (same tag_weapon, different property value -> should NOT merge)
+    fireEvent.mouseDown(addTagBtn)
+    fireEvent.click(screen.getByTestId('select-preset-叛逆之刃'))
+
+    await waitFor(() => {
+      expect(screen.getByText('阎魔刀')).toBeInTheDocument()
+      expect(screen.getByText('叛逆之刃')).toBeInTheDocument()
+    })
+
+    // 3. Add preset #阎魔刀 again (same tag_weapon, identical property value -> SHOULD merge)
+    fireEvent.mouseDown(addTagBtn)
+    fireEvent.click(screen.getByTestId('select-preset-阎魔刀'))
+
+    await waitFor(() => {
+      expect(screen.getAllByText('阎魔刀')).toHaveLength(1)
+      expect(screen.getAllByText('叛逆之刃')).toHaveLength(1)
+    })
+
+    // 4. Add base tag #武器 (empty properties -> different from both presets -> should add 3rd badge)
+    fireEvent.mouseDown(addTagBtn)
+    fireEvent.click(screen.getByTestId('select-tag-tag_weapon'))
+
+    await waitFor(() => {
+      expect(screen.getByText('武器')).toBeInTheDocument()
+      expect(screen.getAllByText('阎魔刀')).toHaveLength(1)
+      expect(screen.getAllByText('叛逆之刃')).toHaveLength(1)
+    })
+
+    // 5. Add base tag #武器 again (empty properties -> identical to the 3rd badge -> SHOULD merge)
+    fireEvent.mouseDown(addTagBtn)
+    fireEvent.click(screen.getByTestId('select-tag-tag_weapon'))
+
+    await waitFor(() => {
+      expect(screen.getAllByText('武器')).toHaveLength(1)
+    })
+  })
+
+  it('persists display toggles (tags, inherited tags, timestamps, uid) per document across remounts and document switches', async () => {
+    docRepo.createDocument({ id: 'doc_2', title: '第二个文档' })
+    blockRepo.createBlock({
+      id: 'b_doc2',
+      document_id: 'doc_2',
+      type: 'paragraph',
+      content_json: JSON.stringify({ type: 'doc', content: [{ type: 'text', text: '文档 2 段落' }] }),
+      content_text: '文档 2 段落',
+      sort_order: 'a0',
+    })
+
+    const { unmount } = render(
+      <TiptapEditorView
+        documentId="doc_1"
+        documentTitle="TipTap 核心测试文档"
+        blockRepo={blockRepo}
+        tagRepo={tagRepo}
+      />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText(/段落 A 内容/)).toBeInTheDocument()
+    })
+
+    // Turn on all 4 toggles for doc_1
+    fireEvent.click(screen.getByTitle('切换正文中显示标签'))
+    fireEvent.click(screen.getByTitle('切换显示从父盒继承的标签'))
+    fireEvent.click(screen.getByTitle('切换正文中显示时间戳'))
+    fireEvent.click(screen.getByTitle('切换正文中显示块 UID'))
+
+    await waitFor(() => {
+      expect(screen.getByText(/UID: b1/)).toBeInTheDocument()
+      expect(screen.getByText('Vue')).toBeInTheDocument()
+    })
+
+    unmount()
+
+    // Switch to doc_2: all 4 toggles should remain off by default
+    const { unmount: unmountDoc2 } = render(
+      <TiptapEditorView
+        documentId="doc_2"
+        documentTitle="第二个文档"
+        blockRepo={blockRepo}
+        tagRepo={tagRepo}
+      />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText(/文档 2 段落/)).toBeInTheDocument()
+    })
+    expect(screen.queryByText(/UID: b_doc2/)).not.toBeInTheDocument()
+    unmountDoc2()
+
+    // Re-open doc_1: all 4 toggles should still be active
+    render(
+      <TiptapEditorView
+        documentId="doc_1"
+        documentTitle="TipTap 核心测试文档"
+        blockRepo={blockRepo}
+        tagRepo={tagRepo}
+      />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText(/UID: b1/)).toBeInTheDocument()
+      expect(screen.getByText('Vue')).toBeInTheDocument()
+    })
+    expect(screen.getByTitle('切换显示从父盒继承的标签').className).toContain('bg-violet-500/20')
+    expect(screen.getByTitle('切换正文中显示时间戳').className).toContain('bg-violet-500/20')
+  })
+
+  it('inherits shortcut tags (presets) and property values from parent box into child box unless identical', async () => {
+    docRepo.createDocument({ id: 'doc_inherit', title: '继承快捷标签测试文档' })
+    tagRepo.createTag({ id: 'tag_weapon', name: '武器', color: '#ef4444' })
+    const propName = tagRepo.createProperty({ id: 'prop_wname', name: '名称', type: 'text' })
+    tagRepo.attachPropertyToTag('tag_weapon', propName.id)
+
+    tagRepo.createTagPreset({
+      id: 'preset_yamato',
+      tag_id: 'tag_weapon',
+      name: '阎魔刀',
+      preset_values: { [propName.id]: '阎魔刀' },
+    })
+    tagRepo.createTagPreset({
+      id: 'preset_rebellion',
+      tag_id: 'tag_weapon',
+      name: '叛逆之刃',
+      preset_values: { [propName.id]: '叛逆之刃' },
+    })
+
+    blockRepo.createBlock({
+      id: 'b_parent',
+      document_id: 'doc_inherit',
+      type: 'boxBlock',
+      content_json: JSON.stringify({
+        type: 'boxBlock',
+        attrs: { width: 100, collapsed: false },
+        content: [
+          { type: 'paragraph', content: [{ type: 'text', text: '父盒内容' }] },
+          { type: 'boxRef', blockId: 'b_child' },
+        ],
+      }),
+      content_text: '父盒内容',
+      sort_order: 'a0',
+    })
+    blockRepo.createBlock({
+      id: 'b_child',
+      document_id: 'doc_inherit',
+      parent_block_id: 'b_parent',
+      type: 'boxBlock',
+      content_json: JSON.stringify({
+        type: 'boxBlock',
+        attrs: { width: 100, collapsed: false },
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: '子盒内容' }] }],
+      }),
+      content_text: '子盒内容',
+      sort_order: 'a1',
+    })
+
+    tagRepo.setBlockTagInstances('b_parent', [{ instance_id: 'inst_p', tag_id: 'tag_weapon' }])
+    tagRepo.setBlockTagValue({
+      block_id: 'b_parent',
+      tag_id: 'tag_weapon',
+      instance_id: 'inst_p',
+      property_id: propName.id,
+      val_json: JSON.stringify('阎魔刀'),
+    })
+
+    tagRepo.setBlockTagInstances('b_child', [{ instance_id: 'inst_c', tag_id: 'tag_weapon' }])
+    tagRepo.setBlockTagValue({
+      block_id: 'b_child',
+      tag_id: 'tag_weapon',
+      instance_id: 'inst_c',
+      property_id: propName.id,
+      val_json: JSON.stringify('叛逆之刃'),
+    })
+
+    render(
+      <TiptapEditorView
+        documentId="doc_inherit"
+        documentTitle="继承快捷标签测试文档"
+        blockRepo={blockRepo}
+        tagRepo={tagRepo}
+      />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText(/子盒内容/)).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByTitle('切换正文中显示标签'))
+    fireEvent.click(screen.getByTitle('切换显示从父盒继承的标签'))
+
+    const childBox = document.querySelector('[data-block-id="b_child"]') as HTMLElement
+    expect(childBox).not.toBeNull()
+
+    await waitFor(() => {
+      const inheritedBadge = childBox.querySelector('[data-testid="inherited-tag-badge-tag_weapon"]')
+      expect(inheritedBadge).not.toBeNull()
+      expect(inheritedBadge?.textContent).toContain('阎魔刀')
+      expect(childBox.querySelector('[data-testid="tag-badge-tag_weapon"]')?.textContent).toContain('叛逆之刃')
+    })
   })
 })

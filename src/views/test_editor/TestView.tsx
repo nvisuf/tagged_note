@@ -2,6 +2,7 @@ import StarterKit from '@tiptap/starter-kit'
 import Placeholder from '@tiptap/extension-placeholder'
 import Image from '@tiptap/extension-image'
 import { TableKit } from '@tiptap/extension-table'
+import { TextStyleKit } from '@tiptap/extension-text-style'
 import { ListKit } from '@tiptap/extension-list'
 import { TaskItem, TaskList } from '@tiptap/extension-list'
 import DragHandle from '@tiptap/extension-drag-handle-react'
@@ -27,6 +28,7 @@ export const TestView: React.FC = () => {
   const editor = useEditor({
     extensions: [
       StarterKit,
+      TextStyleKit,
       Image,
       TableKit,
       ListKit,

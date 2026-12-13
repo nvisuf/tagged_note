@@ -86,7 +86,7 @@ export class QueryRepository {
       const rawStr = String(val)
       sql += ` AND EXISTS (
         SELECT 1 FROM block_tag_values btv
-        WHERE btv.block_id = b.id AND btv.tag_id = ? AND btv.property_id = ?
+        WHERE btv.block_id = b.id AND btv.tag_id = ? AND btv.instance_id = bt.instance_id AND btv.property_id = ?
         AND (btv.val_json = ? OR btv.val_json LIKE ?)
       )`
       args.push(preset.tag_id, propId, valStr, `%${rawStr}%`)

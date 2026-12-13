@@ -13,6 +13,7 @@ import {
 import type { EditorView } from '@tiptap/pm/view'
 import { ReactNodeViewRenderer } from '@tiptap/react'
 import { BoxNodeView } from './BoxNodeView'
+import { getBoxTagBindings, getTagIdsFromBindings, mergeBoxTagBindings } from '../../utils/tag-instance'
 
 export const SNAP_WIDTHS = [25, 33, 50, 66, 75, 100] as const
 const SNAP_THRESHOLD = 2.5
@@ -31,6 +32,7 @@ declare module '@tiptap/core' {
       insertNestedBox: () => ReturnType
       exitToParentBoxNextLine: () => ReturnType
       wrapParagraphInNestedBox: () => ReturnType
+      mergeNextBoxForward: () => ReturnType
     }
   }
 }
@@ -565,9 +567,104 @@ export const BoxBlock = Node.create({
           const paragraphType = state.schema.nodes.paragraph
           if (!boxType || !paragraphType) return false
 
-          const { $from } = state.selection
+          if (!tr.selection.empty) {
+            tr.deleteSelection()
+          }
+
+          const { $from } = tr.selection
           const depth = findClosestBoxBlockDepth($from)
-          const insertPos = depth !== null ? $from.after(depth) : state.doc.content.size
+
+          if (depth !== null) {
+            const boxNode = $from.node(depth)
+            const boxPos = $from.before(depth)
+            const boxEndPos = $from.after(depth)
+            const childIndex = $from.index(depth)
+
+            const headChildren: ProseMirrorNode[] = []
+            const tailChildren: ProseMirrorNode[] = []
+
+            if ($from.depth === depth + 1 && $from.parent.isTextblock) {
+              const textBlock = $from.parent
+              const offset = $from.parentOffset
+              const size = textBlock.content.size
+
+              for (let i = 0; i < childIndex; i++) {
+                headChildren.push(boxNode.child(i))
+              }
+
+              if (offset > 0 && offset < size) {
+                const beforeNode = textBlock.type.create(
+                  textBlock.attrs,
+                  textBlock.content.cut(0, offset),
+                  textBlock.marks
+                )
+                const afterNode = textBlock.type.create(
+                  textBlock.attrs,
+                  textBlock.content.cut(offset, size),
+                  textBlock.marks
+                )
+                headChildren.push(beforeNode)
+                tailChildren.push(afterNode)
+              } else if (offset === 0) {
+                tailChildren.push(textBlock)
+              } else {
+                headChildren.push(textBlock)
+              }
+
+              for (let i = childIndex + 1; i < boxNode.childCount; i++) {
+                tailChildren.push(boxNode.child(i))
+              }
+            } else if ($from.depth === depth) {
+              for (let i = 0; i < boxNode.childCount; i++) {
+                if (i < childIndex) {
+                  headChildren.push(boxNode.child(i))
+                } else {
+                  tailChildren.push(boxNode.child(i))
+                }
+              }
+            } else {
+              for (let i = 0; i < boxNode.childCount; i++) {
+                if (i <= childIndex) {
+                  headChildren.push(boxNode.child(i))
+                } else {
+                  tailChildren.push(boxNode.child(i))
+                }
+              }
+            }
+
+            if (headChildren.length === 0) {
+              headChildren.push(paragraphType.create())
+            }
+            if (tailChildren.length === 0) {
+              tailChildren.push(paragraphType.create())
+            }
+
+            const updatedFirstBox = boxType.create(boxNode.attrs, headChildren)
+            const newSiblingBox = boxType.create(
+              {
+                ...boxNode.attrs,
+                blockId: null,
+                createdAt: null,
+                updatedAt: null,
+                tags: [],
+                tagInstances: [],
+                collapsed: false,
+                width: boxNode.attrs.width ?? 100,
+              },
+              tailChildren
+            )
+
+            if (dispatch) {
+              tr.replaceWith(boxPos, boxEndPos, [updatedFirstBox, newSiblingBox])
+              const newBoxStart = boxPos + updatedFirstBox.nodeSize
+              const cursorPos = Math.min(newBoxStart + 1, tr.doc.content.size)
+              tr.setSelection(TextSelection.near(tr.doc.resolve(cursorPos), 1))
+              dispatch(tr.scrollIntoView())
+            }
+            return true
+          }
+
+          const insertPos = tr.doc.content.size
           const newBox = boxType.create(
             { width: 100, collapsed: false },
             paragraphType.create()
@@ -738,6 +835,124 @@ export const BoxBlock = Node.create({
 
           return false
         },
+
+      mergeNextBoxForward:
+        () =>
+        ({ state, tr, dispatch }) => {
+          const boxType = state.schema.nodes.boxBlock
+          if (!boxType) return false
+
+          const { selection } = state
+          if (!selection.empty) return false
+
+          const { $from } = selection
+          const depth = findClosestBoxBlockDepth($from)
+          if (depth === null) return false
+
+          const curBox = $from.node(depth)
+          if (
+            $from.depth !== depth + 1 ||
+            $from.index(depth) !== curBox.childCount - 1 ||
+            !$from.parent.isTextblock ||
+            $from.parentOffset !== $from.parent.content.size
+          ) {
+            return false
+          }
+
+          const curPos = $from.before(depth)
+          const curEndPos = $from.after(depth)
+          const nextBox = state.doc.nodeAt(curEndPos)
+          if (!nextBox || nextBox.type.name !== 'boxBlock') return false
+
+          const curTags: string[] = Array.isArray(curBox.attrs.tags) ? curBox.attrs.tags : []
+          const nextTags: string[] = Array.isArray(nextBox.attrs.tags) ? nextBox.attrs.tags : []
+          const mergedBindings = mergeBoxTagBindings(
+            getBoxTagBindings(curBox.attrs),
+            getBoxTagBindings(nextBox.attrs)
+          )
+          const mergedTags = Array.from(
+            new Set([...curTags, ...nextTags, ...getTagIdsFromBindings(mergedBindings)])
+          )
+
+          const isCurEmpty =
+            curBox.childCount === 1 &&
+            Boolean(curBox.firstChild?.isTextblock) &&
+            curBox.firstChild!.content.size === 0
+
+          if (isCurEmpty) {
+            const mergedBox = boxType.create(
+              {
+                ...nextBox.attrs,
+                tags: mergedTags,
+                tagInstances: mergedBindings,
+                updatedAt: Date.now(),
+              },
+              nextBox.content
+            )
+            if (dispatch) {
+              tr.replaceWith(curPos, curEndPos + nextBox.nodeSize, mergedBox)
+              tr.setSelection(
+                TextSelection.near(
+                  tr.doc.resolve(Math.min(curPos + 1, tr.doc.content.size)),
+                  1
+                )
+              )
+              tr.setMeta('blockContainerMerged', true)
+              dispatch(tr.scrollIntoView())
+            }
+            return true
+          }
+
+          const mergedChildren: ProseMirrorNode[] = []
+          for (let i = 0; i < curBox.childCount - 1; i++) {
+            mergedChildren.push(curBox.child(i))
+          }
+
+          const lastCurChild = curBox.lastChild!
+          const firstNextChild = nextBox.firstChild
+          let nextStartIndex = 0
+          const savedCursorPos = $from.pos
+
+          if (
+            lastCurChild.type.name === 'paragraph' &&
+            firstNextChild?.type.name === 'paragraph'
+          ) {
+            mergedChildren.push(
+              lastCurChild.type.create(
+                lastCurChild.attrs,
+                lastCurChild.content.append(firstNextChild.content),
+                lastCurChild.marks
+              )
+            )
+            nextStartIndex = 1
+          } else {
+            mergedChildren.push(lastCurChild)
+          }
+
+          for (let i = nextStartIndex; i < nextBox.childCount; i++) {
+            mergedChildren.push(nextBox.child(i))
+          }
+
+          const mergedBox = boxType.create(
+            {
+              ...curBox.attrs,
+              tags: mergedTags,
+              tagInstances: mergedBindings,
+              updatedAt: Date.now(),
+            },
+            mergedChildren
+          )
+
+          if (dispatch) {
+            tr.replaceWith(curPos, curEndPos + nextBox.nodeSize, mergedBox)
+            tr.setSelection(
+              TextSelection.near(tr.doc.resolve(Math.min(savedCursorPos, tr.doc.content.size)))
+            )
+            tr.setMeta('blockContainerMerged', true)
+            dispatch(tr.scrollIntoView())
+          }
+          return true
+        },
     }
   },
 
@@ -747,6 +962,7 @@ export const BoxBlock = Node.create({
       'Mod-Shift-Enter': () => this.editor.commands.insertNestedBox(),
       'Alt-Enter': () => this.editor.commands.exitToParentBoxNextLine(),
       Tab: () => this.editor.commands.wrapParagraphInNestedBox(),
+      Delete: () => this.editor.commands.mergeNextBoxForward(),
     }
   },
 })

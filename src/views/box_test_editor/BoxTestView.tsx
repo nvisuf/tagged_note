@@ -3,6 +3,7 @@ import StarterKit from '@tiptap/starter-kit'
 import Placeholder from '@tiptap/extension-placeholder'
 import Image from '@tiptap/extension-image'
 import { TableKit } from '@tiptap/extension-table'
+import { TextStyleKit } from '@tiptap/extension-text-style'
 import { ListKit, TaskItem, TaskList } from '@tiptap/extension-list'
 import DragHandle from '@tiptap/extension-drag-handle-react'
 import Mathematics from '@tiptap/extension-mathematics'
@@ -146,6 +147,7 @@ export const BoxTestView: React.FC = () => {
         },
       }),
       InlineImage,
+      TextStyleKit,
       TableKit,
       ListKit,
       TaskList,

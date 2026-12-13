@@ -1088,4 +1088,84 @@ describe('SQLite Repositories Integration', () => {
       expect(parentTags.some((t) => t.id === 'tag_v_parent')).toBe(true)
     })
   })
+
+  it('supports multiple tag instances per block with isolated property values and preset matching', () => {
+    docRepo.createDocument({ id: 'doc_multi', title: 'Multi Tag Instance Doc' })
+    blockRepo.createBlock({
+      id: 'b_multi',
+      document_id: 'doc_multi',
+      type: 'paragraph',
+      content_json: '{}',
+      content_text: 'Weapon test',
+      sort_order: 'a0',
+    })
+
+    tagRepo.createTag({ id: 'tag_weapon', name: '武器' })
+    const propName = tagRepo.createProperty({ id: 'prop_wname', name: '名称', type: 'text' })
+    const propDmg = tagRepo.createProperty({ id: 'prop_wdmg', name: '伤害', type: 'number' })
+    tagRepo.attachPropertyToTag('tag_weapon', propName.id)
+    tagRepo.attachPropertyToTag('tag_weapon', propDmg.id)
+
+    tagRepo.setBlockTagInstances('b_multi', [
+      { instance_id: 'inst_1', tag_id: 'tag_weapon' },
+      { instance_id: 'inst_2', tag_id: 'tag_weapon' },
+    ])
+
+    tagRepo.setBlockTagValue({
+      block_id: 'b_multi',
+      tag_id: 'tag_weapon',
+      instance_id: 'inst_1',
+      property_id: propName.id,
+      val_json: JSON.stringify('阎魔刀'),
+    })
+    tagRepo.setBlockTagValue({
+      block_id: 'b_multi',
+      tag_id: 'tag_weapon',
+      instance_id: 'inst_1',
+      property_id: propDmg.id,
+      val_json: JSON.stringify(100),
+      val_num_min: 100,
+      val_num_max: 100,
+    })
+
+    tagRepo.setBlockTagValue({
+      block_id: 'b_multi',
+      tag_id: 'tag_weapon',
+      instance_id: 'inst_2',
+      property_id: propName.id,
+      val_json: JSON.stringify('叛逆之刃'),
+    })
+    tagRepo.setBlockTagValue({
+      block_id: 'b_multi',
+      tag_id: 'tag_weapon',
+      instance_id: 'inst_2',
+      property_id: propDmg.id,
+      val_json: JSON.stringify(50),
+      val_num_min: 50,
+      val_num_max: 50,
+    })
+
+    const instances = tagRepo.getBlockTagInstances('b_multi')
+    expect(instances.length).toBe(2)
+    expect(tagRepo.getBlockTags('b_multi')).toEqual(['tag_weapon'])
+    expect(tagRepo.getBlockTagValues('b_multi', 'tag_weapon', 'inst_1').length).toBe(2)
+    expect(tagRepo.getBlockTagValues('b_multi', 'tag_weapon', 'inst_2').length).toBe(2)
+
+    // Preset matching should only match if all values belong to the SAME instance
+    const crossInstancePreset = tagRepo.createTagPreset({
+      id: 'preset_cross',
+      tag_id: 'tag_weapon',
+      name: '跨实例伪预设',
+      preset_values: { [propName.id]: '阎魔刀', [propDmg.id]: 50 },
+    })
+    expect(queryRepo.queryBlocksByPreset(crossInstancePreset).length).toBe(0)
+
+    const validPreset = tagRepo.createTagPreset({
+      id: 'preset_valid',
+      tag_id: 'tag_weapon',
+      name: '阎魔刀预设',
+      preset_values: { [propName.id]: '阎魔刀', [propDmg.id]: 100 },
+    })
+    expect(queryRepo.queryBlocksByPreset(validPreset).map((b) => b.id)).toEqual(['b_multi'])
+  })
 })

@@ -1,0 +1,393 @@
+import type { Editor } from '@tiptap/core'
+import type { BlockRepository } from '../../db/repositories/block-repo'
+import type { TagRepository } from '../../db/repositories/tag-repo'
+import type { Block } from '../../types/domain'
+import { generateBlockId } from '../../editor/block-operations'
+import { getBoxTagBindings } from '../../utils/tag-instance'
+
+const INLINE_WRAPPER_TYPES = new Set(['paragraph', 'heading', 'text'])
+
+function extractNodeText(node: any): string {
+  if (!node || typeof node !== 'object') return ''
+  if (node.type === 'boxRef' || node.type === 'boxBlock') return ''
+  if (typeof node.text === 'string') return node.text
+  if (node.type === 'inlineMath' || node.type === 'blockMath') {
+    return typeof node.attrs?.latex === 'string' ? node.attrs.latex : ''
+  }
+  if (node.type === 'image' || node.type === 'inlineImage') {
+    return typeof node.attrs?.alt === 'string' ? node.attrs.alt : ''
+  }
+  if (node.type === 'rawHtmlBlock') {
+    const html = typeof node.attrs?.html === 'string' ? node.attrs.html : ''
+    return html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim()
+  }
+  if (Array.isArray(node.content)) {
+    const sep = INLINE_WRAPPER_TYPES.has(node.type) ? '' : '\n'
+    return node.content.map(extractNodeText).filter(Boolean).join(sep)
+  }
+  return ''
+}
+
+export function extractBoxPlainText(nodes: any[]): string {
+  return nodes.map(extractNodeText).filter(Boolean).join('\n')
+}
+
+function convertLegacyBlockContent(b: Block): {
+  ownNodes: any[]
+  collapsed: boolean
+  width: number
+} {
+  let ownNodes: any[] = []
+  let collapsed = false
+  let width = 100
+
+  try {
+    if (b.content_json) {
+      const parsed = JSON.parse(b.content_json)
+      if (parsed.type === 'blockBody' && Array.isArray(parsed.content) && parsed.content.length > 0) {
+        ownNodes = parsed.content
+      } else if (parsed.type === 'blockContainer' && Array.isArray(parsed.content)) {
+        const bodyChild = parsed.content.find((c: any) => c.type === 'blockBody')
+        if (bodyChild && Array.isArray(bodyChild.content) && bodyChild.content.length > 0) {
+          ownNodes = bodyChild.content
+        } else {
+          ownNodes = parsed.content.filter((c: any) => c.type !== 'blockContainer')
+        }
+        collapsed = Boolean(parsed.attrs?.collapsed)
+      } else if (
+        parsed.type === 'bulletList' ||
+        parsed.type === 'orderedList' ||
+        parsed.type === 'taskList' ||
+        parsed.type === 'blockquote' ||
+        parsed.type === 'codeBlock' ||
+        parsed.type === 'image' ||
+        parsed.type === 'heading' ||
+        parsed.type === 'paragraph' ||
+        parsed.type === 'table' ||
+        parsed.type === 'blockMath' ||
+        parsed.type === 'rawHtmlBlock'
+      ) {
+        ownNodes = [parsed]
+      } else {
+        let textContent: any[] | undefined
+        if (Array.isArray(parsed.content)) {
+          textContent = parsed.content
+        } else if (typeof parsed.text === 'string' && parsed.text.length > 0) {
+          textContent = [{ type: 'text', text: parsed.text }]
+        } else if (b.content_text) {
+          textContent = [{ type: 'text', text: b.content_text }]
+        }
+
+        if (b.type === 'heading1' || b.type === 'heading2' || b.type === 'heading3') {
+          const level = b.type === 'heading1' ? 1 : b.type === 'heading2' ? 2 : 3
+          ownNodes = [{ type: 'heading', attrs: { level }, ...(textContent?.length ? { content: textContent } : {}) }]
+        } else if (b.type === 'quote' || b.type === 'blockquote') {
+          ownNodes = [{ type: 'blockquote', content: [{ type: 'paragraph', ...(textContent?.length ? { content: textContent } : {}) }] }]
+        } else if (b.type === 'codeBlock' || b.type === 'code') {
+          ownNodes = [{ type: 'codeBlock', ...(textContent?.length ? { content: textContent } : {}) }]
+        } else {
+          ownNodes = [{ type: 'paragraph', ...(textContent?.length ? { content: textContent } : {}) }]
+        }
+      }
+    }
+  } catch {
+    ownNodes = [
+      {
+        type: 'paragraph',
+        ...(b.content_text ? { content: [{ type: 'text', text: b.content_text }] } : {}),
+      },
+    ]
+  }
+
+  if (ownNodes.length === 0) {
+    ownNodes = [{ type: 'paragraph' }]
+  }
+
+  return { ownNodes, collapsed, width }
+}
+
+/**
+ * Loads `boxBlock` tree from SQLite, preserving interleaved order via `{ type: 'boxRef', blockId }`
+ * while staying backward-compatible with legacy `blockContainer` / `doc` rows.
+ */
+export function loadBoxDocFromSqlite(
+  documentId: string,
+  blockRepo: BlockRepository,
+  tagRepo: TagRepository
+) {
+  const blocks = blockRepo.getBlocksByDocument(documentId)
+
+  if (blocks.length === 0) {
+    const now = Date.now()
+    return {
+      type: 'doc',
+      content: [
+        {
+          type: 'boxBlock',
+          attrs: {
+            blockId: generateBlockId(),
+            createdAt: now,
+            updatedAt: now,
+            tags: [],
+            width: 100,
+            collapsed: false,
+          },
+          content: [{ type: 'paragraph' }],
+        },
+      ],
+    }
+  }
+
+  const blockById = new Map<string, Block>()
+  const childrenMap = new Map<string | null, Block[]>()
+  for (const b of blocks) {
+    blockById.set(b.id, b)
+  }
+  for (const b of blocks) {
+    const parentId = b.parent_block_id && blockById.has(b.parent_block_id) ? b.parent_block_id : null
+    const list = childrenMap.get(parentId) || []
+    list.push(b)
+    childrenMap.set(parentId, list)
+  }
+
+  const visitedIds = new Set<string>()
+
+  const buildBoxNode = (b: Block): any | null => {
+    if (visitedIds.has(b.id)) return null
+    visitedIds.add(b.id)
+
+    const tagInstances = tagRepo.getBlockTagInstances(b.id)
+    const tags = Array.from(new Set(tagInstances.map((inst) => inst.tag_id)))
+    let width = 100
+    let collapsed = false
+    const content: any[] = []
+
+    let parsed: any = null
+    if (b.content_json) {
+      try {
+        parsed = JSON.parse(b.content_json)
+      } catch {
+        parsed = null
+      }
+    }
+
+    if (parsed?.type === 'boxBlock') {
+      width = typeof parsed.attrs?.width === 'number' ? parsed.attrs.width : 100
+      collapsed = Boolean(parsed.attrs?.collapsed)
+      const rawContent = Array.isArray(parsed.content) ? parsed.content : []
+
+      for (const item of rawContent) {
+        if (item?.type === 'boxRef' && typeof item.blockId === 'string') {
+          const childBlock = blockById.get(item.blockId)
+          if (childBlock) {
+            const built = buildBoxNode(childBlock)
+            if (built) content.push(built)
+          }
+        } else if (item && item.type) {
+          content.push(item)
+        }
+      }
+
+      // Append any orphaned children whose parent_block_id points here
+      for (const childBlock of childrenMap.get(b.id) || []) {
+        if (!visitedIds.has(childBlock.id)) {
+          const built = buildBoxNode(childBlock)
+          if (built) content.push(built)
+        }
+      }
+    } else {
+      const legacy = convertLegacyBlockContent(b)
+      width = legacy.width
+      collapsed = legacy.collapsed
+      content.push(...legacy.ownNodes)
+
+      for (const childBlock of childrenMap.get(b.id) || []) {
+        const built = buildBoxNode(childBlock)
+        if (built) content.push(built)
+      }
+    }
+
+    if (content.length === 0) {
+      content.push({ type: 'paragraph' })
+    }
+
+    return {
+      type: 'boxBlock',
+      attrs: {
+        blockId: b.id,
+        createdAt: b.created_at,
+        updatedAt: b.updated_at,
+        tags,
+        tagInstances: tagInstances.map((inst) => ({
+          instanceId: inst.instance_id ?? '',
+          tagId: inst.tag_id,
+        })),
+        width,
+        collapsed,
+      },
+      content,
+    }
+  }
+
+  const topLevelBlocks = childrenMap.get(null) || []
+  const topNodes = topLevelBlocks.map(buildBoxNode).filter(Boolean)
+
+  if (topNodes.length === 0) {
+    const now = Date.now()
+    return {
+      type: 'doc',
+      content: [
+        {
+          type: 'boxBlock',
+          attrs: {
+            blockId: generateBlockId(),
+            createdAt: now,
+            updatedAt: now,
+            tags: [],
+            width: 100,
+            collapsed: false,
+          },
+          content: [{ type: 'paragraph' }],
+        },
+      ],
+    }
+  }
+
+  return {
+    type: 'doc',
+    content: topNodes,
+  }
+}
+
+/**
+ * Recursively persists the `boxBlock` tree to SQLite, preserving exact interleaved order
+ * of inline/block nodes and child `boxBlock`s via `{ type: 'boxRef', blockId }`.
+ */
+export function saveBoxDocToSqlite(
+  documentId: string,
+  editor: Editor,
+  blockRepo: BlockRepository,
+  tagRepo: TagRepository
+) {
+  const docJson = editor.getJSON()
+  const topLevelNodes = docJson.content || []
+  const existingBlocks = blockRepo.getBlocksByDocument(documentId)
+  const existingMap = new Map(existingBlocks.map((b) => [b.id, b]))
+
+  const newBlockIds = new Set<string>()
+  let globalOrderCounter = 0
+
+  const visitBoxes = (nodes: any[], parentBlockId: string | null) => {
+    for (const node of nodes) {
+      if (node.type !== 'boxBlock') continue
+
+      const blockId = (node.attrs?.blockId as string) || generateBlockId()
+      newBlockIds.add(blockId)
+
+      const updatedAt = Number(node.attrs?.updatedAt) || Date.now()
+      const bindings = getBoxTagBindings(node.attrs)
+      const sort_order = `a${(globalOrderCounter++).toString().padStart(5, '0')}`
+
+      const rawChildren = Array.isArray(node.content) ? node.content : []
+      const serializedChildren: any[] = []
+      const childBoxes: any[] = []
+
+      for (const child of rawChildren) {
+        if (child.type === 'boxBlock') {
+          const childId = (child.attrs?.blockId as string) || generateBlockId()
+          serializedChildren.push({ type: 'boxRef', blockId: childId })
+          childBoxes.push({
+            ...child,
+            attrs: { ...child.attrs, blockId: childId },
+          })
+        } else {
+          serializedChildren.push(child)
+        }
+      }
+
+      const content_text = extractBoxPlainText(serializedChildren)
+      const content_json = JSON.stringify({
+        type: 'boxBlock',
+        attrs: {
+          width: typeof node.attrs?.width === 'number' ? node.attrs.width : 100,
+          collapsed: Boolean(node.attrs?.collapsed),
+        },
+        content: serializedChildren,
+      })
+
+      let blockType = 'boxBlock'
+      if (serializedChildren.length === 1 && serializedChildren[0].type !== 'boxRef') {
+        const onlyChild = serializedChildren[0]
+        if (onlyChild.type === 'heading') {
+          blockType = `heading${onlyChild.attrs?.level || 1}`
+        } else if (onlyChild.type) {
+          blockType = onlyChild.type
+        }
+      }
+
+      if (!existingMap.has(blockId)) {
+        blockRepo.createBlock({
+          id: blockId,
+          document_id: documentId,
+          parent_block_id: parentBlockId,
+          type: blockType,
+          content_json,
+          content_text,
+          sort_order,
+        })
+        if (bindings.length > 0) {
+          tagRepo.setBlockTagInstances(
+            blockId,
+            bindings.map((b) => ({ instance_id: b.instanceId, tag_id: b.tagId }))
+          )
+        }
+      } else {
+        const existing = existingMap.get(blockId)!
+        const needsUpdate =
+          existing.parent_block_id !== parentBlockId ||
+          existing.content_text !== content_text ||
+          existing.content_json !== content_json ||
+          existing.type !== blockType ||
+          existing.sort_order !== sort_order
+
+        if (needsUpdate) {
+          blockRepo.updateBlock(blockId, {
+            parent_block_id: parentBlockId,
+            type: blockType,
+            content_json,
+            content_text,
+            sort_order,
+            updated_at: updatedAt,
+          })
+        }
+
+        const existingInstances = tagRepo.getBlockTagInstances(blockId)
+        const tagsChanged =
+          existingInstances.length !== bindings.length ||
+          existingInstances.some(
+            (inst, i) =>
+              inst.tag_id !== bindings[i]?.tagId ||
+              (inst.instance_id ?? '') !== (bindings[i]?.instanceId ?? '')
+          )
+        if (tagsChanged) {
+          tagRepo.setBlockTagInstances(
+            blockId,
+            bindings.map((b) => ({ instance_id: b.instanceId, tag_id: b.tagId }))
+          )
+        }
+      }
+
+      if (childBoxes.length > 0) {
+        visitBoxes(childBoxes, blockId)
+      }
+    }
+  }
+
+  visitBoxes(topLevelNodes, null)
+
+  for (const b of existingBlocks) {
+    if (!newBlockIds.has(b.id)) {
+      blockRepo.deleteBlock(b.id)
+    }
+  }
+}

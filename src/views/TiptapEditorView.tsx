@@ -1,39 +1,48 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { useEditor, EditorContent } from '@tiptap/react'
+import type { Editor } from '@tiptap/core'
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import StarterKit from '@tiptap/starter-kit'
 import Placeholder from '@tiptap/extension-placeholder'
-import NodeRange from '@tiptap/extension-node-range'
+import { TableKit } from '@tiptap/extension-table'
+import { TextStyleKit } from '@tiptap/extension-text-style'
+import { ListKit, TaskItem, TaskList } from '@tiptap/extension-list'
+import DragHandle from '@tiptap/extension-drag-handle-react'
+import Mathematics from '@tiptap/extension-mathematics'
+import 'katex/dist/katex.min.css'
 import {
-  Layers,
-  Merge,
   CheckCircle2,
   Clock,
   Tag as TagIcon,
   Hash,
   CalendarClock,
-  Box,
+  Split,
+  GitBranch,
 } from 'lucide-react'
-import { Button } from '../components/ui/button'
 import { TagAutocompleteModal } from '../components/tags/TagAutocompleteModal'
+import { BlockMetadata, TagSuggestion } from '../editor/tiptap'
+import { Toolbar } from './test_editor/EditorToolBar'
+import { BlockActionMenu } from './test_editor/BlockActionMenu'
+import { RawHtmlBlock } from './test_editor/RawHtmlBlock'
+import { BoxBlock, BoxDocument } from './box_test_editor/BoxBlock'
+import { BoxImage, InlineImage } from './box_test_editor/InlineImage'
+import { BoxEditorProvider } from './box_test_editor/BoxEditorContext'
+import { DEFAULT_DOCUMENT_DISPLAY_OPTIONS, useAppStore } from '../store/useAppStore'
 import {
-  CustomDocument,
-  BlockContainer,
-  BlockBody,
-  MediaImage,
-  BlockMetadata,
-  TagSuggestion,
-  TiptapEditorProvider,
-  BlockDragHandle,
-  FormattingToolbar,
-  getSelectedTopLevelBlocks,
-  nestSelectedBlocks,
-  mergeSelectedBlocks,
-  loadDocFromSqlite,
-  saveDocToSqlite,
-} from '../editor/tiptap'
+  collectDocumentImages,
+  ImageLightbox,
+  type LightboxImageItem,
+} from './box_test_editor/ImageLightbox'
+import { loadBoxDocFromSqlite, saveBoxDocToSqlite } from './box_test_editor/box-sqlite-sync'
 import type { BlockRepository } from '../db/repositories/block-repo'
 import type { TagRepository } from '../db/repositories/tag-repo'
 import type { Tag, TagProperty, BlockTagValue, TagPreset } from '../types/domain'
+import {
+  areTagPropertiesEqual,
+  generateTagInstanceId,
+  getBoxTagBindings,
+  getTagIdsFromBindings,
+} from '../utils/tag-instance'
 
 export interface TiptapEditorViewProps {
   documentId?: string
@@ -44,27 +53,52 @@ export interface TiptapEditorViewProps {
   onTagClick?: (tagId: string) => void
 }
 
+const INNER_DRAG_HANDLE_POSITION = {
+  placement: 'left-start' as const,
+}
+
+const INNER_BLOCK_NESTED_CONFIG = {
+  defaultRules: true,
+  edgeDetection: 'none' as const,
+  rules: [
+    {
+      id: 'excludeBoxBlock',
+      evaluate: ({ node }: { node: ProseMirrorNode }) =>
+        node.type.name === 'boxBlock' ? 1000 : 0,
+    },
+  ],
+}
+
 export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
   documentId = 'doc_tiptap_demo',
-  documentTitle = 'TipTap 复合块编辑器',
+  documentTitle = '通用盒子编辑器',
   blockRepo,
   tagRepo,
   onNavigateToDocument: _onNavigateToDocument,
   onTagClick,
 }) => {
-  const [selectedBlockCount, setSelectedBlockCount] = useState(0)
+  const editorRef = useRef<Editor | null>(null)
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'idle'>('idle')
-  const [activePickerBlockId, setActivePickerBlockId] = useState<string | null>(null)
+  const [activePicker, setActivePicker] = useState<{
+    blockId: string
+    anchor?: { x: number; y: number }
+  } | null>(null)
   const [tagVersion, setTagVersion] = useState(0)
   const [blockValuesMap, setBlockValuesMap] = useState<Record<string, BlockTagValue[]>>({})
+  const [hoveredPos, setHoveredPos] = useState<number | null>(null)
+  const [lightboxState, setLightboxState] = useState<{
+    images: LightboxImageItem[]
+    initialIndex: number
+  } | null>(null)
 
-  // Debug display toggles (default off = continuous prose mode)
-  const [showTags, setShowTags] = useState(false)
-  const [showTimestamps, setShowTimestamps] = useState(false)
-  const [showUid, setShowUid] = useState(false)
-  const [showType, setShowType] = useState(false)
+  // 按文档绑定的显示选项（标签、继承标签、UID、时间戳均默认隐藏，切换后持久化）
+  const displayOptions = useAppStore(
+    (state) => state.documentDisplayOptions[documentId] ?? DEFAULT_DOCUMENT_DISPLAY_OPTIONS
+  )
+  const toggleDocumentDisplayOption = useAppStore((state) => state.toggleDocumentDisplayOption)
+  const { showTags, showInheritedTags, showTimestamps, showUid } = displayOptions
 
-  const saveTimeoutRef = useRef<NodeJS.Timeout | null>(null)
+  const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const allTags = useMemo(() => (tagRepo ? tagRepo.listTags() : []), [tagRepo, tagVersion])
   const tagDefinitions = useMemo(() => {
@@ -86,13 +120,15 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
 
   const presets = useMemo(() => (tagRepo ? tagRepo.listAllPresets() : []), [tagRepo, tagVersion])
 
-  // Keep refs fresh for ProseMirror plugins
   const allTagsRef = useRef<Tag[]>(allTags)
   const presetsRef = useRef<TagPreset[]>(presets)
+  const blockValuesMapRef = useRef<Record<string, BlockTagValue[]>>(blockValuesMap)
+  const tagPropsMapRef = useRef<Record<string, TagProperty[]>>(tagPropsMap)
   allTagsRef.current = allTags
   presetsRef.current = presets
+  blockValuesMapRef.current = blockValuesMap
+  tagPropsMapRef.current = tagPropsMap
 
-  // Load initial block property values from SQLite
   useEffect(() => {
     if (!blockRepo || !tagRepo || !documentId) return
     const blocks = blockRepo.getBlocksByDocument(documentId)
@@ -105,32 +141,90 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
 
   const initialContent = useMemo(() => {
     if (blockRepo && tagRepo && documentId) {
-      return loadDocFromSqlite(documentId, blockRepo, tagRepo)
+      return loadBoxDocFromSqlite(documentId, blockRepo, tagRepo)
     }
     return `
-      <div data-type="block-container" data-block-id="b_demo_1">
-        <div data-type="block-body"><h1>欢迎使用新版 TipTap 嵌套复合块编辑器</h1></div>
-      </div>
-      <div data-type="block-container" data-block-id="b_demo_2">
-        <div data-type="block-body"><p>支持 Tab 缩进成父子块、点击左侧箭头折叠，以及多选「嵌套成父子块」或「彻底融合为同一块」。</p></div>
+      <div data-type="box-block" data-width="100">
+        <h1>欢迎使用通用盒子编辑器</h1>
+        <p>支持自由调宽并排、折叠摘要、Tab 段首或图片左侧转子盒、行首 Ctrl+Enter 拆分同级盒，以及 # 快捷打标。</p>
       </div>
     `
   }, [blockRepo, tagRepo, documentId])
 
-  // Refs for callbacks passed to TipTap suggestion plugin
   const onSelectTagRef = useRef<(tag: Tag, blockId: string) => void>(() => {})
   const onSelectPresetRef = useRef<(preset: TagPreset, blockId: string) => void>(() => {})
 
   const editor = useEditor({
+    onCreate: ({ editor: e }) => {
+      editorRef.current = e
+    },
     extensions: [
-      CustomDocument,
-      BlockContainer,
-      BlockBody,
-      MediaImage,
+      BoxDocument,
+      BoxBlock,
       StarterKit.configure({
         document: false,
+        dropcursor: {
+          color: 'hsl(var(--primary))',
+          width: 3,
+        },
       }),
-      BlockMetadata,
+      BlockMetadata.configure({
+        types: ['boxBlock'],
+      }),
+      BoxImage.configure({
+        allowBase64: true,
+        resize: {
+          enabled: true,
+          directions: ['bottom-right', 'bottom-left', 'top-right', 'top-left'],
+          minWidth: 60,
+          minHeight: 40,
+          alwaysPreserveAspectRatio: true,
+        },
+      }),
+      InlineImage,
+      TextStyleKit,
+      TableKit,
+      ListKit,
+      TaskList,
+      TaskItem.configure({
+        nested: true,
+      }),
+      Mathematics.configure({
+        katexOptions: {
+          throwOnError: false,
+        },
+        inlineOptions: {
+          onClick: (node, pos) => {
+            const next = window.prompt(
+              '编辑行内 LaTeX 公式（清空后确定将删除）',
+              String(node.attrs.latex ?? '')
+            )
+            if (next === null) return
+            const trimmed = next.trim()
+            if (!trimmed) {
+              editorRef.current?.chain().focus().deleteInlineMath({ pos }).run()
+            } else {
+              editorRef.current?.chain().focus().updateInlineMath({ latex: trimmed, pos }).run()
+            }
+          },
+        },
+        blockOptions: {
+          onClick: (node, pos) => {
+            const next = window.prompt(
+              '编辑块级 LaTeX 公式（清空后确定将删除）',
+              String(node.attrs.latex ?? '')
+            )
+            if (next === null) return
+            const trimmed = next.trim()
+            if (!trimmed) {
+              editorRef.current?.chain().focus().deleteBlockMath({ pos }).run()
+            } else {
+              editorRef.current?.chain().focus().updateBlockMath({ latex: trimmed, pos }).run()
+            }
+          },
+        },
+      }),
+      RawHtmlBlock,
       TagSuggestion.configure({
         getTags: () => allTagsRef.current,
         getPresets: () => presetsRef.current,
@@ -138,35 +232,32 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
         onSelectPreset: (preset, bId) => onSelectPresetRef.current(preset, bId),
       }),
       Placeholder.configure({
-        placeholder: '在此输入正文，敲 # 快捷打标，Ctrl+Enter 拆出独立 Block...',
+        placeholder: '输入正文，敲 # 打标，Tab 段首转子盒，Ctrl+Enter 拆出同级盒...',
       }),
-      NodeRange,
     ],
     content: initialContent,
-    onSelectionUpdate({ editor }) {
-      const selected = getSelectedTopLevelBlocks(editor)
-      setSelectedBlockCount(selected.length)
-    },
-    onUpdate({ editor }) {
+    onUpdate({ editor: e }) {
       if (blockRepo && tagRepo && documentId) {
         setSaveStatus('saving')
         if (saveTimeoutRef.current) {
           clearTimeout(saveTimeoutRef.current)
         }
         saveTimeoutRef.current = setTimeout(() => {
-          saveDocToSqlite(documentId, editor, blockRepo, tagRepo)
+          saveBoxDocToSqlite(documentId, e, blockRepo, tagRepo)
           setSaveStatus('saved')
         }, 300)
       }
     },
   })
 
+  editorRef.current = editor
+
   // Flush on unmount
   useEffect(() => {
     return () => {
       if (saveTimeoutRef.current && blockRepo && tagRepo && documentId && editor) {
         clearTimeout(saveTimeoutRef.current)
-        saveDocToSqlite(documentId, editor, blockRepo, tagRepo)
+        saveBoxDocToSqlite(documentId, editor, blockRepo, tagRepo)
       }
     }
   }, [blockRepo, tagRepo, documentId, editor])
@@ -175,13 +266,26 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
     (tag: Tag, targetBlockId: string) => {
       if (!editor || !targetBlockId) return
       editor.state.doc.descendants((node, pos) => {
-        if (node.type.name === 'blockContainer' && node.attrs.blockId === targetBlockId) {
-          const currentTags: string[] = Array.isArray(node.attrs.tags) ? node.attrs.tags : []
-          if (!currentTags.includes(tag.id)) {
+        if (node.type.name === 'boxBlock' && node.attrs.blockId === targetBlockId) {
+          const bindings = getBoxTagBindings(node.attrs)
+          const blockValues = blockValuesMapRef.current[targetBlockId] || []
+          const props = tagPropsMapRef.current[tag.id] || []
+
+          const hasIdentical = bindings.some((b) => {
+            if (b.tagId !== tag.id) return false
+            const instValues = blockValues.filter(
+              (v) => v.tag_id === tag.id && (v.instance_id ?? '') === b.instanceId
+            )
+            return areTagPropertiesEqual(instValues, {}, props)
+          })
+
+          if (!hasIdentical) {
+            const nextBindings = [...bindings, { instanceId: generateTagInstanceId(), tagId: tag.id }]
             const tr = editor.state.tr
             tr.setNodeMarkup(pos, undefined, {
               ...node.attrs,
-              tags: [...currentTags, tag.id],
+              tagInstances: nextBindings,
+              tags: getTagIdsFromBindings(nextBindings),
               updatedAt: Date.now(),
             })
             editor.view.dispatch(tr)
@@ -197,15 +301,33 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
   const applyPresetToBlock = useCallback(
     (preset: TagPreset, targetBlockId: string) => {
       if (!editor || !targetBlockId) return
-      // 1. Add host tag to node
+      let addedInstanceId: string | null = null
+
       editor.state.doc.descendants((node, pos) => {
-        if (node.type.name === 'blockContainer' && node.attrs.blockId === targetBlockId) {
-          const currentTags: string[] = Array.isArray(node.attrs.tags) ? node.attrs.tags : []
-          if (!currentTags.includes(preset.tag_id)) {
+        if (node.type.name === 'boxBlock' && node.attrs.blockId === targetBlockId) {
+          const bindings = getBoxTagBindings(node.attrs)
+          const blockValues = blockValuesMapRef.current[targetBlockId] || []
+          const props = tagPropsMapRef.current[preset.tag_id] || []
+
+          const hasIdentical = bindings.some((b) => {
+            if (b.tagId !== preset.tag_id) return false
+            const instValues = blockValues.filter(
+              (v) => v.tag_id === preset.tag_id && (v.instance_id ?? '') === b.instanceId
+            )
+            return areTagPropertiesEqual(instValues, preset.preset_values || {}, props)
+          })
+
+          if (!hasIdentical) {
+            addedInstanceId = generateTagInstanceId()
+            const nextBindings = [
+              ...bindings,
+              { instanceId: addedInstanceId, tagId: preset.tag_id },
+            ]
             const tr = editor.state.tr
             tr.setNodeMarkup(pos, undefined, {
               ...node.attrs,
-              tags: [...currentTags, preset.tag_id],
+              tagInstances: nextBindings,
+              tags: getTagIdsFromBindings(nextBindings),
               updatedAt: Date.now(),
             })
             editor.view.dispatch(tr)
@@ -215,13 +337,14 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
         return true
       })
 
-      // 2. Write preset property values to SQLite & local state
-      if (tagRepo) {
+      if (addedInstanceId && tagRepo) {
         const recordsToUpdate: BlockTagValue[] = []
-        for (const [propId, val] of Object.entries(preset.preset_values)) {
+        for (const [propId, val] of Object.entries(preset.preset_values || {})) {
+          if (val === undefined || val === null || val === '') continue
           const record: BlockTagValue = {
             block_id: targetBlockId,
             tag_id: preset.tag_id,
+            instance_id: addedInstanceId,
             property_id: propId,
             val_json: JSON.stringify(val),
             val_num_min: typeof val === 'number' ? val : (val as any)?.min ?? undefined,
@@ -230,14 +353,14 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
           tagRepo.setBlockTagValue(record)
           recordsToUpdate.push(record)
         }
-        setBlockValuesMap((prev) => {
-          const existing = prev[targetBlockId] || []
-          const updatedPropIds = new Set(recordsToUpdate.map((r) => r.property_id))
-          const filtered = existing.filter(
-            (v) => !(v.tag_id === preset.tag_id && updatedPropIds.has(v.property_id))
-          )
-          return { ...prev, [targetBlockId]: [...filtered, ...recordsToUpdate] }
-        })
+        if (recordsToUpdate.length > 0) {
+          setBlockValuesMap((prev) => {
+            const existing = prev[targetBlockId] || []
+            const updated = [...existing, ...recordsToUpdate]
+            blockValuesMapRef.current = { ...prev, [targetBlockId]: updated }
+            return { ...prev, [targetBlockId]: updated }
+          })
+        }
       }
     },
     [editor, tagRepo]
@@ -247,16 +370,23 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
   onSelectPresetRef.current = applyPresetToBlock
 
   const handleRemoveTag = useCallback(
-    (targetBlockId: string, tagIdToRemove: string) => {
+    (targetBlockId: string, tagIdToRemove: string, instanceIdToRemove?: string) => {
       if (!editor || !targetBlockId) return
       editor.state.doc.descendants((node, pos) => {
-        if (node.type.name === 'blockContainer' && node.attrs.blockId === targetBlockId) {
-          const currentTags: string[] = Array.isArray(node.attrs.tags) ? node.attrs.tags : []
-          const nextTags = currentTags.filter((t) => t !== tagIdToRemove)
+        if (node.type.name === 'boxBlock' && node.attrs.blockId === targetBlockId) {
+          const bindings = getBoxTagBindings(node.attrs)
+          const nextBindings = bindings.filter(
+            (b) =>
+              !(
+                b.tagId === tagIdToRemove &&
+                (instanceIdToRemove === undefined || b.instanceId === instanceIdToRemove)
+              )
+          )
           const tr = editor.state.tr
           tr.setNodeMarkup(pos, undefined, {
             ...node.attrs,
-            tags: nextTags,
+            tagInstances: nextBindings,
+            tags: getTagIdsFromBindings(nextBindings),
             updatedAt: Date.now(),
           })
           editor.view.dispatch(tr)
@@ -264,8 +394,26 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
         }
         return true
       })
+
+      if (tagRepo) {
+        if (instanceIdToRemove !== undefined) {
+          tagRepo.deleteBlockTagInstanceValues(targetBlockId, tagIdToRemove, instanceIdToRemove)
+        }
+        setBlockValuesMap((prev) => {
+          const existing = prev[targetBlockId] || []
+          const next = existing.filter(
+            (v) =>
+              !(
+                v.tag_id === tagIdToRemove &&
+                (instanceIdToRemove === undefined || (v.instance_id ?? '') === instanceIdToRemove)
+              )
+          )
+          blockValuesMapRef.current = { ...prev, [targetBlockId]: next }
+          return { ...prev, [targetBlockId]: next }
+        })
+      }
     },
-    [editor]
+    [editor, tagRepo]
   )
 
   const handleUpdatePropertyValue = useCallback(
@@ -275,7 +423,8 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
       propertyId: string,
       rawVal: any,
       numMin?: number,
-      numMax?: number
+      numMax?: number,
+      instanceId: string = ''
     ) => {
       if (!tagRepo || !blockId) return
       const isEmpty =
@@ -284,50 +433,106 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
         rawVal === '' ||
         (Array.isArray(rawVal) && rawVal.length === 0)
 
+      const existing = blockValuesMapRef.current[blockId] || []
+      let nextBlockValues: BlockTagValue[]
+
       if (isEmpty) {
-        tagRepo.deleteBlockTagValue(blockId, tagId, propertyId)
-        setBlockValuesMap((prev) => {
-          const existing = prev[blockId] || []
-          return {
-            ...prev,
-            [blockId]: existing.filter(
-              (v) => !(v.tag_id === tagId && v.property_id === propertyId)
-            ),
-          }
-        })
-        return
+        tagRepo.deleteBlockTagValue(blockId, tagId, propertyId, instanceId)
+        nextBlockValues = existing.filter(
+          (v) =>
+            !(
+              v.tag_id === tagId &&
+              (v.instance_id ?? '') === instanceId &&
+              v.property_id === propertyId
+            )
+        )
+      } else {
+        const record: BlockTagValue = {
+          block_id: blockId,
+          tag_id: tagId,
+          instance_id: instanceId,
+          property_id: propertyId,
+          val_json: JSON.stringify(rawVal),
+          val_num_min: numMin,
+          val_num_max: numMax,
+        }
+        tagRepo.setBlockTagValue(record)
+        const filtered = existing.filter(
+          (v) =>
+            !(
+              v.tag_id === tagId &&
+              (v.instance_id ?? '') === instanceId &&
+              v.property_id === propertyId
+            )
+        )
+        nextBlockValues = [...filtered, record]
       }
 
-      const record: BlockTagValue = {
-        block_id: blockId,
-        tag_id: tagId,
-        property_id: propertyId,
-        val_json: JSON.stringify(rawVal),
-        val_num_min: numMin,
-        val_num_max: numMax,
-      }
-      tagRepo.setBlockTagValue(record)
-      setBlockValuesMap((prev) => {
-        const existing = prev[blockId] || []
-        const filtered = existing.filter(
-          (v) => !(v.tag_id === tagId && v.property_id === propertyId)
+      // Check if this edited tag instance now has identical properties to another instance of the same tag on this box
+      let mergedIntoOther = false
+      if (editor) {
+        const props = tagPropsMapRef.current[tagId] || []
+        const editedInstValues = nextBlockValues.filter(
+          (v) => v.tag_id === tagId && (v.instance_id ?? '') === instanceId
         )
-        return { ...prev, [blockId]: [...filtered, record] }
-      })
+
+        editor.state.doc.descendants((node, pos) => {
+          if (node.type.name === 'boxBlock' && node.attrs.blockId === blockId) {
+            const bindings = getBoxTagBindings(node.attrs)
+            const matchingOther = bindings.find((b) => {
+              if (b.tagId !== tagId || b.instanceId === instanceId) return false
+              const otherValues = nextBlockValues.filter(
+                (v) => v.tag_id === tagId && (v.instance_id ?? '') === b.instanceId
+              )
+              return areTagPropertiesEqual(editedInstValues, otherValues, props)
+            })
+
+            if (matchingOther) {
+              mergedIntoOther = true
+              const nextBindings = bindings.filter(
+                (b) => !(b.tagId === tagId && b.instanceId === instanceId)
+              )
+              const tr = editor.state.tr
+              tr.setNodeMarkup(pos, undefined, {
+                ...node.attrs,
+                tagInstances: nextBindings,
+                tags: getTagIdsFromBindings(nextBindings),
+                updatedAt: Date.now(),
+              })
+              editor.view.dispatch(tr)
+            }
+            return false
+          }
+          return true
+        })
+      }
+
+      if (mergedIntoOther) {
+        tagRepo.deleteBlockTagInstanceValues(blockId, tagId, instanceId)
+        nextBlockValues = nextBlockValues.filter(
+          (v) => !(v.tag_id === tagId && (v.instance_id ?? '') === instanceId)
+        )
+      }
+
+      blockValuesMapRef.current = { ...blockValuesMapRef.current, [blockId]: nextBlockValues }
+      setBlockValuesMap((prev) => ({
+        ...prev,
+        [blockId]: nextBlockValues,
+      }))
     },
-    [tagRepo]
+    [editor, tagRepo]
   )
 
   const handleCreateTag = (name: string) => {
-    if (!tagRepo || !activePickerBlockId) return
+    if (!tagRepo || !activePicker?.blockId) return
     const newTag = tagRepo.createTag({
       id: `tag_${Date.now()}`,
       name,
       color: '#8b5cf6',
     })
     setTagVersion((v) => v + 1)
-    applyTagToBlock(newTag, activePickerBlockId)
-    setActivePickerBlockId(null)
+    applyTagToBlock(newTag, activePicker.blockId)
+    setActivePicker(null)
   }
 
   if (!editor) {
@@ -338,156 +543,175 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
     )
   }
 
+  const handleEditorDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target
+    if (!(target instanceof HTMLImageElement) || !target.src) return
+
+    const images = collectDocumentImages(editor.state.doc)
+    if (images.length === 0) return
+
+    const domImgs = Array.from(editor.view.dom.querySelectorAll('img'))
+    const domIdx = domImgs.indexOf(target)
+    const fallbackIdx = images.findIndex((item) => item.src === target.src)
+    const initialIndex =
+      domIdx >= 0 && domIdx < images.length
+        ? domIdx
+        : fallbackIdx >= 0
+          ? fallbackIdx
+          : 0
+
+    setLightboxState({ images, initialIndex })
+  }
+
   return (
-    <TiptapEditorProvider
+    <BoxEditorProvider
       value={{
+        showTags,
+        showInheritedTags,
+        showTimestamps,
+        showUid,
         tagDefinitions,
         tagProperties: tagPropsMap,
         blockValuesMap,
         presets,
         allTags,
-        showTags,
-        showTimestamps,
-        showUid,
-        showType,
         onNavigateToTag: onTagClick,
-        onOpenTagPicker: (bId) => setActivePickerBlockId(bId),
+        onOpenTagPicker: (bId, anchor) => setActivePicker({ blockId: bId, anchor }),
         onRemoveTag: handleRemoveTag,
         onUpdatePropertyValue: handleUpdatePropertyValue,
       }}
     >
       <div className="space-y-3 animate-in fade-in duration-150">
-        {/* Top Bar: Title + Debug Toggles + Save Status */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-muted/30 border border-border/60 rounded-lg text-xs text-muted-foreground">
-          <div className="flex items-center gap-2">
-            <span className="font-semibold text-foreground">{documentTitle}</span>
-            <span className="text-muted-foreground/50">|</span>
-            <span>单块 Enter 拆新块 · 复合块 Enter 块内换行 / Ctrl+Enter 拆出</span>
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setShowType((v) => !v)}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded transition-colors ${
-                showType ? 'bg-violet-500/20 text-violet-400 font-medium' : 'hover:bg-accent'
-              }`}
-              title="切换正文中显示 Block 类型"
-            >
-              <Box className="w-3 h-3" />
-              <span>类型</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowTags((v) => !v)}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded transition-colors ${
-                showTags ? 'bg-violet-500/20 text-violet-400 font-medium' : 'hover:bg-accent'
-              }`}
-              title="切换正文中显示标签"
-            >
-              <TagIcon className="w-3 h-3" />
-              <span>标签</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowTimestamps((v) => !v)}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded transition-colors ${
-                showTimestamps ? 'bg-violet-500/20 text-violet-400 font-medium' : 'hover:bg-accent'
-              }`}
-              title="切换正文中显示时间戳"
-            >
-              <CalendarClock className="w-3 h-3" />
-              <span>时间戳</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowUid((v) => !v)}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded transition-colors ${
-                showUid ? 'bg-violet-500/20 text-violet-400 font-medium' : 'hover:bg-accent'
-              }`}
-              title="切换正文中显示块 UID"
-            >
-              <Hash className="w-3 h-3" />
-              <span>UID</span>
-            </button>
-
-            <div className="w-[1px] h-3.5 bg-border mx-1" />
-
-            {saveStatus === 'saving' && (
-              <span className="flex items-center gap-1 text-amber-500 font-mono">
-                <Clock className="w-3.5 h-3.5 animate-spin" />
-                保存中...
-              </span>
-            )}
-            {saveStatus === 'saved' && (
-              <span className="flex items-center gap-1 text-emerald-500 font-mono">
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                已落盘
-              </span>
-            )}
-          </div>
-        </div>
-
-        {/* Multi-block Selection Action Bar (Mode B: Nest OR Fuse) */}
-        {selectedBlockCount > 1 && (
-          <div
-            data-testid="multiselect-merge-banner"
-            className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 bg-violet-500/10 border border-violet-500/30 rounded-lg text-xs"
-          >
-            <div className="flex items-center gap-2 text-violet-400 font-medium">
-              <Layers className="w-4 h-4" />
-              <span>已选中 {selectedBlockCount} 个 Block</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => {
-                  nestSelectedBlocks(editor)
-                  setSelectedBlockCount(0)
-                }}
-                className="gap-1.5 text-xs border-violet-500/40 text-violet-300 hover:bg-violet-500/20"
-              >
-                <Layers className="w-3.5 h-3.5" />
-                嵌套成父子块 (保留各自标签与折叠)
-              </Button>
-              <Button
-                size="sm"
-                onClick={() => {
-                  mergeSelectedBlocks(editor)
-                  setSelectedBlockCount(0)
-                }}
-                className="gap-1.5 text-xs bg-violet-600 hover:bg-violet-700 text-white"
-              >
-                <Merge className="w-3.5 h-3.5" />
-                彻底融合为同一块 (标签并集)
-              </Button>
-            </div>
-          </div>
-        )}
-
-        {/* Formatting Toolbar */}
-        <FormattingToolbar editor={editor} />
-
-        {/* Continuous Prose Editor Content Box */}
-        <div className="relative bg-card border border-border rounded-xl py-6 pl-10 pr-6 min-h-[480px] shadow-sm">
-          {editor && <BlockDragHandle editor={editor} />}
-
-          <EditorContent
+        {/* Unified Sticky Toolbar (含标题、格式按钮、拆盒、显示开关与保存状态) */}
+        <div className="sticky top-2 z-30 rounded-lg bg-card/95 backdrop-blur py-1 px-1">
+          <Toolbar
             editor={editor}
-            className="focus:outline-none min-h-[420px] text-foreground text-sm leading-relaxed [&_.tiptap]:outline-none [&_.tiptap]:min-h-[400px]"
+            className="flex flex-wrap items-center gap-1 p-1.5 bg-card border border-border rounded-lg shadow-sm"
+            leadingActions={
+              <>
+                <span className="px-1.5 text-xs font-semibold text-foreground truncate max-w-[14rem]">
+                  {documentTitle}
+                </span>
+                <div className="w-px h-4 bg-border mx-1" />
+              </>
+            }
+            extraActions={
+              <>
+                <div className="w-px h-4 bg-border mx-1" />
+                <button
+                  type="button"
+                  onClick={() => editor.chain().focus().insertSiblingBox().run()}
+                  className="flex items-center gap-1 px-2 py-1 rounded hover:bg-accent text-xs font-medium text-foreground transition-colors"
+                  title="在光标处拆出新的独立 Block (Ctrl+Enter)"
+                >
+                  <Split className="w-3.5 h-3.5 text-violet-400" />
+                  <span>拆盒 / 新建</span>
+                </button>
+
+                <div className="ml-auto flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+                  <button
+                    type="button"
+                    onClick={() => toggleDocumentDisplayOption(documentId, 'showTags')}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded transition-colors ${
+                      showTags ? 'bg-violet-500/20 text-violet-400 font-medium' : 'hover:bg-accent'
+                    }`}
+                    title="切换正文中显示标签"
+                  >
+                    <TagIcon className="w-3 h-3" />
+                    <span>标签</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleDocumentDisplayOption(documentId, 'showInheritedTags')}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded transition-colors ${
+                      showInheritedTags ? 'bg-violet-500/20 text-violet-400 font-medium' : 'hover:bg-accent'
+                    }`}
+                    title="切换显示从父盒继承的标签"
+                  >
+                    <GitBranch className="w-3 h-3" />
+                    <span>继承标签</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleDocumentDisplayOption(documentId, 'showTimestamps')}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded transition-colors ${
+                      showTimestamps ? 'bg-violet-500/20 text-violet-400 font-medium' : 'hover:bg-accent'
+                    }`}
+                    title="切换正文中显示时间戳"
+                  >
+                    <CalendarClock className="w-3 h-3" />
+                    <span>时间戳</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleDocumentDisplayOption(documentId, 'showUid')}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded transition-colors ${
+                      showUid ? 'bg-violet-500/20 text-violet-400 font-medium' : 'hover:bg-accent'
+                    }`}
+                    title="切换正文中显示块 UID"
+                  >
+                    <Hash className="w-3 h-3" />
+                    <span>UID</span>
+                  </button>
+
+                  {saveStatus === 'saving' && (
+                    <span className="flex items-center gap-1 pl-1 text-amber-500 font-mono">
+                      <Clock className="w-3.5 h-3.5 animate-spin" />
+                      保存中...
+                    </span>
+                  )}
+                  {saveStatus === 'saved' && (
+                    <span className="flex items-center gap-1 pl-1 text-emerald-500 font-mono">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      已落盘
+                    </span>
+                  )}
+                </div>
+              </>
+            }
           />
         </div>
 
-        {/* Tag & Preset Autocomplete Modal */}
-        {activePickerBlockId && (
+        {/* Box Editor Surface */}
+        <div
+          onDoubleClick={handleEditorDoubleClick}
+          className="relative bg-card border border-border rounded-xl py-6 px-3 min-h-[480px] shadow-sm"
+        >
+          <DragHandle
+            editor={editor}
+            className="box-inner-drag-handle"
+            computePositionConfig={INNER_DRAG_HANDLE_POSITION}
+            nested={INNER_BLOCK_NESTED_CONFIG}
+            onNodeChange={({ node, pos }) => {
+              if (pos >= 0 && node?.type.name !== 'boxBlock') {
+                setHoveredPos(pos)
+              }
+            }}
+          >
+            <BlockActionMenu editor={editor} pos={hoveredPos} />
+          </DragHandle>
+
+          <EditorContent
+            editor={editor}
+            className="box-mvp-editor focus:outline-none min-h-[420px] text-foreground text-sm leading-relaxed [&_.tiptap]:outline-none [&_.tiptap]:min-h-[400px]"
+          />
+        </div>
+
+        <ImageLightbox
+          images={lightboxState?.images ?? []}
+          initialIndex={lightboxState?.initialIndex ?? null}
+          onClose={() => setLightboxState(null)}
+        />
+
+        {activePicker && (
           <TagAutocompleteModal
             existingTags={allTags}
             presets={presets}
+            anchorPosition={activePicker.anchor}
             currentTagIds={(() => {
               let ids: string[] = []
               editor.state.doc.descendants((node) => {
-                if (node.type.name === 'blockContainer' && node.attrs.blockId === activePickerBlockId) {
+                if (node.type.name === 'boxBlock' && node.attrs.blockId === activePicker.blockId) {
                   ids = Array.isArray(node.attrs.tags) ? node.attrs.tags : []
                   return false
                 }
@@ -495,13 +719,13 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
               })
               return ids
             })()}
-            onSelectTag={(tag) => applyTagToBlock(tag, activePickerBlockId)}
-            onSelectPreset={(preset) => applyPresetToBlock(preset, activePickerBlockId)}
+            onSelectTag={(tag) => applyTagToBlock(tag, activePicker.blockId)}
+            onSelectPreset={(preset) => applyPresetToBlock(preset, activePicker.blockId)}
             onCreateTag={handleCreateTag}
-            onClose={() => setActivePickerBlockId(null)}
+            onClose={() => setActivePicker(null)}
           />
         )}
       </div>
-    </TiptapEditorProvider>
+    </BoxEditorProvider>
   )
 }

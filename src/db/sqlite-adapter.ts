@@ -271,6 +271,63 @@ export async function createSqliteAdapter(options: SqliteAdapterOptions = {}): P
     db.run("ALTER TABLE tags ADD COLUMN aliases TEXT;")
   } catch {}
 
+  // Safe migration for block_tags & block_tag_values to support multiple tag instances (instance_id)
+  try {
+    const btInfo = db.exec("PRAGMA table_info(block_tags);")
+    const btExists = btInfo.length > 0 && btInfo[0].values.length > 0
+    const btHasInstanceId = btExists && btInfo[0].values.some((col: any[]) => col[1] === 'instance_id')
+    if (btExists && !btHasInstanceId) {
+      db.run(`
+        CREATE TABLE IF NOT EXISTS block_tags_new (
+          block_id TEXT NOT NULL,
+          tag_id TEXT NOT NULL,
+          instance_id TEXT NOT NULL DEFAULT '',
+          created_at INTEGER NOT NULL,
+          PRIMARY KEY (block_id, tag_id, instance_id),
+          FOREIGN KEY(block_id) REFERENCES blocks(id) ON DELETE CASCADE,
+          FOREIGN KEY(tag_id) REFERENCES tags(id) ON DELETE CASCADE
+        );
+        INSERT OR IGNORE INTO block_tags_new (block_id, tag_id, instance_id, created_at)
+        SELECT block_id, tag_id, '', created_at FROM block_tags;
+        DROP TABLE block_tags;
+        ALTER TABLE block_tags_new RENAME TO block_tags;
+        CREATE INDEX IF NOT EXISTS idx_block_tags_tag ON block_tags(tag_id);
+      `)
+    }
+  } catch (err) {
+    console.error('Migration error for block_tags instance_id:', err)
+  }
+
+  try {
+    const btvInfo = db.exec("PRAGMA table_info(block_tag_values);")
+    const btvExists = btvInfo.length > 0 && btvInfo[0].values.length > 0
+    const btvHasInstanceId = btvExists && btvInfo[0].values.some((col: any[]) => col[1] === 'instance_id')
+    if (btvExists && !btvHasInstanceId) {
+      db.run(`
+        CREATE TABLE IF NOT EXISTS block_tag_values_v2 (
+          block_id TEXT NOT NULL,
+          tag_id TEXT NOT NULL,
+          instance_id TEXT NOT NULL DEFAULT '',
+          property_id TEXT NOT NULL,
+          val_json TEXT NOT NULL,
+          val_num_min REAL,
+          val_num_max REAL,
+          PRIMARY KEY (block_id, tag_id, instance_id, property_id),
+          FOREIGN KEY(block_id) REFERENCES blocks(id) ON DELETE CASCADE,
+          FOREIGN KEY(tag_id) REFERENCES tags(id) ON DELETE CASCADE,
+          FOREIGN KEY(property_id) REFERENCES properties(id) ON DELETE CASCADE
+        );
+        INSERT OR IGNORE INTO block_tag_values_v2 (block_id, tag_id, instance_id, property_id, val_json, val_num_min, val_num_max)
+        SELECT block_id, tag_id, '', property_id, val_json, val_num_min, val_num_max FROM block_tag_values;
+        DROP TABLE block_tag_values;
+        ALTER TABLE block_tag_values_v2 RENAME TO block_tag_values;
+        CREATE INDEX IF NOT EXISTS idx_btv_query ON block_tag_values(tag_id, property_id, val_num_min, val_num_max);
+      `)
+    }
+  } catch (err) {
+    console.error('Migration error for block_tag_values instance_id:', err)
+  }
+
   // Apply schema
   db.run(SCHEMA_SQL)
 

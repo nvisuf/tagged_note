@@ -12,6 +12,7 @@ import {
   FlaskConical,
   LayoutGrid,
   Trash2,
+  Calendar,
 } from 'lucide-react'
 import { Button, Input } from '@/components/ui'
 
@@ -23,6 +24,7 @@ interface HeaderProps {
 const VIEW_META: Record<string, { icon: React.ComponentType<{ className?: string }>; iconClass: string; title: string }> = {
   editor: { icon: FileText, iconClass: 'text-muted-foreground', title: '文档编辑' },
   home: { icon: Home, iconClass: 'text-emerald-500', title: '主页' },
+  calendar: { icon: Calendar, iconClass: 'text-yellow-500', title: '日历' },
   tiptap: { icon: PenTool, iconClass: 'text-violet-500', title: 'TipTap 编辑器' },
   gallery: { icon: Image, iconClass: 'text-pink-500', title: '相册' },
   tags: { icon: Tag, iconClass: 'text-blue-500', title: '标签管理与关系图谱' },

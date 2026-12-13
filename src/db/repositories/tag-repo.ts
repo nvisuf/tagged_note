@@ -1,5 +1,5 @@
 import type { DatabaseAdapter } from '../adapter'
-import type { Tag, TagProperty, Property, BlockTagValue, TagRelation, TagPreset, PropertyType } from '../../types/domain'
+import type { Tag, TagProperty, Property, BlockTagInstance, BlockTagValue, TagRelation, TagPreset, PropertyType } from '../../types/domain'
 import { parseOptionsConfig } from '../../types/domain'
 
 export class TagRepository {
@@ -345,15 +345,53 @@ export class TagRepository {
     const now = Date.now()
     for (const tagId of tagIds) {
       this.db.execute(
-        `INSERT OR IGNORE INTO block_tags (block_id, tag_id, created_at) VALUES (?, ?, ?)`,
+        `INSERT OR IGNORE INTO block_tags (block_id, tag_id, instance_id, created_at) VALUES (?, ?, '', ?)`,
         [blockId, tagId, now]
       )
     }
   }
 
+  setBlockTagInstances(blockId: string, instances: BlockTagInstance[]): void {
+    this.db.execute(`DELETE FROM block_tags WHERE block_id = ?`, [blockId])
+    const now = Date.now()
+    for (let i = 0; i < instances.length; i++) {
+      const inst = instances[i]
+      this.db.execute(
+        `INSERT OR IGNORE INTO block_tags (block_id, tag_id, instance_id, created_at) VALUES (?, ?, ?, ?)`,
+        [blockId, inst.tag_id, inst.instance_id ?? '', inst.created_at ?? now + i]
+      )
+    }
+
+    // Prune block_tag_values for tag instances that are no longer on this block
+    const existingVals = this.db.query<{ tag_id: string; instance_id: string }>(
+      `SELECT DISTINCT tag_id, instance_id FROM block_tag_values WHERE block_id = ?`,
+      [blockId]
+    )
+    const activeKeys = new Set(instances.map((inst) => `${inst.tag_id}::${inst.instance_id ?? ''}`))
+    for (const row of existingVals) {
+      if (!activeKeys.has(`${row.tag_id}::${row.instance_id ?? ''}`)) {
+        this.db.execute(
+          `DELETE FROM block_tag_values WHERE block_id = ? AND tag_id = ? AND instance_id = ?`,
+          [blockId, row.tag_id, row.instance_id ?? '']
+        )
+      }
+    }
+  }
+
+  getBlockTagInstances(blockId: string): BlockTagInstance[] {
+    return this.db.query<BlockTagInstance>(
+      `SELECT bt.instance_id, bt.tag_id, bt.created_at
+       FROM block_tags bt
+       JOIN tags t ON bt.tag_id = t.id
+       WHERE bt.block_id = ? AND t.deleted_at IS NULL
+       ORDER BY bt.created_at ASC, bt.rowid ASC`,
+      [blockId]
+    )
+  }
+
   getBlockTags(blockId: string): string[] {
     const rows = this.db.query<{ tag_id: string }>(
-      `SELECT bt.tag_id FROM block_tags bt
+      `SELECT DISTINCT bt.tag_id FROM block_tags bt
        JOIN tags t ON bt.tag_id = t.id
        WHERE bt.block_id = ? AND t.deleted_at IS NULL`,
       [blockId]
@@ -363,16 +401,18 @@ export class TagRepository {
 
   // Block Tag Property Values
   setBlockTagValue(val: BlockTagValue): void {
+    const instanceId = val.instance_id ?? ''
     this.db.execute(
-      `INSERT INTO block_tag_values (block_id, tag_id, property_id, val_json, val_num_min, val_num_max)
-       VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT(block_id, tag_id, property_id) DO UPDATE SET
+      `INSERT INTO block_tag_values (block_id, tag_id, instance_id, property_id, val_json, val_num_min, val_num_max)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(block_id, tag_id, instance_id, property_id) DO UPDATE SET
          val_json = excluded.val_json,
          val_num_min = excluded.val_num_min,
          val_num_max = excluded.val_num_max`,
       [
         val.block_id,
         val.tag_id,
+        instanceId,
         val.property_id,
         val.val_json,
         val.val_num_min ?? null,
@@ -381,17 +421,35 @@ export class TagRepository {
     )
   }
 
-  deleteBlockTagValue(blockId: string, tagId: string, propertyId: string): void {
+  deleteBlockTagValue(blockId: string, tagId: string, propertyId: string, instanceId: string = ''): void {
     this.db.execute(
-      `DELETE FROM block_tag_values WHERE block_id = ? AND tag_id = ? AND property_id = ?`,
-      [blockId, tagId, propertyId]
+      `DELETE FROM block_tag_values WHERE block_id = ? AND tag_id = ? AND instance_id = ? AND property_id = ?`,
+      [blockId, tagId, instanceId, propertyId]
     )
   }
 
-  getBlockTagValues(blockId: string, tagId?: string): BlockTagValue[] {
+  deleteBlockTagInstanceValues(blockId: string, tagId: string, instanceId: string = ''): void {
+    this.db.execute(
+      `DELETE FROM block_tag_values WHERE block_id = ? AND tag_id = ? AND instance_id = ?`,
+      [blockId, tagId, instanceId]
+    )
+  }
+
+  getBlockTagValues(blockId: string, tagId?: string, instanceId?: string): BlockTagValue[] {
+    if (tagId && instanceId !== undefined) {
+      return this.db.query<BlockTagValue>(
+        `SELECT btv.block_id, btv.tag_id, btv.instance_id, btv.property_id, btv.val_json, btv.val_num_min, btv.val_num_max
+         FROM block_tag_values btv
+         JOIN tags t ON btv.tag_id = t.id
+         JOIN properties p ON btv.property_id = p.id
+         JOIN tag_properties tp ON btv.tag_id = tp.tag_id AND btv.property_id = tp.property_id
+         WHERE btv.block_id = ? AND btv.tag_id = ? AND btv.instance_id = ? AND t.deleted_at IS NULL AND p.deleted_at IS NULL`,
+        [blockId, tagId, instanceId]
+      )
+    }
     if (tagId) {
       return this.db.query<BlockTagValue>(
-        `SELECT btv.block_id, btv.tag_id, btv.property_id, btv.val_json, btv.val_num_min, btv.val_num_max
+        `SELECT btv.block_id, btv.tag_id, btv.instance_id, btv.property_id, btv.val_json, btv.val_num_min, btv.val_num_max
          FROM block_tag_values btv
          JOIN tags t ON btv.tag_id = t.id
          JOIN properties p ON btv.property_id = p.id
@@ -401,7 +459,7 @@ export class TagRepository {
       )
     }
     return this.db.query<BlockTagValue>(
-      `SELECT btv.block_id, btv.tag_id, btv.property_id, btv.val_json, btv.val_num_min, btv.val_num_max
+      `SELECT btv.block_id, btv.tag_id, btv.instance_id, btv.property_id, btv.val_json, btv.val_num_min, btv.val_num_max
        FROM block_tag_values btv
        JOIN tags t ON btv.tag_id = t.id
        JOIN properties p ON btv.property_id = p.id
@@ -867,11 +925,11 @@ export class TagRepository {
     )
 
     // 3. Migrate block_tag_values:
-    // If targetTagId already has a value for this (block_id, property_id), delete the source one
+    // If targetTagId already has a value for this (block_id, instance_id, property_id), delete the source one
     this.db.execute(
       `DELETE FROM block_tag_values
-       WHERE tag_id = ? AND (block_id, property_id) IN (
-         SELECT block_id, property_id FROM block_tag_values WHERE tag_id = ?
+       WHERE tag_id = ? AND (block_id, instance_id, property_id) IN (
+         SELECT block_id, instance_id, property_id FROM block_tag_values WHERE tag_id = ?
        )`,
       [sourceTagId, targetTagId]
     )

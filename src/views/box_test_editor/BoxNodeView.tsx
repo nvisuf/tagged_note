@@ -1,9 +1,14 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { NodeViewContent, NodeViewWrapper, type NodeViewProps } from '@tiptap/react'
 import { TextSelection } from '@tiptap/pm/state'
-import { ChevronDown, ChevronRight } from 'lucide-react'
+import { ChevronDown, ChevronRight, Plus } from 'lucide-react'
+import { TagBadge } from '../../components/tags/TagBadge'
+import type { BlockTagValue, Tag } from '../../types/domain'
+import { formatFullTimestamp } from '../../editor/tiptap/BlockNodeView'
 import { getBoxSummaryText, snapBoxWidth } from './BoxBlock'
 import { BoxActionMenu } from './BoxActionMenu'
+import { useBoxEditorContext } from './BoxEditorContext'
+import { areTagPropertiesEqual, getBoxTagBindings } from '../../utils/tag-instance'
 
 export const BoxNodeView: React.FC<NodeViewProps> = ({
   editor,
@@ -13,11 +18,17 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
   updateAttributes,
   deleteNode,
 }) => {
+  const ctx = useBoxEditorContext()
   const wrapperRef = useRef<HTMLDivElement>(null)
   const cleanupResizeRef = useRef<(() => void) | null>(null)
   const [previewWidth, setPreviewWidth] = useState<number | null>(null)
   const [isResizing, setIsResizing] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
+
+  const blockId = (node.attrs.blockId as string) || ''
+  const createdAt = node.attrs.createdAt as number | undefined
+  const updatedAt = node.attrs.updatedAt as number | undefined
+  const tagBindings = getBoxTagBindings(node.attrs)
 
   const attrWidth =
     typeof node.attrs.width === 'number'
@@ -26,6 +37,57 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
   const activeWidth = previewWidth ?? attrWidth
   const collapsed = Boolean(node.attrs.collapsed)
   const summaryText = collapsed ? getBoxSummaryText(node) : ''
+
+  const hasMetaBar = ctx.showTags || ctx.showTimestamps || ctx.showUid
+  const blockValues = ctx.blockValuesMap[blockId] || []
+
+  const inheritedTags: Array<{
+    key: string
+    tagId: string
+    values: BlockTagValue[]
+  }> = []
+  if (ctx.showTags && ctx.showInheritedTags) {
+    const pos = getPos()
+    if (typeof pos === 'number') {
+      const $pos = editor.state.doc.resolve(pos)
+      const collected: Array<{ tagId: string; values: BlockTagValue[] }> = tagBindings.map(
+        ({ instanceId, tagId }) => ({
+          tagId,
+          values: blockValues.filter(
+            (v) => v.tag_id === tagId && (v.instance_id ?? '') === instanceId
+          ),
+        })
+      )
+
+      for (let d = $pos.depth; d >= 1; d--) {
+        const ancestor = $pos.node(d)
+        if (ancestor.type.name === 'boxBlock') {
+          const ancestorBlockId = (ancestor.attrs.blockId as string) || ''
+          const ancestorBindings = getBoxTagBindings(ancestor.attrs)
+          const ancestorBlockValues = ancestorBlockId ? ctx.blockValuesMap[ancestorBlockId] || [] : []
+
+          for (const { instanceId, tagId } of ancestorBindings) {
+            const instValues = ancestorBlockValues.filter(
+              (v) => v.tag_id === tagId && (v.instance_id ?? '') === instanceId
+            )
+            const props = ctx.tagProperties[tagId] || []
+            const isDuplicate = collected.some(
+              (item) =>
+                item.tagId === tagId && areTagPropertiesEqual(item.values, instValues, props)
+            )
+            if (!isDuplicate) {
+              collected.push({ tagId, values: instValues })
+              inheritedTags.push({
+                key: `inherited-${ancestorBlockId || d}-${tagId}::${instanceId}`,
+                tagId,
+                values: instValues,
+              })
+            }
+          }
+        }
+      }
+    }
+  }
 
   useLayoutEffect(() => {
     const wrapper = wrapperRef.current
@@ -132,6 +194,7 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
     <NodeViewWrapper
       ref={wrapperRef}
       data-type="box-block"
+      data-block-id={blockId}
       data-width={String(activeWidth)}
       data-collapsed={collapsed ? 'true' : 'false'}
       data-menu-open={menuOpen ? 'true' : 'false'}
@@ -153,6 +216,7 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
           onToggleCollapse={() => updateAttributes({ collapsed: !collapsed })}
           onDelete={handleDelete}
           onOpenChange={setMenuOpen}
+          onOpenTagPicker={blockId ? (anchor) => ctx.onOpenTagPicker(blockId, anchor) : undefined}
         />
       </div>
 
@@ -186,6 +250,106 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
             className="pointer-events-none absolute top-1 right-2.5 z-20 px-1.5 py-0.5 rounded bg-primary text-primary-foreground font-mono text-[10px] font-semibold shadow-sm"
           >
             {Math.round(activeWidth)}%
+          </div>
+        )}
+
+        {/* 元数据与标签栏（仅在开启对应开关时显示，严格 contentEditable=false） */}
+        {hasMetaBar && (
+          <div
+            contentEditable={false}
+            style={{ userSelect: 'none' }}
+            className="select-none flex flex-wrap items-center gap-x-2.5 gap-y-1 pl-6 pr-2.5 pt-1.5 pb-1 border-b border-border/40 text-[11px] text-muted-foreground/80"
+          >
+            {(ctx.showTimestamps || ctx.showUid) && (
+              <span className="font-mono tracking-tight truncate">
+                {ctx.showTimestamps && (
+                  <>
+                    创建: {formatFullTimestamp(createdAt)} | 编辑: {formatFullTimestamp(updatedAt)}
+                  </>
+                )}
+                {ctx.showTimestamps && ctx.showUid && ' | '}
+                {ctx.showUid && <>UID: {blockId || '未分配'}</>}
+              </span>
+            )}
+
+            {ctx.showTags && (
+              <div className="flex flex-wrap items-center gap-1">
+                {tagBindings.map(({ instanceId, tagId }) => {
+                  const tagDef: Tag = ctx.tagDefinitions[tagId] || {
+                    id: tagId,
+                    name: tagId,
+                    color: '#8b5cf6',
+                    created_at: 0,
+                    updated_at: 0,
+                    deleted_at: null,
+                  }
+                  return (
+                    <TagBadge
+                      key={`${tagId}::${instanceId}`}
+                      tag={tagDef}
+                      properties={ctx.tagProperties[tagId] || []}
+                      values={blockValues.filter(
+                        (v) => v.tag_id === tagId && (v.instance_id ?? '') === instanceId
+                      )}
+                      presets={ctx.presets}
+                      allTags={ctx.allTags}
+                      onNavigateToTag={ctx.onNavigateToTag}
+                      onUpdateValue={(propId, rawVal, numMin, numMax) =>
+                        ctx.onUpdatePropertyValue(
+                          blockId,
+                          tagId,
+                          propId,
+                          rawVal,
+                          numMin,
+                          numMax,
+                          instanceId
+                        )
+                      }
+                      onRemove={() => ctx.onRemoveTag(blockId, tagId, instanceId)}
+                    />
+                  )
+                })}
+
+                {inheritedTags.map((item) => {
+                  const tagDef: Tag = ctx.tagDefinitions[item.tagId] || {
+                    id: item.tagId,
+                    name: item.tagId,
+                    color: '#8b5cf6',
+                    created_at: 0,
+                    updated_at: 0,
+                    deleted_at: null,
+                  }
+                  return (
+                    <TagBadge
+                      key={item.key}
+                      tag={tagDef}
+                      properties={ctx.tagProperties[item.tagId] || []}
+                      values={item.values}
+                      presets={ctx.presets}
+                      allTags={ctx.allTags}
+                      inherited
+                    />
+                  )
+                })}
+
+                {blockId && (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      const rect = e.currentTarget.getBoundingClientRect()
+                      ctx.onOpenTagPicker(blockId, { x: rect.left, y: rect.bottom + 4 })
+                    }}
+                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-dashed border-border/70 text-[10px] hover:bg-accent hover:text-foreground transition-colors"
+                    title="为该盒子添加标签"
+                  >
+                    <Plus className="w-2.5 h-2.5" />
+                    <span>标签</span>
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         )}
 

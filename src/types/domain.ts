@@ -102,9 +102,16 @@ export interface TagProperty {
   options_json?: string
 }
 
+export interface BlockTagInstance {
+  instance_id: string
+  tag_id: string
+  created_at?: number
+}
+
 export interface BlockTagValue {
   block_id: string
   tag_id: string
+  instance_id?: string
   property_id: string
   val_json: string
   val_num_min?: number

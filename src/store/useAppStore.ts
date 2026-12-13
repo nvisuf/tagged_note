@@ -4,6 +4,7 @@ import type { Document, Tag } from '../types/domain'
 
 export type ActiveView =
   | 'home'
+  | 'calendar'
   | 'tiptap'
   | 'gallery'
   | 'tags'
@@ -15,6 +16,20 @@ export type ActiveView =
   | 'editor'
 export type ThemeMode = 'light' | 'dark'
 
+export interface DocumentDisplayOptions {
+  showTags: boolean
+  showInheritedTags: boolean
+  showTimestamps: boolean
+  showUid: boolean
+}
+
+export const DEFAULT_DOCUMENT_DISPLAY_OPTIONS: DocumentDisplayOptions = {
+  showTags: false,
+  showInheritedTags: false,
+  showTimestamps: false,
+  showUid: false,
+}
+
 interface AppState {
   activeView: ActiveView
   activeDocumentId: string | null
@@ -24,6 +39,7 @@ interface AppState {
   selectedTagId: string | null
   selectedBlockIds: string[]
   isSidebarCollapsed: boolean
+  documentDisplayOptions: Record<string, DocumentDisplayOptions>
 
   setActiveView: (view: ActiveView) => void
   setActiveDocumentId: (id: string | null) => void
@@ -37,6 +53,7 @@ interface AppState {
   removeDocument: (id: string) => void
   setTags: (tags: Tag[]) => void
   setSelectedBlockIds: (ids: string[]) => void
+  toggleDocumentDisplayOption: (documentId: string, key: keyof DocumentDisplayOptions) => void
 }
 
 export const useAppStore = create<AppState>()(
@@ -50,6 +67,7 @@ export const useAppStore = create<AppState>()(
       selectedTagId: null,
       selectedBlockIds: [],
       isSidebarCollapsed: false,
+      documentDisplayOptions: {},
 
       setActiveView: (view) => set({ activeView: view }),
       setActiveDocumentId: (id) => set({ activeDocumentId: id, activeView: 'editor' }),
@@ -85,6 +103,18 @@ export const useAppStore = create<AppState>()(
       })),
       setTags: (tags) => set({ tags }),
       setSelectedBlockIds: (selectedBlockIds) => set({ selectedBlockIds }),
+      toggleDocumentDisplayOption: (documentId, key) => set((state) => {
+        const current = state.documentDisplayOptions[documentId] ?? DEFAULT_DOCUMENT_DISPLAY_OPTIONS
+        return {
+          documentDisplayOptions: {
+            ...state.documentDisplayOptions,
+            [documentId]: {
+              ...current,
+              [key]: !current[key],
+            },
+          },
+        }
+      }),
     }),
     {
       name: 'tagged-note-app-state',
@@ -94,6 +124,7 @@ export const useAppStore = create<AppState>()(
         theme: state.theme,
         selectedTagId: state.selectedTagId,
         isSidebarCollapsed: state.isSidebarCollapsed,
+        documentDisplayOptions: state.documentDisplayOptions,
       }),
     }
   )

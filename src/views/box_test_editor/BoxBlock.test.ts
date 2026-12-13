@@ -5,8 +5,14 @@ import StarterKit from '@tiptap/starter-kit'
 import Image from '@tiptap/extension-image'
 import Mathematics from '@tiptap/extension-mathematics'
 import { RawHtmlBlock } from '../test_editor/RawHtmlBlock'
-import { InlineImage } from './InlineImage'
+import { BlockMetadata } from '../../editor/tiptap/block-metadata'
+import { createSqliteAdapter } from '../../db/sqlite-adapter'
+import { DocumentRepository } from '../../db/repositories/document-repo'
+import { BlockRepository } from '../../db/repositories/block-repo'
+import { TagRepository } from '../../db/repositories/tag-repo'
+import { BoxImage, InlineImage } from './InlineImage'
 import { collectDocumentImages } from './ImageLightbox'
+import { loadBoxDocFromSqlite, saveBoxDocToSqlite } from './box-sqlite-sync'
 import {
   BoxBlock,
   BoxDocument,
@@ -173,7 +179,8 @@ describe('BoxBlock TipTap schema and commands', () => {
 
     expect(handled).toBe(true)
     expect(editor.state.doc.childCount).toBe(2)
-    expect(editor.state.doc.child(0).textContent).toBe('测试快捷键')
+    expect(editor.state.doc.child(0).textContent).toBe('测试')
+    expect(editor.state.doc.child(1).textContent).toBe('快捷键')
 
     editor.destroy()
   })
@@ -555,6 +562,221 @@ describe('BoxBlock TipTap schema and commands', () => {
       const para = box.child(1)
       expect(para.child(1).type.name).toBe('inlineMath')
       expect(para.child(1).attrs.latex).toBe('a^2 + b^2 = c^2')
+    } finally {
+      editor.destroy()
+    }
+  })
+
+  it('splits at mid-text, line-end, and first-line-start into sibling box on Ctrl+Enter', () => {
+    const editor = new Editor({
+      extensions: [
+        BoxDocument,
+        BoxBlock,
+        StarterKit.configure({ document: false }),
+        BlockMetadata.configure({ types: ['boxBlock'] }),
+      ],
+      content: `
+        <div data-type="box-block" data-block-id="b_orig" data-width="50" data-tags='["tag_a"]'>
+          <p>第一行保留</p>
+          <p>前半段后半段</p>
+          <div data-type="box-block" data-block-id="b_child"><p>跟随子盒</p></div>
+        </div>
+      `,
+    })
+
+    try {
+      // 1. 段落文字中间按 Ctrl+Enter：劈开当前行，后半段及下方子盒进入新同级盒
+      let midPos = 0
+      editor.state.doc.descendants((node, pos) => {
+        if (node.isText && node.text === '前半段后半段') {
+          midPos = pos + 3
+          return false
+        }
+        return true
+      })
+
+      editor.commands.setTextSelection(midPos)
+      expect(editor.commands.insertSiblingBox()).toBe(true)
+
+      expect(editor.state.doc.childCount).toBe(2)
+
+      const firstBox = editor.state.doc.child(0)
+      expect(firstBox.attrs.blockId).toBe('b_orig')
+      expect(firstBox.attrs.tags).toEqual(['tag_a'])
+      expect(firstBox.childCount).toBe(2)
+      expect(firstBox.child(0).textContent).toBe('第一行保留')
+      expect(firstBox.child(1).textContent).toBe('前半段')
+
+      const secondBox = editor.state.doc.child(1)
+      expect(secondBox.attrs.blockId).not.toBe('b_orig')
+      expect(secondBox.attrs.tags).toEqual([])
+      expect(secondBox.attrs.width).toBe(50)
+      expect(secondBox.childCount).toBe(2)
+      expect(secondBox.child(0).textContent).toBe('后半段')
+      expect(secondBox.child(1).type.name).toBe('boxBlock')
+      expect(secondBox.child(1).textContent).toBe('跟随子盒')
+
+      // 2. 段落行尾按 Ctrl+Enter（无后续内容）：当前行保留，下方新建空同级盒
+      let endOfFirstLine = 0
+      editor.state.doc.descendants((node, pos) => {
+        if (node.isText && node.text === '第一行保留') {
+          endOfFirstLine = pos + node.nodeSize
+          return false
+        }
+        return true
+      })
+      editor.commands.setTextSelection(endOfFirstLine)
+      expect(editor.commands.insertSiblingBox()).toBe(true)
+      expect(editor.state.doc.childCount).toBe(3)
+      expect(editor.state.doc.child(0).childCount).toBe(1)
+      expect(editor.state.doc.child(0).child(0).textContent).toBe('第一行保留')
+      expect(editor.state.doc.child(1).childCount).toBe(1)
+      expect(editor.state.doc.child(1).child(0).textContent).toBe('前半段')
+
+      // 3. 首行行首按 Ctrl+Enter：原盒留空段落，原内容推入新同级盒
+      editor.commands.setTextSelection(2)
+      expect(editor.commands.insertSiblingBox()).toBe(true)
+      expect(editor.state.doc.childCount).toBe(4)
+      expect(editor.state.doc.child(0).textContent).toBe('')
+      expect(editor.state.doc.child(1).textContent).toBe('第一行保留')
+    } finally {
+      editor.destroy()
+    }
+  })
+
+  it('round-trips boxBlock tree through SQLite preserving interleaved order, attrs, tags, and mediaId', async () => {
+    const db = await createSqliteAdapter({ inMemory: true })
+    const docRepo = new DocumentRepository(db)
+    const blockRepo = new BlockRepository(db)
+    const tagRepo = new TagRepository(db)
+
+    docRepo.createDocument({ id: 'doc_box_test', title: 'Box Sync Test' })
+    tagRepo.createTag({ id: 'tag_1', name: '重点', color: '#8b5cf6' })
+
+    const editor = new Editor({
+      extensions: [
+        BoxDocument,
+        BoxBlock,
+        StarterKit.configure({ document: false }),
+        BlockMetadata.configure({ types: ['boxBlock'] }),
+        BoxImage.configure({ allowBase64: true }),
+      ],
+      content: `
+        <div data-type="box-block" data-block-id="box_root" data-width="100">
+          <p>段落1</p>
+          <div data-type="box-block" data-block-id="box_sub" data-width="50" data-collapsed="true" data-tags='["tag_1"]'>
+            <p>子盒A内容</p>
+          </div>
+          <p>段落2</p>
+          <img src="https://example.com/a.png" alt="配图" data-media-id="media_99" />
+        </div>
+      `,
+    })
+
+    try {
+      // 将 tag_1 显式挂到 box_sub
+      editor.state.doc.descendants((node, pos) => {
+        if (node.type.name === 'boxBlock' && node.attrs.blockId === 'box_sub') {
+          editor.view.dispatch(
+            editor.state.tr.setNodeMarkup(pos, undefined, {
+              ...node.attrs,
+              tags: ['tag_1'],
+            })
+          )
+          return false
+        }
+        return true
+      })
+
+      saveBoxDocToSqlite('doc_box_test', editor, blockRepo, tagRepo)
+    } finally {
+      editor.destroy()
+    }
+
+    const loadedJson = loadBoxDocFromSqlite('doc_box_test', blockRepo, tagRepo)
+    const reloadedEditor = new Editor({
+      extensions: [
+        BoxDocument,
+        BoxBlock,
+        StarterKit.configure({ document: false }),
+        BlockMetadata.configure({ types: ['boxBlock'] }),
+        BoxImage.configure({ allowBase64: true }),
+      ],
+      content: loadedJson,
+    })
+
+    try {
+      const root = reloadedEditor.state.doc.child(0)
+      expect(root.attrs.blockId).toBe('box_root')
+      expect(root.childCount).toBe(4)
+      expect(root.child(0).type.name).toBe('paragraph')
+      expect(root.child(0).textContent).toBe('段落1')
+      expect(root.child(1).type.name).toBe('boxBlock')
+      expect(root.child(1).attrs.blockId).toBe('box_sub')
+      expect(root.child(1).attrs.width).toBe(50)
+      expect(root.child(1).attrs.collapsed).toBe(true)
+      expect(root.child(1).attrs.tags).toEqual(['tag_1'])
+      expect(root.child(2).type.name).toBe('paragraph')
+      expect(root.child(2).textContent).toBe('段落2')
+      expect(root.child(3).type.name).toBe('image')
+      expect(root.child(3).attrs.mediaId).toBe('media_99')
+    } finally {
+      reloadedEditor.destroy()
+    }
+  })
+
+  it('merges next sibling box when pressing Delete in an empty box or at box end', () => {
+    const editor = new Editor({
+      extensions: [
+        BoxDocument,
+        BoxBlock,
+        StarterKit.configure({ document: false }),
+        BlockMetadata.configure({ types: ['boxBlock'] }),
+      ],
+      content: `
+        <div data-type="box-block" data-block-id="b_empty"><p></p></div>
+        <div data-type="box-block" data-block-id="b_next" data-width="50" data-tags='["tag_next"]'>
+          <p>下一盒正文</p>
+          <div data-type="box-block" data-block-id="b_next_child"><p>子盒内容</p></div>
+        </div>
+      `,
+    })
+
+    try {
+      // 1. 空盒中按 Delete：空盒被消除，下方盒子带着内容和属性上移合并
+      editor.commands.setTextSelection(2)
+      const deleteEvent = new KeyboardEvent('keydown', {
+        key: 'Delete',
+        bubbles: true,
+        cancelable: true,
+      })
+      const handled = editor.view.someProp('handleKeyDown', (fn) => fn(editor.view, deleteEvent))
+      expect(handled).toBe(true)
+
+      expect(editor.state.doc.childCount).toBe(1)
+      const merged = editor.state.doc.child(0)
+      expect(merged.attrs.blockId).toBe('b_next')
+      expect(merged.attrs.width).toBe(50)
+      expect(merged.attrs.tags).toEqual(['tag_next'])
+      expect(merged.childCount).toBe(2)
+      expect(merged.child(0).textContent).toBe('下一盒正文')
+      expect(merged.child(1).type.name).toBe('boxBlock')
+      expect(merged.child(1).textContent).toBe('子盒内容')
+
+      // 2. 光标不在末尾时 Delete 不拦截正常删字
+      editor.commands.setContent(`
+        <div data-type="box-block" data-block-id="b1" data-tags='["t1"]'><p>前段</p></div>
+        <div data-type="box-block" data-block-id="b2" data-tags='["t2"]'><p>后段</p></div>
+      `)
+      editor.commands.setTextSelection(3) // 处于 '前' 和 '段' 之间
+      expect(editor.commands.mergeNextBoxForward()).toBe(false)
+
+      // 3. 非空盒末尾按 Delete：将下一盒内容合并进当前盒且标签取并集
+      editor.commands.setTextSelection(4) // 处于 '前段' 末尾
+      expect(editor.commands.mergeNextBoxForward()).toBe(true)
+      expect(editor.state.doc.childCount).toBe(1)
+      expect(editor.state.doc.child(0).textContent).toBe('前段后段')
+      expect(editor.state.doc.child(0).attrs.tags).toEqual(['t1', 't2'])
     } finally {
       editor.destroy()
     }

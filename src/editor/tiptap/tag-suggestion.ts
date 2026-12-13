@@ -66,9 +66,18 @@ export const TagSuggestion = Extension.create<TagSuggestionOptions>({
           editor.chain().focus().deleteRange(range).run()
 
           const { $from } = editor.state.selection
-          const nearest = findNearestBlockContainer($from)
-          if (nearest) {
-            const blockId = nearest.node.attrs.blockId as string
+          let nearestNode = findNearestBlockContainer($from)?.node ?? null
+          if (!nearestNode) {
+            for (let d = $from.depth; d >= 1; d--) {
+              const candidate = $from.node(d)
+              if (candidate.type.name === 'boxBlock') {
+                nearestNode = candidate
+                break
+              }
+            }
+          }
+          if (nearestNode) {
+            const blockId = nearestNode.attrs.blockId as string
             if (!blockId) return
 
             if (props.kind === 'preset') {
