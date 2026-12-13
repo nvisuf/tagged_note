@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react'
 import { Zap, Sparkles, Edit2, Trash2 } from 'lucide-react'
-import { Button } from '../../components/ui/button'
+import { Badge, Button, Input, Label, Select } from '@/components/ui'
 import type { Tag, TagProperty, Property, TagPreset } from '../../types/domain'
 import { parseOptionsConfig } from '../../types/domain'
 
@@ -133,10 +133,10 @@ export const TagPresetsSection: React.FC<TagPresetsSectionProps> = ({
                   data-testid={`preset-item-${preset.id}`}
                 >
                   <div className="flex items-center gap-2 flex-wrap min-w-0">
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-semibold text-amber-500 bg-amber-500/10 border border-amber-500/20">
+                    <Badge variant="warning" size="pill" className="font-semibold border-amber-500/20">
                       <span>{preset.icon || '⚡'}</span>
                       <span>#{preset.name}</span>
-                    </span>
+                    </Badge>
                     <span className="text-muted-foreground text-[11px]">➔</span>
                     <span className="font-medium text-foreground">{selectedTag.name}</span>
                     <div className="flex items-center gap-1.5 flex-wrap">
@@ -216,19 +216,21 @@ export const TagPresetsSection: React.FC<TagPresetsSectionProps> = ({
 
           {/* Name and Icon Inputs */}
           <div className="flex items-center gap-2">
-            <input
+            <Input
               type="text"
+              inputSize="sm"
               value={presetIcon}
               onChange={(e) => setPresetIcon(e.target.value)}
-              className="w-9 h-8 text-center bg-background border border-input rounded text-sm focus:outline-none"
+              className="w-9 px-0 text-center text-sm"
               title="快捷图标 (默认 ⚡)"
             />
-            <input
+            <Input
               type="text"
+              inputSize="sm"
               value={presetName}
               onChange={(e) => setPresetName(e.target.value)}
               placeholder="快捷名称 (例如: 3v, 4v-dt, 维吉尔3代)..."
-              className="flex-1 h-8 px-2.5 bg-background border border-input rounded text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+              className="flex-1"
               data-testid="preset-name-input"
             />
             <Button
@@ -245,9 +247,9 @@ export const TagPresetsSection: React.FC<TagPresetsSectionProps> = ({
 
           {/* Preset Values Configuration Grid */}
           <div className="space-y-1.5 pt-1">
-            <label className="text-[11px] text-muted-foreground block">
+            <Label variant="muted">
               设置预设属性值 (选填，留空表示该属性在快捷打标时不预填):
-            </label>
+            </Label>
 
             {properties.length === 0 ? (
               <div className="text-[11px] text-muted-foreground py-1.5 px-2 bg-background border border-input rounded">
@@ -271,7 +273,9 @@ export const TagPresetsSection: React.FC<TagPresetsSectionProps> = ({
                       </div>
 
                       {isOptionsType && optConfig ? (
-                        <select
+                        <Select
+                          variant="muted"
+                          selectSize="xs"
                           value={currentVal}
                           onChange={(e) =>
                             setPresetValues((prev) => ({
@@ -279,7 +283,6 @@ export const TagPresetsSection: React.FC<TagPresetsSectionProps> = ({
                               [prop.id]: e.target.value,
                             }))
                           }
-                          className="w-full h-7 px-2 bg-muted/30 border border-input rounded text-xs focus:outline-none"
                           data-testid={`preset-val-select-${prop.id}`}
                         >
                           <option value="">-- 不预设 (留空) --</option>
@@ -288,10 +291,12 @@ export const TagPresetsSection: React.FC<TagPresetsSectionProps> = ({
                               {opt.type === 'tag' ? `#${opt.value}` : opt.value}
                             </option>
                           ))}
-                        </select>
+                        </Select>
                       ) : prop.type === 'number' ? (
-                        <input
+                        <Input
                           type="number"
+                          variant="muted"
+                          inputSize="xs"
                           value={currentVal}
                           onChange={(e) =>
                             setPresetValues((prev) => ({
@@ -300,11 +305,12 @@ export const TagPresetsSection: React.FC<TagPresetsSectionProps> = ({
                             }))
                           }
                           placeholder="数值预设..."
-                          className="w-full h-7 px-2 bg-muted/30 border border-input rounded text-xs focus:outline-none"
                           data-testid={`preset-val-input-${prop.id}`}
                         />
                       ) : prop.type === 'tag_ref' ? (
-                        <select
+                        <Select
+                          variant="muted"
+                          selectSize="xs"
                           value={currentVal}
                           onChange={(e) =>
                             setPresetValues((prev) => ({
@@ -312,7 +318,6 @@ export const TagPresetsSection: React.FC<TagPresetsSectionProps> = ({
                               [prop.id]: e.target.value,
                             }))
                           }
-                          className="w-full h-7 px-2 bg-muted/30 border border-input rounded text-xs focus:outline-none"
                           data-testid={`preset-val-tag-ref-${prop.id}`}
                         >
                           <option value="">-- 不预设 (留空) --</option>
@@ -321,10 +326,12 @@ export const TagPresetsSection: React.FC<TagPresetsSectionProps> = ({
                               {t.icon || '🏷️'} {t.name} ({t.id})
                             </option>
                           ))}
-                        </select>
+                        </Select>
                       ) : (
-                        <input
+                        <Input
                           type="text"
+                          variant="muted"
+                          inputSize="xs"
                           value={currentVal}
                           onChange={(e) =>
                             setPresetValues((prev) => ({
@@ -333,7 +340,6 @@ export const TagPresetsSection: React.FC<TagPresetsSectionProps> = ({
                             }))
                           }
                           placeholder="文本预设 (如: dmc3, 魔人态)..."
-                          className="w-full h-7 px-2 bg-muted/30 border border-input rounded text-xs focus:outline-none"
                           data-testid={`preset-val-input-${prop.id}`}
                         />
                       )}

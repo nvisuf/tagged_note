@@ -1,13 +1,15 @@
-
-
-import React from 'react'
 import StarterKit from '@tiptap/starter-kit'
 import Placeholder from '@tiptap/extension-placeholder'
 import Image from '@tiptap/extension-image'
 import { TableKit } from '@tiptap/extension-table'
+import { ListKit } from '@tiptap/extension-list'
+import { TaskItem, TaskList } from '@tiptap/extension-list'
 import DragHandle from '@tiptap/extension-drag-handle-react'
 import { useEditor, EditorContent } from '@tiptap/react'
-import { Toolbar } from './test_editor/EditorToolBar'
+import { Toolbar } from './EditorToolBar'
+import { BlockActionMenu } from './BlockActionMenu'
+import { RawHtmlBlock } from './RawHtmlBlock'
+import { useState } from 'react'
 
 const DRAG_HANDLE_POSITION = {
   placement: 'left-start' as const,
@@ -21,20 +23,50 @@ const NESTED_CONFIG = {
 }
 
 export const TestView: React.FC = () => {
+  const [hoveredPos, setHoveredPos] = useState<number | null>(null)
   const editor = useEditor({
     extensions: [
       StarterKit,
       Image,
       TableKit,
+      ListKit,
+      TaskList,
+      TaskItem.configure({
+        nested: true,
+      }),
       Placeholder.configure({
         placeholder: 'Type / for commands...',
-
-
       }),
-
+      RawHtmlBlock,
     ],
     content: `
       <h1>The Complete Guide to Modern Web Development</h1>
+      <ul>
+          <p>
+          paragraph
+           <br/>
+           shift+enter
+          </p>
+          <ul>
+            <p>
+            another sub list
+            <br/>
+            shift+enter
+            </p>
+            <li>sub list item</li>
+          </ul>
+          <p>
+           another paragraph
+          </p>
+          
+      </ul>
+
+      
+      <ul data-type="taskList">
+        <li data-type="taskItem" data-checked="true">A list item</li>
+        <li data-type="taskItem" data-checked="false">And another one</li>
+      </ul>
+
       <p>Web development has evolved significantly over the past decade. What once required multiple tools and complex setups can now be accomplished with modern frameworks and libraries that prioritize developer experience.</p>
 
         <img src="https://unsplash.it/500/500" alt="Random Image" />
@@ -82,6 +114,11 @@ export const TestView: React.FC = () => {
         <li>CSS3 with modern layout techniques
           <ul>
             <li>Flexbox for one-dimensional layouts</li>
+            <ul>
+              <li>Flexbox for one-dimensional layouts</li>
+              <li>Flexbox for one-dimensional layouts</li>
+              <li>Flexbox for one-dimensional layouts</li>
+            </ul>
             <li>Grid for two-dimensional layouts</li>
             <li>Custom properties (CSS variables)</li>
           </ul>
@@ -122,8 +159,6 @@ export const TestView: React.FC = () => {
     `,
   })
 
-
-
   if (!editor) return null
 
   return (
@@ -133,9 +168,11 @@ export const TestView: React.FC = () => {
         editor={editor}
         computePositionConfig={DRAG_HANDLE_POSITION}
         nested={NESTED_CONFIG}
+        onNodeChange={({ pos }) => {
+          if (pos >= 0) setHoveredPos(pos)
+        }}
       >
-        <div className="custom-drag-handle" />
-
+        <BlockActionMenu editor={editor} pos={hoveredPos} />
       </DragHandle>
 
       <Toolbar editor={editor} />

@@ -12,11 +12,23 @@ import {
   FlaskConical,
   Trash2,
 } from 'lucide-react'
-import { Button } from '../ui/button'
+import { Button, Input } from '@/components/ui'
 
 interface HeaderProps {
   onTitleChange?: (newTitle: string) => void
   isSaving?: boolean
+}
+
+const VIEW_META: Record<string, { icon: React.ComponentType<{ className?: string }>; iconClass: string; title: string }> = {
+  editor: { icon: FileText, iconClass: 'text-muted-foreground', title: '文档编辑' },
+  home: { icon: Home, iconClass: 'text-emerald-500', title: '主页' },
+  tiptap: { icon: PenTool, iconClass: 'text-violet-500', title: 'TipTap 编辑器' },
+  gallery: { icon: Image, iconClass: 'text-pink-500', title: '相册' },
+  tags: { icon: Tag, iconClass: 'text-blue-500', title: '标签管理与关系图谱' },
+  search: { icon: Search, iconClass: 'text-purple-500', title: '全局检索与属性查询' },
+  database: { icon: Database, iconClass: 'text-cyan-500', title: '数据库' },
+  test: { icon: FlaskConical, iconClass: 'text-orange-500', title: '集成测试与调试' },
+  trash: { icon: Trash2, iconClass: 'text-rose-500', title: '回收站' },
 }
 
 export const Header: React.FC<HeaderProps> = ({ onTitleChange, isSaving }) => {
@@ -24,92 +36,30 @@ export const Header: React.FC<HeaderProps> = ({ onTitleChange, isSaving }) => {
   const activeDoc = documents.find((d) => d.id === activeDocumentId)
 
   const renderTitleContent = () => {
-    switch (activeView) {
-      case 'editor':
-        if (activeDoc) {
-          return (
-            <div className="flex items-center gap-2 w-full">
-              <FileText className="w-5 h-5 text-muted-foreground shrink-0" />
-              <input
-                type="text"
-                value={activeDoc.title}
-                onChange={(e) => onTitleChange?.(e.target.value)}
-                placeholder="无标题文档"
-                className="bg-transparent font-semibold text-lg text-foreground focus:outline-none w-full border-b border-transparent hover:border-border focus:border-primary transition-colors"
-              />
-            </div>
-          )
-        }
-        return (
-          <div className="flex items-center gap-2 text-foreground font-semibold text-lg">
-            <FileText className="w-5 h-5 text-muted-foreground" />
-            <span>文档编辑</span>
-          </div>
-        )
-      case 'home':
-        return (
-          <div className="flex items-center gap-2 text-foreground font-semibold text-lg">
-            <Home className="w-5 h-5 text-emerald-500" />
-            <span>主页</span>
-          </div>
-        )
-      case 'tiptap':
-        return (
-          <div className="flex items-center gap-2 text-foreground font-semibold text-lg">
-            <PenTool className="w-5 h-5 text-violet-500" />
-            <span>TipTap 编辑器</span>
-          </div>
-        )
-      case 'gallery':
-        return (
-          <div className="flex items-center gap-2 text-foreground font-semibold text-lg">
-            <Image className="w-5 h-5 text-pink-500" />
-            <span>相册</span>
-          </div>
-        )
-      case 'tags':
-        return (
-          <div className="flex items-center gap-2 text-foreground font-semibold text-lg">
-            <Tag className="w-5 h-5 text-blue-500" />
-            <span>标签管理与关系图谱</span>
-          </div>
-        )
-      case 'search':
-        return (
-          <div className="flex items-center gap-2 text-foreground font-semibold text-lg">
-            <Search className="w-5 h-5 text-purple-500" />
-            <span>全局检索与属性查询</span>
-          </div>
-        )
-      case 'database':
-        return (
-          <div className="flex items-center gap-2 text-foreground font-semibold text-lg">
-            <Database className="w-5 h-5 text-cyan-500" />
-            <span>数据库</span>
-          </div>
-        )
-      case 'test':
-        return (
-          <div className="flex items-center gap-2 text-foreground font-semibold text-lg">
-            <FlaskConical className="w-5 h-5 text-orange-500" />
-            <span>集成测试与调试</span>
-          </div>
-        )
-      case 'trash':
-        return (
-          <div className="flex items-center gap-2 text-foreground font-semibold text-lg">
-            <Trash2 className="w-5 h-5 text-rose-500" />
-            <span>回收站</span>
-          </div>
-        )
-      default:
-        return (
-          <div className="flex items-center gap-2 text-foreground font-semibold text-lg">
-            <Search className="w-5 h-5 text-purple-500" />
-            <span>全局检索与属性查询</span>
-          </div>
-        )
+    if (activeView === 'editor' && activeDoc) {
+      return (
+        <div className="flex items-center gap-2 w-full">
+          <FileText className="w-5 h-5 text-muted-foreground shrink-0" />
+          <Input
+            type="text"
+            variant="ghost"
+            value={activeDoc.title}
+            onChange={(e) => onTitleChange?.(e.target.value)}
+            placeholder="无标题文档"
+            className="h-auto px-0 py-0 rounded-none border-0 border-b border-transparent font-semibold text-lg"
+          />
+        </div>
+      )
     }
+
+    const meta = VIEW_META[activeView] ?? VIEW_META.search
+    const Icon = meta.icon
+    return (
+      <div className="flex items-center gap-2 text-foreground font-semibold text-lg">
+        <Icon className={`w-5 h-5 ${meta.iconClass}`} />
+        <span>{meta.title}</span>
+      </div>
+    )
   }
 
   return (

@@ -17,6 +17,7 @@ import {
   Image as ImageIcon,
 } from 'lucide-react'
 import { splitBlockContainerAtSelection } from './commands'
+import { Button, Separator } from '@/components/ui'
 
 export interface FormattingToolbarProps {
   editor: Editor
@@ -76,7 +77,7 @@ export const FormattingToolbar: React.FC<FormattingToolbarProps> = ({ editor }) 
         <Heading3 className="w-4 h-4 text-blue-300" />
       </button>
 
-      <div className="w-[1px] h-4 bg-border mx-1" />
+      <Separator orientation="vertical" className="mx-1" />
 
       <button
         type="button"
@@ -119,7 +120,7 @@ export const FormattingToolbar: React.FC<FormattingToolbarProps> = ({ editor }) 
         <Code className="w-4 h-4 text-amber-500" />
       </button>
 
-      <div className="w-[1px] h-4 bg-border mx-1" />
+      <Separator orientation="vertical" className="mx-1" />
 
       <button
         type="button"
@@ -168,19 +169,21 @@ export const FormattingToolbar: React.FC<FormattingToolbarProps> = ({ editor }) 
         className="hidden"
       />
 
-      <div className="w-[1px] h-4 bg-border mx-1" />
+      <Separator orientation="vertical" className="mx-1" />
 
-      <button
+      <Button
         type="button"
+        variant="ghost"
+        size="xs"
         onClick={() => splitBlockContainerAtSelection(editor)}
-        className="inline-flex items-center gap-1 px-2 py-1 rounded hover:bg-accent text-muted-foreground text-xs"
+        className="gap-1 px-2 py-1 h-auto text-muted-foreground"
         title="在光标处拆出新的独立 Block (Ctrl+Enter)"
       >
         <Split className="w-3.5 h-3.5 text-violet-400" />
         <span>拆块</span>
-      </button>
+      </Button>
 
-      <div className="w-[1px] h-4 bg-border mx-1" />
+      <Separator orientation="vertical" className="mx-1" />
 
       <button
         type="button"

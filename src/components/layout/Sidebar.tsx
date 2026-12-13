@@ -14,13 +14,30 @@ import {
   Database,
   FlaskConical,
 } from 'lucide-react'
-import { useAppStore } from '../../store/useAppStore'
-import { Button } from '../ui/button'
+import { useAppStore, type ActiveView } from '../../store/useAppStore'
+import { Badge, Button, Separator } from '@/components/ui'
 
 interface SidebarProps {
   onCreateDocument?: () => void
   onDeleteDocument?: (id: string) => void
 }
+
+const NAV_ITEMS: {
+  id: ActiveView
+  label: string
+  testId: string
+  icon: React.ComponentType<{ className?: string }>
+  iconClass: string
+}[] = [
+  { id: 'home', label: '主页', testId: 'nav-home', icon: Home, iconClass: 'text-emerald-500' },
+  { id: 'tiptap', label: 'TipTap 编辑器', testId: 'nav-tiptap', icon: PenTool, iconClass: 'text-violet-500' },
+  { id: 'gallery', label: '相册', testId: 'nav-gallery', icon: Image, iconClass: 'text-pink-500' },
+  { id: 'tags', label: '标签管理', testId: 'nav-tags', icon: Tag, iconClass: 'text-yellow-500' },
+  { id: 'search', label: '检索与查询', testId: 'nav-search', icon: Search, iconClass: 'text-purple-500' },
+  { id: 'database', label: '数据库', testId: 'nav-database', icon: Database, iconClass: 'text-cyan-500' },
+  { id: 'test', label: '测试', testId: 'nav-test', icon: FlaskConical, iconClass: 'text-orange-500' },
+  { id: 'trash', label: '回收站', testId: 'nav-trash', icon: Trash2, iconClass: 'text-rose-500' },
+]
 
 export const Sidebar: React.FC<SidebarProps> = ({ onCreateDocument, onDeleteDocument }) => {
   const {
@@ -61,112 +78,25 @@ export const Sidebar: React.FC<SidebarProps> = ({ onCreateDocument, onDeleteDocu
 
       {/* Main Views Navigation */}
       <div className="p-3 space-y-1">
-        {/* 1. 主页 */}
-        <button
-          onClick={() => setActiveView('home')}
-          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-sm font-medium transition-colors ${activeView === 'home'
-            ? 'bg-accent text-accent-foreground font-semibold'
-            : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
+        {NAV_ITEMS.map(({ id, label, testId, icon: Icon, iconClass }) => (
+          <Button
+            key={id}
+            variant="ghost"
+            onClick={() => setActiveView(id)}
+            className={`w-full justify-start gap-2.5 px-3 py-2 h-auto text-sm font-medium ${
+              activeView === id
+                ? 'bg-accent text-accent-foreground font-semibold'
+                : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
             }`}
-          data-testid="nav-home"
-        >
-          <Home className="w-4 h-4 text-emerald-500" />
-          <span>主页</span>
-        </button>
-
-        {/* 2. tiptapeditor */}
-        <button
-          onClick={() => setActiveView('tiptap')}
-          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-sm font-medium transition-colors ${activeView === 'tiptap'
-            ? 'bg-accent text-accent-foreground font-semibold'
-            : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
-            }`}
-          data-testid="nav-tiptap"
-        >
-          <PenTool className="w-4 h-4 text-violet-500" />
-          <span>TipTap 编辑器</span>
-        </button>
-
-        {/* 3. 相册 */}
-        <button
-          onClick={() => setActiveView('gallery')}
-          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-sm font-medium transition-colors ${activeView === 'gallery'
-            ? 'bg-accent text-accent-foreground font-semibold'
-            : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
-            }`}
-          data-testid="nav-gallery"
-        >
-          <Image className="w-4 h-4 text-pink-500" />
-          <span>相册</span>
-        </button>
-
-        {/* 4. 标签 */}
-        <button
-          onClick={() => setActiveView('tags')}
-          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-sm font-medium transition-colors ${activeView === 'tags'
-            ? 'bg-accent text-accent-foreground font-semibold'
-            : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
-            }`}
-          data-testid="nav-tags"
-        >
-          <Tag className="w-4 h-4 text-yellow-500" />
-          <span>标签管理</span>
-        </button>
-
-        {/* 5. 检索 */}
-        <button
-          onClick={() => setActiveView('search')}
-          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-sm font-medium transition-colors ${activeView === 'search'
-            ? 'bg-accent text-accent-foreground font-semibold'
-            : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
-            }`}
-          data-testid="nav-search"
-        >
-          <Search className="w-4 h-4 text-purple-500" />
-          <span>检索与查询</span>
-        </button>
-
-        {/* 6. 数据库 */}
-        <button
-          onClick={() => setActiveView('database')}
-          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-sm font-medium transition-colors ${activeView === 'database'
-            ? 'bg-accent text-accent-foreground font-semibold'
-            : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
-            }`}
-          data-testid="nav-database"
-        >
-          <Database className="w-4 h-4 text-cyan-500" />
-          <span>数据库</span>
-        </button>
-
-        {/* 7. 测试 */}
-        <button
-          onClick={() => setActiveView('test')}
-          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-sm font-medium transition-colors ${activeView === 'test'
-            ? 'bg-accent text-accent-foreground font-semibold'
-            : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
-            }`}
-          data-testid="nav-test"
-        >
-          <FlaskConical className="w-4 h-4 text-orange-500" />
-          <span>测试</span>
-        </button>
-
-        {/* 8. 回收站 */}
-        <button
-          onClick={() => setActiveView('trash')}
-          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-sm font-medium transition-colors ${activeView === 'trash'
-            ? 'bg-accent text-accent-foreground font-semibold'
-            : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
-            }`}
-          data-testid="nav-trash"
-        >
-          <Trash2 className="w-4 h-4 text-rose-500" />
-          <span>回收站</span>
-        </button>
+            data-testid={testId}
+          >
+            <Icon className={`w-4 h-4 ${iconClass}`} />
+            <span>{label}</span>
+          </Button>
+        ))}
       </div>
 
-      <div className="border-t border-border my-1" />
+      <Separator className="my-1" />
 
       {/* Document Section */}
       <div className="flex-1 overflow-y-auto px-3 py-2">
@@ -227,7 +157,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ onCreateDocument, onDeleteDocu
       <div className="p-3 border-t border-border text-[11px] text-muted-foreground flex justify-between items-center min-w-[16rem]">
         <div className="flex items-center gap-2">
           <span>Local-First SQLite</span>
-          <span className="px-1.5 py-0.5 bg-muted rounded text-[10px]">v0.1</span>
+          <Badge variant="muted" size="sm">v0.1</Badge>
         </div>
         <Button
           variant="ghost"

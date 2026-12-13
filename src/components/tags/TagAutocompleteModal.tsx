@@ -1,6 +1,15 @@
 import React, { useState, useRef, useEffect } from 'react'
-import { Plus, Tag as TagIcon, X, Zap } from 'lucide-react'
+import { Plus, Tag as TagIcon, Zap } from 'lucide-react'
 import type { Tag, TagPreset } from '../../types/domain'
+import {
+  Badge,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  Input,
+} from '@/components/ui'
 
 interface TagAutocompleteModalProps {
   existingTags: Tag[]
@@ -23,16 +32,10 @@ export const TagAutocompleteModal: React.FC<TagAutocompleteModalProps> = ({
 }) => {
   const [query, setQuery] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
-  const modalRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     inputRef.current?.focus()
-    function handleKeyDown(e: KeyboardEvent) {
-      if (e.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [onClose])
+  }, [])
 
   const cleanQuery = query.trim().toLowerCase().replace(/^#/, '')
 
@@ -55,29 +58,25 @@ export const TagAutocompleteModal: React.FC<TagAutocompleteModalProps> = ({
   )
 
   return (
-    <div className="fixed inset-0 z-50 bg-background/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-100">
-      <div
-        ref={modalRef}
-        className="w-full max-w-sm bg-popover text-popover-foreground border border-border shadow-2xl rounded-xl p-3 space-y-3"
-      >
-        <div className="flex items-center justify-between border-b border-border pb-2 px-1">
-          <div className="flex items-center gap-1.5 font-semibold text-xs text-foreground">
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="max-w-sm bg-popover text-popover-foreground p-3 gap-3">
+        <DialogHeader className="border-b border-border pb-2 px-1">
+          <DialogTitle className="flex items-center gap-1.5 text-xs">
             <TagIcon className="w-3.5 h-3.5 text-blue-500" />
             <span>选择或新建标签 / 快捷标签</span>
-          </div>
-          <button onClick={onClose} className="text-muted-foreground hover:text-foreground">
-            <X className="w-4 h-4" />
-          </button>
-        </div>
+          </DialogTitle>
+          <DialogDescription className="sr-only">搜索或新建标签及快捷预设</DialogDescription>
+        </DialogHeader>
 
         {/* Search input */}
-        <input
+        <Input
           ref={inputRef}
           type="text"
+          variant="muted"
+          inputSize="sm"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder="搜索标签或快捷别名 (如 3v, 维吉尔)..."
-          className="w-full bg-muted/50 border border-input rounded-md px-3 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
         />
 
         {/* List */}
@@ -110,12 +109,14 @@ export const TagAutocompleteModal: React.FC<TagAutocompleteModalProps> = ({
                     </div>
                     <div className="flex items-center gap-1 flex-wrap shrink-0">
                       {Object.entries(p.preset_values).map(([propId, val]) => (
-                        <span
+                        <Badge
                           key={propId}
-                          className="text-[10px] bg-muted/80 px-1.5 py-0.5 rounded text-muted-foreground font-mono"
+                          variant="muted"
+                          size="sm"
+                          className="font-mono"
                         >
                           {typeof val === 'object' ? JSON.stringify(val) : String(val)}
-                        </span>
+                        </Badge>
                       ))}
                     </div>
                   </button>
@@ -140,16 +141,15 @@ export const TagAutocompleteModal: React.FC<TagAutocompleteModalProps> = ({
                     onSelectTag(t)
                     onClose()
                   }}
-                  className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded text-xs transition-colors text-left ${
-                    isApplied ? 'bg-blue-500/10 text-blue-500 font-medium' : 'hover:bg-accent'
-                  }`}
+                  className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded text-xs transition-colors text-left ${isApplied ? 'bg-blue-500/10 text-blue-500 font-medium' : 'hover:bg-accent'
+                    }`}
                   data-testid={`select-tag-${t.id}`}
                 >
                   <div className="flex items-center gap-2">
                     <span>{t.icon || '🏷️'}</span>
                     <span>{t.name}</span>
                   </div>
-                  {isApplied && <span className="text-[10px] text-blue-500">已添加</span>}
+                  {isApplied && <Badge variant="info" size="sm">已添加</Badge>}
                 </button>
               )
             })}
@@ -174,7 +174,7 @@ export const TagAutocompleteModal: React.FC<TagAutocompleteModalProps> = ({
             </div>
           )}
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }

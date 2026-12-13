@@ -10,7 +10,7 @@ import { HomeView } from './views/HomeView'
 import { TiptapEditorView } from './views/TiptapEditorView'
 import { GalleryView } from './views/GalleryView'
 import { DatabaseView } from './views/DatabaseView'
-import { TestView } from './views/TestView'
+import { TestView } from './views/test_editor/TestView'
 import { useAppStore } from './store/useAppStore'
 import { getDatabaseService, type AppRepositories } from './db/database-service'
 
@@ -115,12 +115,9 @@ export default function App() {
       <div data-testid="app-shell" className="min-h-screen bg-background flex flex-col items-center justify-center p-6 text-center">
         <div className="text-destructive font-semibold mb-2">数据库初始化失败</div>
         <div className="text-muted-foreground text-sm max-w-md mb-4">{initError}</div>
-        <button
-          className="px-4 py-2 bg-primary text-primary-foreground rounded text-sm hover:opacity-90"
-          onClick={() => window.location.reload()}
-        >
+        <Button size="sm" onClick={() => window.location.reload()}>
           刷新重试
-        </button>
+        </Button>
       </div>
     )
   }
@@ -139,13 +136,13 @@ export default function App() {
 
         <main className="flex-1 overflow-y-auto">
           {activeView === 'home' && (
-            <div data-testid="view-home" className="max-w-7xl mx-auto py-8 px-6">
+            <div data-testid="view-home" className="max-w-[86rem] mx-auto py-8 px-6">
               <HomeView onNavigate={(view) => setActiveView(view)} />
             </div>
           )}
 
           {activeView === 'tiptap' && (
-            <div data-testid="view-tiptap" className="max-w-7xl mx-auto py-8 px-6">
+            <div data-testid="view-tiptap" className="max-w-[86rem] mx-auto py-8 px-6">
               <TiptapEditorView
                 documentId={activeDocumentId || (documents[0]?.id ?? 'doc_default')}
                 documentTitle={activeDoc?.title || (documents[0]?.title ?? 'TipTap 编辑器测试')}
@@ -161,25 +158,25 @@ export default function App() {
           )}
 
           {activeView === 'gallery' && (
-            <div data-testid="view-gallery" className="max-w-7xl mx-auto py-8 px-6">
+            <div data-testid="view-gallery" className="max-w-[86rem] mx-auto py-8 px-6">
               <GalleryView />
             </div>
           )}
 
           {activeView === 'database' && (
-            <div data-testid="view-database" className="max-w-7xl mx-auto py-8 px-6">
+            <div data-testid="view-database" className="max-w-[86rem] mx-auto py-8 px-6">
               <DatabaseView />
             </div>
           )}
 
           {activeView === 'test' && (
-            <div data-testid="view-test" className="max-w-7xl mx-auto py-8 px-6">
+            <div data-testid="view-test" className="max-w-[86rem] mx-auto py-8 px-6">
               <TestView />
             </div>
           )}
 
           {activeView === 'editor' && activeDocumentId && repos && (
-            <div data-testid="view-editor" className="max-w-7xl mx-auto py-8 px-6">
+            <div data-testid="view-editor" className="max-w-[86rem] mx-auto py-8 px-6">
               <TiptapEditorView
                 key={activeDocumentId}
                 documentId={activeDocumentId}
@@ -208,7 +205,7 @@ export default function App() {
           )}
 
           {activeView === 'tags' && repos && (
-            <div data-testid="view-tags" className="max-w-5xl mx-auto py-8 px-6">
+            <div data-testid="view-tags" className="max-w-[86rem] mx-auto py-8 px-6">
               <TagManagerView
                 tagRepo={repos.tagRepo}
                 onSelectTagForQuery={() => setActiveView('search')}
@@ -217,7 +214,7 @@ export default function App() {
           )}
 
           {activeView === 'search' && repos && (
-            <div data-testid="view-search" className="max-w-7xl mx-auto py-8 px-6">
+            <div data-testid="view-search" className="max-w-[86rem] mx-auto py-8 px-6">
               <QuerySearchView
                 queryRepo={repos.queryRepo}
                 tagRepo={repos.tagRepo}
@@ -227,7 +224,7 @@ export default function App() {
           )}
 
           {activeView === 'trash' && repos && (
-            <div data-testid="view-trash" className="max-w-7xl mx-auto py-8 px-6">
+            <div data-testid="view-trash" className="max-w-[86rem] mx-auto py-8 px-6">
               <TrashView
                 docRepo={repos.docRepo}
                 tagRepo={repos.tagRepo}

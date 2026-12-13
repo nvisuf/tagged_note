@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react'
 import { Share2, ArrowRight, Trash2 } from 'lucide-react'
-import { Button } from '../../components/ui/button'
+import { Badge, Button, Input, Select } from '@/components/ui'
 import type { Tag, TagRelation } from '../../types/domain'
 
 export interface TagRelationsSectionProps {
@@ -69,31 +69,31 @@ export const TagRelationsSection: React.FC<TagRelationsSectionProps> = ({
 
       <div className="p-3 bg-muted/30 border border-border rounded-lg space-y-3">
         <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
-          <input
+          <Input
             type="text"
+            inputSize="sm"
             value={newRelName}
             onChange={(e) => setNewRelName(e.target.value)}
             placeholder="关系名称 (如: 弟弟, 宿敌)..."
-            className="h-8 px-2.5 bg-background border border-input rounded text-xs focus:outline-none focus:ring-1 focus:ring-primary"
           />
-          <input
+          <Input
             type="text"
+            inputSize="sm"
             value={newRelInverse}
             onChange={(e) => setNewRelInverse(e.target.value)}
             placeholder="反向关系 (如: 哥哥)..."
-            className="h-8 px-2.5 bg-background border border-input rounded text-xs focus:outline-none focus:ring-1 focus:ring-primary"
           />
-          <select
+          <Select
+            selectSize="sm"
             value={newRelTargetId}
             onChange={(e) => setNewRelTargetId(e.target.value)}
-            className="h-8 px-2 bg-background border border-input rounded text-xs focus:outline-none"
           >
             {otherTags.map((t) => (
               <option key={t.id} value={t.id}>
                 ➔ 目标标签: {t.name}
               </option>
             ))}
-          </select>
+          </Select>
           <Button size="sm" onClick={handleAdd} className="h-8 text-xs">
             添加关系连线
           </Button>
@@ -128,9 +128,9 @@ export const TagRelationsSection: React.FC<TagRelationsSectionProps> = ({
                 >
                   <div className="flex items-center gap-2">
                     <span className="font-semibold text-emerald-500">{selectedTag.name}</span>
-                    <span className="px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-500 font-medium text-[11px] border border-emerald-500/20">
+                    <Badge variant="success" size="pill" className="text-[11px] border-emerald-500/20">
                       {r.relation_name}
-                    </span>
+                    </Badge>
                     <ArrowRight className="w-3.5 h-3.5 text-muted-foreground" />
                     <span className="font-semibold text-foreground">
                       {targetTag?.name || r.target_tag_id}

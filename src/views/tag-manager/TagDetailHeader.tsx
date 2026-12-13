@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react'
 import { Layers, GitMerge, ArrowDownToDot, Trash2, Plus, X, Search } from 'lucide-react'
-import { Button } from '../../components/ui/button'
+import { Badge, Button, Input } from '@/components/ui'
 import type { Tag } from '../../types/domain'
 import type { TagRepository } from '../../db/repositories/tag-repo'
 
@@ -73,13 +73,15 @@ export const TagDetailHeader: React.FC<TagDetailHeaderProps> = ({
               >
                 <span className="font-medium shrink-0">别名:</span>
                 {selectedTag.aliases.map((alias) => (
-                  <span
+                  <Badge
                     key={alias}
+                    variant="outline"
+                    size="sm"
                     data-testid={`tag-alias-chip-${alias}`}
-                    className="px-1.5 py-0.5 bg-muted/80 rounded border border-border text-foreground font-normal shrink-0"
+                    className="bg-muted/80 font-normal shrink-0"
                   >
                     {alias}
-                  </span>
+                  </Badge>
                 ))}
               </div>
             )}
@@ -234,14 +236,15 @@ export const TagDetailHeader: React.FC<TagDetailHeaderProps> = ({
               </div>
 
               <div className="relative">
-                <input
+                <Input
                   type="text"
                   autoFocus
+                  inputSize="xs"
                   value={parentSearchText}
                   onChange={(e) => setParentSearchText(e.target.value)}
                   placeholder="搜索父标签..."
                   data-testid="parent-tag-search-input"
-                  className="w-full text-xs px-2 py-1 pl-6 bg-background border border-border rounded focus:outline-none focus:ring-1 focus:ring-primary"
+                  className="pl-6"
                 />
                 <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-1.5 top-1.5" />
               </div>

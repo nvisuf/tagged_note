@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react'
 import { Link2, Plus, Edit2, Unlink, Trash2, Check, X } from 'lucide-react'
-import { Button } from '../../components/ui/button'
+import { Badge, Button, Input, Select } from '@/components/ui'
 import type { Tag, TagProperty, Property, TagPreset, PropertyType, PropertyOptionsConfig } from '../../types/domain'
 import { parseOptionsConfig } from '../../types/domain'
 import { PropertyOptionsEditor } from '../../components/schema/PropertyOptionsEditor'
@@ -112,10 +112,11 @@ export const TagPropertiesSection: React.FC<TagPropertiesSectionProps> = ({
           </div>
           {unattachedProps.length > 0 ? (
             <div className="flex items-center gap-2">
-              <select
+              <Select
+                selectSize="sm"
                 value={selectedReusePropId}
                 onChange={(e) => setSelectedReusePropId(e.target.value)}
-                className="flex-1 h-8 px-2 bg-background border border-input rounded text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+                className="flex-1"
                 data-testid="reuse-property-select"
               >
                 <option value="">-- 选择要复用的已有属性 --</option>
@@ -124,7 +125,7 @@ export const TagPropertiesSection: React.FC<TagPropertiesSectionProps> = ({
                     {p.name} ({p.type})
                   </option>
                 ))}
-              </select>
+              </Select>
               <Button
                 size="sm"
                 onClick={handleAttach}
@@ -163,17 +164,19 @@ export const TagPropertiesSection: React.FC<TagPropertiesSectionProps> = ({
             <span>新建属性并挂载</span>
           </div>
           <div className="flex items-center gap-2">
-            <input
+            <Input
               type="text"
+              inputSize="sm"
               value={newPropName}
               onChange={(e) => setNewPropName(e.target.value)}
               placeholder="新属性名称 (如: 武器, 阵营, 阶段)..."
-              className="flex-1 h-8 px-2.5 bg-background border border-input rounded text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+              className="flex-1"
             />
-            <select
+            <Select
+              selectSize="sm"
               value={newPropType}
               onChange={(e) => setNewPropType(e.target.value as PropertyType)}
-              className="h-8 px-2 bg-background border border-input rounded text-xs focus:outline-none"
+              className="w-auto px-2"
               data-testid="new-prop-type-select"
             >
               <option value="text">文本 (Text)</option>
@@ -182,7 +185,7 @@ export const TagPropertiesSection: React.FC<TagPropertiesSectionProps> = ({
               <option value="select">下拉单选 (Select)</option>
               <option value="multi_select">下拉多选 (Multi-Select)</option>
               <option value="tag_ref">引用 Tag (Relation)</option>
-            </select>
+            </Select>
             <Button size="sm" onClick={handleAdd} className="h-8 text-xs">
               添加属性
             </Button>
@@ -223,19 +226,23 @@ export const TagPropertiesSection: React.FC<TagPropertiesSectionProps> = ({
                     className="space-y-2.5 p-3 bg-background border border-primary/50 rounded-lg text-xs animate-in fade-in duration-100"
                   >
                     <div className="flex items-center gap-2">
-                      <input
+                      <Input
                         type="text"
+                        variant="muted"
+                        inputSize="xs"
                         value={editingPropName}
                         onChange={(e) => setEditingPropName(e.target.value)}
-                        className="flex-1 h-7 px-2 bg-muted/40 border border-input rounded text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+                        className="flex-1"
                         placeholder="属性名称"
                         autoFocus
                         data-testid={`edit-prop-name-${p.id}`}
                       />
-                      <select
+                      <Select
+                        variant="muted"
+                        selectSize="xs"
                         value={editingPropType}
                         onChange={(e) => setEditingPropType(e.target.value as PropertyType)}
-                        className="h-7 px-2 bg-muted/40 border border-input rounded text-xs focus:outline-none"
+                        className="w-auto"
                         data-testid={`edit-prop-type-${p.id}`}
                       >
                         <option value="text">文本 (Text)</option>
@@ -244,7 +251,7 @@ export const TagPropertiesSection: React.FC<TagPropertiesSectionProps> = ({
                         <option value="select">下拉单选 (Select)</option>
                         <option value="multi_select">下拉多选 (Multi-Select)</option>
                         <option value="tag_ref">引用 Tag (Relation)</option>
-                      </select>
+                      </Select>
                       <Button
                         size="sm"
                         onClick={() => handleSaveEdit(p.id)}
@@ -284,9 +291,9 @@ export const TagPropertiesSection: React.FC<TagPropertiesSectionProps> = ({
                 >
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="font-medium text-foreground">{p.name}</span>
-                    <span className="px-1.5 py-0.5 rounded bg-muted text-[10px] text-muted-foreground font-mono">
+                    <Badge variant="muted" size="sm" className="font-mono">
                       {p.type}
-                    </span>
+                    </Badge>
                     {parsedConfig && parsedConfig.options.length > 0 && (
                       <div className="flex items-center gap-1 flex-wrap">
                         {parsedConfig.options.slice(0, 4).map((opt) => (

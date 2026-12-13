@@ -3,6 +3,7 @@ import { X, ExternalLink, Zap, Tag as TagIcon, Trash2 } from 'lucide-react'
 import type { Tag, TagProperty, BlockTagValue, TagPreset } from '../../types/domain'
 import { parseOptionsConfig } from '../../types/domain'
 import { useAppStore } from '../../store/useAppStore'
+import { Badge, Input, Select } from '@/components/ui'
 
 interface TagPropertyPopoverProps {
   tag: Tag
@@ -70,8 +71,10 @@ const UnifiedTagPicker: React.FC<UnifiedTagPickerProps> = ({
   return (
     <div ref={containerRef} className="relative">
       <div className="relative flex items-center">
-        <input
+        <Input
           type="text"
+          variant="muted"
+          inputSize="xs"
           value={query}
           onChange={(e) => {
             setQuery(e.target.value)
@@ -79,7 +82,6 @@ const UnifiedTagPicker: React.FC<UnifiedTagPickerProps> = ({
           }}
           onFocus={() => setIsOpen(true)}
           placeholder="输入 # 或搜索标签/快捷预设..."
-          className="w-full bg-muted/50 border border-input rounded px-2.5 py-1 text-xs focus:outline-none focus:ring-1 focus:ring-primary"
           data-testid={`tag-ref-input-${propertyId}`}
         />
       </div>
@@ -124,9 +126,9 @@ const UnifiedTagPicker: React.FC<UnifiedTagPickerProps> = ({
                             </span>
                           )}
                         </span>
-                        <span className="text-[10px] px-1.5 py-0.2 rounded bg-amber-500/10 text-amber-500 font-mono shrink-0">
+                        <Badge variant="warning" size="sm" className="font-mono shrink-0">
                           PRESET
-                        </span>
+                        </Badge>
                       </button>
                     )
                   })}
@@ -218,9 +220,9 @@ export const TagPropertyPopover: React.FC<TagPropertyPopoverProps> = ({
         <div className="flex items-center gap-1.5 font-semibold text-foreground">
           {tag.icon && <span>{tag.icon}</span>}
           <span>{tag.name}</span>
-          <span className="text-[10px] text-muted-foreground font-mono bg-muted px-1.5 py-0.5 rounded">
+          <Badge variant="muted" size="sm" className="font-mono">
             {tag.id}
-          </span>
+          </Badge>
         </div>
         <div className="flex items-center gap-1">
           <button
@@ -292,8 +294,10 @@ export const TagPropertyPopover: React.FC<TagPropertyPopoverProps> = ({
 
                 {prop.type === 'range' ? (
                   <div className="flex items-center gap-1.5">
-                    <input
+                    <Input
                       type="number"
+                      variant="muted"
+                      inputSize="xs"
                       placeholder="Min"
                       defaultValue={currentVal?.val_num_min ?? ''}
                       onChange={(e) => {
@@ -310,11 +314,13 @@ export const TagPropertyPopover: React.FC<TagPropertyPopoverProps> = ({
                           )
                         }
                       }}
-                      className="w-1/2 bg-muted/50 border border-input rounded px-2 py-1 text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+                      className="w-1/2"
                     />
                     <span className="text-muted-foreground">-</span>
-                    <input
+                    <Input
                       type="number"
+                      variant="muted"
+                      inputSize="xs"
                       placeholder="Max"
                       defaultValue={currentVal?.val_num_max ?? ''}
                       onChange={(e) => {
@@ -331,12 +337,14 @@ export const TagPropertyPopover: React.FC<TagPropertyPopoverProps> = ({
                           )
                         }
                       }}
-                      className="w-1/2 bg-muted/50 border border-input rounded px-2 py-1 text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+                      className="w-1/2"
                     />
                   </div>
                 ) : prop.type === 'number' ? (
-                  <input
+                  <Input
                     type="number"
+                    variant="muted"
+                    inputSize="xs"
                     defaultValue={parsed !== '' && parsed !== null ? parsed : ''}
                     onChange={(e) => {
                       if (!e.target.value.trim()) {
@@ -346,7 +354,6 @@ export const TagPropertyPopover: React.FC<TagPropertyPopoverProps> = ({
                       const num = parseFloat(e.target.value)
                       onUpdateValue(prop.id, num, num, num)
                     }}
-                    className="w-full bg-muted/50 border border-input rounded px-2 py-1 text-xs focus:outline-none focus:ring-1 focus:ring-primary"
                   />
                 ) : (prop.type === 'select' || prop.type === 'multi_select') ? (
                   (() => {
@@ -356,27 +363,29 @@ export const TagPropertyPopover: React.FC<TagPropertyPopoverProps> = ({
 
                     if (optConfig.options.length === 0) {
                       return (
-                        <input
+                        <Input
                           type="text"
+                          variant="muted"
+                          inputSize="xs"
                           defaultValue={typeof parsed === 'string' ? parsed : ''}
                           onChange={(e) => {
                             const val = e.target.value.trim() ? e.target.value : null
                             onUpdateValue(prop.id, val, undefined, undefined)
                           }}
                           placeholder="暂未配置选项，可直接输入文本..."
-                          className="w-full bg-muted/50 border border-input rounded px-2 py-1 text-xs focus:outline-none focus:ring-1 focus:ring-primary"
                         />
                       )
                     }
 
                     return (
-                      <select
+                      <Select
+                        variant="muted"
+                        selectSize="xs"
                         value={selectedVal}
                         onChange={(e) => {
                           const val = e.target.value.trim() ? e.target.value : null
                           onUpdateValue(prop.id, val, undefined, undefined)
                         }}
-                        className="w-full bg-muted/50 border border-input rounded px-2 py-1.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
                         data-testid={`select-prop-${prop.id}`}
                       >
                         <option value="">-- 请选择 --</option>
@@ -389,7 +398,7 @@ export const TagPropertyPopover: React.FC<TagPropertyPopoverProps> = ({
                               : opt.value}
                           </option>
                         ))}
-                      </select>
+                      </Select>
                     )
                   })()
                 ) : prop.type === 'tag_ref' ? (
@@ -538,15 +547,16 @@ export const TagPropertyPopover: React.FC<TagPropertyPopoverProps> = ({
                     )
                   })()
                 ) : (
-                  <input
+                  <Input
                     type="text"
+                    variant="muted"
+                    inputSize="xs"
                     defaultValue={typeof parsed === 'string' ? parsed : ''}
                     onChange={(e) => {
                       const val = e.target.value.trim() ? e.target.value : null
                       onUpdateValue(prop.id, val, undefined, undefined)
                     }}
                     placeholder="输入属性值..."
-                    className="w-full bg-muted/50 border border-input rounded px-2 py-1 text-xs focus:outline-none focus:ring-1 focus:ring-primary"
                   />
                 )}
               </div>

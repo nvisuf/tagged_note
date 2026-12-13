@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react'
 import { Trash2, RotateCcw, FileText, Tag as TagIcon, AlertTriangle, SlidersHorizontal, Bookmark } from 'lucide-react'
-import { Button } from '../components/ui/button'
+import { Badge, Button, Card } from '@/components/ui'
 import type { Document, Tag, Property, TagPreset } from '../types/domain'
 import type { DocumentRepository } from '../db/repositories/document-repo'
 import type { TagRepository } from '../db/repositories/tag-repo'
@@ -185,9 +185,9 @@ export const TrashView: React.FC<TrashViewProps> = ({
           <div>
             <h1 className="text-xl font-bold text-foreground flex items-center gap-2">
               <span>回收站</span>
-              <span className="text-xs font-normal px-2 py-0.5 rounded-full bg-muted text-muted-foreground">
+              <Badge variant="muted" size="pill" className="font-normal">
                 共 {totalCount} 项
-              </span>
+              </Badge>
             </h1>
             <p className="text-xs text-muted-foreground mt-0.5">
               已删除的文档、标签、属性和快捷标签会保留在此处，可随时恢复；也可以彻底删除以释放空间。
@@ -239,22 +239,20 @@ export const TrashView: React.FC<TrashViewProps> = ({
       <div className="flex items-center gap-2 border-b border-border pb-2 text-xs flex-wrap">
         <button
           onClick={() => setActiveTab('all')}
-          className={`px-3 py-1.5 rounded-md font-medium transition-colors ${
-            activeTab === 'all'
+          className={`px-3 py-1.5 rounded-md font-medium transition-colors ${activeTab === 'all'
               ? 'bg-primary text-primary-foreground font-semibold shadow-sm'
               : 'text-muted-foreground hover:bg-muted hover:text-foreground'
-          }`}
+            }`}
           data-testid="tab-all"
         >
           全部 ({totalCount})
         </button>
         <button
           onClick={() => setActiveTab('documents')}
-          className={`px-3 py-1.5 rounded-md font-medium transition-colors flex items-center gap-1.5 ${
-            activeTab === 'documents'
+          className={`px-3 py-1.5 rounded-md font-medium transition-colors flex items-center gap-1.5 ${activeTab === 'documents'
               ? 'bg-primary text-primary-foreground font-semibold shadow-sm'
               : 'text-muted-foreground hover:bg-muted hover:text-foreground'
-          }`}
+            }`}
           data-testid="tab-documents"
         >
           <FileText className="w-3.5 h-3.5" />
@@ -262,11 +260,10 @@ export const TrashView: React.FC<TrashViewProps> = ({
         </button>
         <button
           onClick={() => setActiveTab('tags')}
-          className={`px-3 py-1.5 rounded-md font-medium transition-colors flex items-center gap-1.5 ${
-            activeTab === 'tags'
+          className={`px-3 py-1.5 rounded-md font-medium transition-colors flex items-center gap-1.5 ${activeTab === 'tags'
               ? 'bg-primary text-primary-foreground font-semibold shadow-sm'
               : 'text-muted-foreground hover:bg-muted hover:text-foreground'
-          }`}
+            }`}
           data-testid="tab-tags"
         >
           <TagIcon className="w-3.5 h-3.5" />
@@ -274,11 +271,10 @@ export const TrashView: React.FC<TrashViewProps> = ({
         </button>
         <button
           onClick={() => setActiveTab('properties')}
-          className={`px-3 py-1.5 rounded-md font-medium transition-colors flex items-center gap-1.5 ${
-            activeTab === 'properties'
+          className={`px-3 py-1.5 rounded-md font-medium transition-colors flex items-center gap-1.5 ${activeTab === 'properties'
               ? 'bg-primary text-primary-foreground font-semibold shadow-sm'
               : 'text-muted-foreground hover:bg-muted hover:text-foreground'
-          }`}
+            }`}
           data-testid="tab-properties"
         >
           <SlidersHorizontal className="w-3.5 h-3.5" />
@@ -286,11 +282,10 @@ export const TrashView: React.FC<TrashViewProps> = ({
         </button>
         <button
           onClick={() => setActiveTab('presets')}
-          className={`px-3 py-1.5 rounded-md font-medium transition-colors flex items-center gap-1.5 ${
-            activeTab === 'presets'
+          className={`px-3 py-1.5 rounded-md font-medium transition-colors flex items-center gap-1.5 ${activeTab === 'presets'
               ? 'bg-primary text-primary-foreground font-semibold shadow-sm'
               : 'text-muted-foreground hover:bg-muted hover:text-foreground'
-          }`}
+            }`}
           data-testid="tab-presets"
         >
           <Bookmark className="w-3.5 h-3.5" />
@@ -318,9 +313,9 @@ export const TrashView: React.FC<TrashViewProps> = ({
               </div>
               <div className="space-y-1.5">
                 {trashedDocs.map((doc) => (
-                  <div
+                  <Card
                     key={doc.id}
-                    className="flex items-center justify-between p-3 bg-card border border-border rounded-xl hover:border-muted-foreground/30 transition-all text-xs"
+                    className="flex items-center justify-between p-3 shadow-none hover:border-muted-foreground/30 transition-all text-xs"
                     data-testid={`trashed-doc-${doc.id}`}
                   >
                     <div className="flex items-center gap-3 min-w-0">
@@ -356,7 +351,7 @@ export const TrashView: React.FC<TrashViewProps> = ({
                         <Trash2 className="w-3 h-3" />
                       </Button>
                     </div>
-                  </div>
+                  </Card>
                 ))}
               </div>
             </div>
@@ -371,9 +366,9 @@ export const TrashView: React.FC<TrashViewProps> = ({
               </div>
               <div className="space-y-1.5">
                 {trashedTags.map((tag) => (
-                  <div
+                  <Card
                     key={tag.id}
-                    className="flex items-center justify-between p-3 bg-card border border-border rounded-xl hover:border-muted-foreground/30 transition-all text-xs"
+                    className="flex items-center justify-between p-3 shadow-none hover:border-muted-foreground/30 transition-all text-xs"
                     data-testid={`trashed-tag-${tag.id}`}
                   >
                     <div className="flex items-center gap-3 min-w-0">
@@ -412,7 +407,7 @@ export const TrashView: React.FC<TrashViewProps> = ({
                         <Trash2 className="w-3 h-3" />
                       </Button>
                     </div>
-                  </div>
+                  </Card>
                 ))}
               </div>
             </div>
@@ -427,9 +422,9 @@ export const TrashView: React.FC<TrashViewProps> = ({
               </div>
               <div className="space-y-1.5">
                 {trashedProps.map((prop) => (
-                  <div
+                  <Card
                     key={prop.id}
-                    className="flex items-center justify-between p-3 bg-card border border-border rounded-xl hover:border-muted-foreground/30 transition-all text-xs"
+                    className="flex items-center justify-between p-3 shadow-none hover:border-muted-foreground/30 transition-all text-xs"
                     data-testid={`trashed-prop-${prop.id}`}
                   >
                     <div className="flex items-center gap-3 min-w-0">
@@ -439,9 +434,9 @@ export const TrashView: React.FC<TrashViewProps> = ({
                       <div className="min-w-0">
                         <div className="font-semibold text-foreground flex items-center gap-2 truncate">
                           <span>{prop.name}</span>
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground font-mono">
+                          <Badge variant="muted" size="sm" className="font-mono">
                             {prop.type}
-                          </span>
+                          </Badge>
                           <span className="text-[10px] text-muted-foreground font-mono">UID: {prop.id}</span>
                         </div>
                         <div className="text-[11px] text-muted-foreground mt-0.5">
@@ -473,7 +468,7 @@ export const TrashView: React.FC<TrashViewProps> = ({
                         <Trash2 className="w-3 h-3" />
                       </Button>
                     </div>
-                  </div>
+                  </Card>
                 ))}
               </div>
             </div>
@@ -488,9 +483,9 @@ export const TrashView: React.FC<TrashViewProps> = ({
               </div>
               <div className="space-y-1.5">
                 {trashedPresets.map((preset) => (
-                  <div
+                  <Card
                     key={preset.id}
-                    className="flex items-center justify-between p-3 bg-card border border-border rounded-xl hover:border-muted-foreground/30 transition-all text-xs"
+                    className="flex items-center justify-between p-3 shadow-none hover:border-muted-foreground/30 transition-all text-xs"
                     data-testid={`trashed-preset-${preset.id}`}
                   >
                     <div className="flex items-center gap-3 min-w-0">
@@ -498,9 +493,9 @@ export const TrashView: React.FC<TrashViewProps> = ({
                       <div className="min-w-0">
                         <div className="font-semibold text-foreground flex items-center gap-2 truncate">
                           <span>{preset.name}</span>
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground">
+                          <Badge variant="muted" size="sm">
                             所属标签: {getTagName(preset.tag_id)}
-                          </span>
+                          </Badge>
                           <span className="text-[10px] text-muted-foreground font-mono">UID: {preset.id}</span>
                         </div>
                         <div className="text-[11px] text-muted-foreground mt-0.5 flex items-center gap-2">
@@ -537,7 +532,7 @@ export const TrashView: React.FC<TrashViewProps> = ({
                         <Trash2 className="w-3 h-3" />
                       </Button>
                     </div>
-                  </div>
+                  </Card>
                 ))}
               </div>
             </div>

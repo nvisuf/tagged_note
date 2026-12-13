@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
 import { Tag as TagIcon, Plus, Trash2, X, Search } from 'lucide-react'
-import { Button } from '../../components/ui/button'
+import { Badge, Button, Card, Input } from '@/components/ui'
 import type { Tag, TagPreset } from '../../types/domain'
 
 export interface TagSidebarListProps {
@@ -52,28 +52,30 @@ export const TagSidebarList: React.FC<TagSidebarListProps> = ({
   }
 
   return (
-    <div className="w-72 bg-card border border-border rounded-xl p-4 flex flex-col shrink-0">
+    <Card className="w-72 p-4 flex flex-col shrink-0 shadow-none">
       <div className="flex items-center justify-between mb-3">
         <div className="flex items-center gap-2 font-semibold text-sm">
           <TagIcon className="w-4 h-4 text-blue-500" />
           <span>标签库 ({tags.length})</span>
         </div>
         {searchQuery && (
-          <span className="text-[10px] text-muted-foreground bg-muted px-1.5 py-0.5 rounded">
+          <Badge variant="muted" size="sm">
             匹配 {filteredTags.length} 项
-          </span>
+          </Badge>
         )}
       </div>
 
       {/* Search tag input */}
       <div className="relative mb-3">
         <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" />
-        <input
+        <Input
           type="text"
+          variant="muted"
+          inputSize="sm"
           value={searchQuery}
           onChange={(e) => onSearchQueryChange(e.target.value)}
           placeholder="搜索标签或快捷预设 (如: 3v, 维吉尔)..."
-          className="w-full h-8 pl-8 pr-7 bg-muted/50 border border-input rounded text-xs text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-1 focus:ring-primary"
+          className="pl-8 pr-7"
           data-testid="tag-search-input"
         />
         {searchQuery && (
@@ -90,19 +92,23 @@ export const TagSidebarList: React.FC<TagSidebarListProps> = ({
 
       {/* Create tag row */}
       <div className="flex items-center gap-1.5 mb-3">
-        <input
+        <Input
           type="text"
+          variant="muted"
+          inputSize="sm"
           value={newTagIcon}
           onChange={(e) => setNewTagIcon(e.target.value)}
-          className="w-9 h-8 text-center bg-muted/60 border border-input rounded text-sm focus:outline-none"
+          className="w-9 px-0 text-center text-sm"
           title="图标表情"
         />
-        <input
+        <Input
           type="text"
+          variant="muted"
+          inputSize="sm"
           value={newTagName}
           onChange={(e) => setNewTagName(e.target.value)}
           placeholder="新标签名称..."
-          className="flex-1 h-8 px-2.5 bg-muted/60 border border-input rounded text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+          className="flex-1"
         />
         <Button size="sm" onClick={handleCreate} className="h-8 px-2.5 text-xs">
           <Plus className="w-3.5 h-3.5" />
@@ -183,7 +189,7 @@ export const TagSidebarList: React.FC<TagSidebarListProps> = ({
           })
         )}
       </div>
-    </div>
+    </Card>
   )
 }
 

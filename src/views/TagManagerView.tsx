@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react'
 import { useAppStore } from '../store/useAppStore'
+import { Card } from '@/components/ui'
 import type { Tag, TagProperty, Property, TagRelation, TagPreset, PropertyType, PropertyOptionsConfig } from '../types/domain'
 import type { TagRepository } from '../db/repositories/tag-repo'
 import {
@@ -291,7 +292,7 @@ export const TagManagerView: React.FC<TagManagerViewProps> = ({ tagRepo, onSelec
       />
 
       {/* Right Column: Selected Tag Schema & Relations */}
-      <div className="flex-1 bg-card border border-border rounded-xl p-6 overflow-y-auto space-y-6">
+      <Card className="flex-1 p-6 overflow-y-auto space-y-6 shadow-none">
         {selectedTag ? (
           <>
             <TagDetailHeader
@@ -348,7 +349,7 @@ export const TagManagerView: React.FC<TagManagerViewProps> = ({ tagRepo, onSelec
             请选择或创建一个标签以管理属性和关系
           </div>
         )}
-      </div>
+      </Card>
 
       {/* Merge Tag Modal */}
       <MergeTagModal

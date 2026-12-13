@@ -1,6 +1,6 @@
 import React from 'react'
 import { Filter, Hash } from 'lucide-react'
-import { Button } from '../ui/button'
+import { Button, Input, Label, Select } from '@/components/ui'
 import type { Tag, TagProperty } from '../../types/domain'
 import { parseOptionsConfig } from '../../types/domain'
 
@@ -49,17 +49,19 @@ export const DynamicPropertyFilterInput: React.FC<DynamicPropertyFilterInputProp
   if (!property) {
     return (
       <div className="col-span-1 md:col-span-2">
-        <label className="block text-[11px] font-medium text-muted-foreground mb-1">
+        <Label variant="muted" className="mb-1">
           文本包含关键词 (选填)
-        </label>
+        </Label>
         <div className="flex gap-2">
-          <input
+          <Input
             type="text"
+            variant="muted"
+            inputSize="sm"
             value={textMatch}
             onChange={(e) => onTextMatchChange(e.target.value)}
             onKeyDown={handleKeyDown}
             placeholder="属性值关键词..."
-            className="flex-1 h-8 px-2.5 bg-muted/40 border border-input rounded text-xs focus:outline-none focus:ring-1 focus:ring-primary text-foreground placeholder:text-muted-foreground"
+            className="flex-1"
             data-testid="text-match-input"
           />
           <Button
@@ -84,9 +86,9 @@ export const DynamicPropertyFilterInput: React.FC<DynamicPropertyFilterInputProp
     return (
       <div className="col-span-1 md:col-span-2 space-y-1.5" data-testid="dynamic-filter-select">
         <div className="flex items-center justify-between">
-          <label className="text-[11px] font-medium text-muted-foreground">
+          <Label variant="muted">
             枚举选项胶囊 ({property.name})
-          </label>
+          </Label>
           <span className="text-[10px] text-muted-foreground/70">
             {selectedOptionVal ? `已选: ${selectedOptionVal}` : '未指定 (查询全部)'}
           </span>
@@ -137,13 +139,15 @@ export const DynamicPropertyFilterInput: React.FC<DynamicPropertyFilterInputProp
             })}
 
             {options.length === 0 && (
-              <input
+              <Input
                 type="text"
+                variant="muted"
+                inputSize="sm"
                 value={textMatch}
                 onChange={(e) => onTextMatchChange(e.target.value)}
                 onKeyDown={handleKeyDown}
                 placeholder="暂无预置选项，输入匹配值..."
-                className="h-8 px-2.5 bg-muted/40 border border-input rounded text-xs focus:outline-none focus:ring-1 focus:ring-primary flex-1 min-w-[140px]"
+                className="flex-1 min-w-[140px]"
                 data-testid="text-match-input"
               />
             )}
@@ -167,74 +171,86 @@ export const DynamicPropertyFilterInput: React.FC<DynamicPropertyFilterInputProp
   if (property.type === 'number' || property.type === 'range') {
     return (
       <div className="col-span-1 md:col-span-2 space-y-1" data-testid="dynamic-filter-number">
-        <label className="block text-[11px] font-medium text-muted-foreground mb-1">
+        <Label variant="muted" className="mb-1">
           数值条件 ({property.name})
-        </label>
+        </Label>
         <div className="flex items-center gap-2">
           {/* Operator Selector */}
-          <select
+          <Select
+            variant="muted"
+            selectSize="sm"
             value={numOp}
             onChange={(e) => onNumOpChange(e.target.value as any)}
-            className="h-8 px-2 bg-muted/40 border border-input rounded text-xs focus:outline-none text-foreground shrink-0"
+            className="w-auto px-2 shrink-0"
             data-testid="num-op-select"
           >
             <option value="between">介于 (Min - Max)</option>
             <option value="gte">&gt;= (大于等于)</option>
             <option value="lte">&lt;= (小于等于)</option>
             <option value="eq">= (精确等于)</option>
-          </select>
+          </Select>
 
           {/* Dynamic input based on operator */}
           {numOp === 'between' ? (
             <div className="flex items-center gap-1.5 flex-1 min-w-0">
-              <input
+              <Input
                 type="number"
+                variant="muted"
+                inputSize="sm"
                 value={numMin}
                 onChange={(e) => onNumMinChange(e.target.value)}
                 onKeyDown={handleKeyDown}
                 placeholder="Min"
-                className="w-1/2 h-8 px-2 bg-muted/40 border border-input rounded text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+                className="w-1/2 px-2"
                 data-testid="num-min-input"
               />
               <span className="text-muted-foreground text-xs">-</span>
-              <input
+              <Input
                 type="number"
+                variant="muted"
+                inputSize="sm"
                 value={numMax}
                 onChange={(e) => onNumMaxChange(e.target.value)}
                 onKeyDown={handleKeyDown}
                 placeholder="Max"
-                className="w-1/2 h-8 px-2 bg-muted/40 border border-input rounded text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+                className="w-1/2 px-2"
                 data-testid="num-max-input"
               />
             </div>
           ) : numOp === 'gte' ? (
-            <input
+            <Input
               type="number"
+              variant="muted"
+              inputSize="sm"
               value={numMin}
               onChange={(e) => onNumMinChange(e.target.value)}
               onKeyDown={handleKeyDown}
               placeholder="&gt;= 最小值 (如 25)"
-              className="flex-1 h-8 px-2.5 bg-muted/40 border border-input rounded text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+              className="flex-1"
               data-testid="num-min-input"
             />
           ) : numOp === 'lte' ? (
-            <input
+            <Input
               type="number"
+              variant="muted"
+              inputSize="sm"
               value={numMax}
               onChange={(e) => onNumMaxChange(e.target.value)}
               onKeyDown={handleKeyDown}
               placeholder="&lt;= 最大值 (如 100)"
-              className="flex-1 h-8 px-2.5 bg-muted/40 border border-input rounded text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+              className="flex-1"
               data-testid="num-max-input"
             />
           ) : (
-            <input
+            <Input
               type="number"
+              variant="muted"
+              inputSize="sm"
               value={numMin}
               onChange={(e) => onNumMinChange(e.target.value)}
               onKeyDown={handleKeyDown}
               placeholder="= 精确数值 (如 100)"
-              className="flex-1 h-8 px-2.5 bg-muted/40 border border-input rounded text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+              className="flex-1"
               data-testid="num-min-input"
             />
           )}
@@ -257,14 +273,16 @@ export const DynamicPropertyFilterInput: React.FC<DynamicPropertyFilterInputProp
   if (property.type === 'tag_ref') {
     return (
       <div className="col-span-1 md:col-span-2 space-y-1" data-testid="dynamic-filter-tag-ref">
-        <label className="block text-[11px] font-medium text-muted-foreground mb-1">
+        <Label variant="muted" className="mb-1">
           关联目标标签 ({property.name})
-        </label>
+        </Label>
         <div className="flex gap-2">
-          <select
+          <Select
+            variant="muted"
+            selectSize="sm"
             value={selectedRefTagId}
             onChange={(e) => onRefTagIdChange(e.target.value)}
-            className="flex-1 h-8 px-2.5 bg-muted/40 border border-input rounded text-xs focus:outline-none text-foreground"
+            className="flex-1"
             data-testid="tag-ref-select"
           >
             <option value="">-- 全部关联标签 (未指定) --</option>
@@ -273,7 +291,7 @@ export const DynamicPropertyFilterInput: React.FC<DynamicPropertyFilterInputProp
                 {t.icon || '🏷️'} {t.name}
               </option>
             ))}
-          </select>
+          </Select>
           <Button
             size="sm"
             onClick={onQuery}
@@ -291,17 +309,19 @@ export const DynamicPropertyFilterInput: React.FC<DynamicPropertyFilterInputProp
   // 5. Default Text Property
   return (
     <div className="col-span-1 md:col-span-2 space-y-1" data-testid="dynamic-filter-text">
-      <label className="block text-[11px] font-medium text-muted-foreground mb-1">
+      <Label variant="muted" className="mb-1">
         包含文本关键词 ({property.name})
-      </label>
+      </Label>
       <div className="flex gap-2">
-        <input
+        <Input
           type="text"
+          variant="muted"
+          inputSize="sm"
           value={textMatch}
           onChange={(e) => onTextMatchChange(e.target.value)}
           onKeyDown={handleKeyDown}
           placeholder="包含文本关键词..."
-          className="flex-1 h-8 px-2.5 bg-muted/40 border border-input rounded text-xs focus:outline-none focus:ring-1 focus:ring-primary text-foreground"
+          className="flex-1"
           data-testid="text-match-input"
         />
         <Button

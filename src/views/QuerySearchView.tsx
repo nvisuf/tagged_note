@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { Search, Layers, FileText, ArrowRight, Tag as TagIcon, Bookmark, X } from 'lucide-react'
-import { Button } from '../components/ui/button'
+import { Badge, Button, Card, Input, Label, Select } from '@/components/ui'
 import { DynamicPropertyFilterInput } from '../components/query/DynamicPropertyFilterInput'
 import type { Block, Tag, TagProperty, TagPreset } from '../types/domain'
 import type { QueryRepository } from '../db/repositories/query-repo'
@@ -247,7 +247,7 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
   return (
     <div className="space-y-6">
       {/* Header and Mode Selector */}
-      <div className="bg-card border border-border rounded-xl p-5 shadow-sm space-y-4">
+      <Card className="p-5 space-y-4">
         <div className="flex items-center justify-between border-b border-border pb-3">
           <div className="flex items-center gap-2 font-bold text-base text-foreground">
             <Search className="w-5 h-5 text-purple-500" />
@@ -285,13 +285,14 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
           <div className="flex items-center gap-2">
             <div className="relative flex-1">
               <Search className="w-4 h-4 absolute left-3 top-2.5 text-muted-foreground" />
-              <input
+              <Input
                 type="text"
+                variant="muted"
                 value={keyword}
                 onChange={(e) => setKeyword(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && handleFtsSearch()}
                 placeholder="输入关键字进行秒级全文检索（如：维吉尔、阎魔刀、连招）..."
-                className="w-full h-9 pl-9 pr-3 bg-muted/40 border border-input rounded-lg text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                className="pl-9 pr-3 rounded-lg text-xs"
                 data-testid="fts-search-input"
               />
             </div>
@@ -307,13 +308,15 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-4 gap-2.5">
               {/* Target Tag / Preset Search Box */}
               <div className="relative" ref={targetDropdownRef}>
-                <label className="block text-[11px] font-medium text-muted-foreground mb-1">
+                <Label variant="muted" className="mb-1">
                   目标标签 / 快捷标签 (Preset)
-                </label>
+                </Label>
 
                 <div className="relative flex items-center">
-                  <input
+                  <Input
                     type="text"
+                    variant="muted"
+                    inputSize="sm"
                     value={targetSearchQuery}
                     onChange={(e) => {
                       setTargetSearchQuery(e.target.value)
@@ -321,7 +324,7 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
                     }}
                     onFocus={() => setIsTargetDropdownOpen(true)}
                     placeholder="搜索标签或快捷标签 (Preset)..."
-                    className="w-full h-8 pl-7 pr-7 bg-muted/40 border border-input rounded text-xs focus:outline-none focus:ring-1 focus:ring-primary text-foreground placeholder:text-muted-foreground"
+                    className="pl-7 pr-7"
                     data-testid="target-tag-search-input"
                   />
                   <div className="absolute left-2 top-2 text-muted-foreground pointer-events-none">
@@ -490,11 +493,12 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
 
               {/* Filter Property Select */}
               <div>
-                <label className="block text-[11px] font-medium text-muted-foreground mb-1">过滤属性</label>
-                <select
+                <Label variant="muted" className="mb-1">过滤属性</Label>
+                <Select
+                  variant="muted"
+                  selectSize="sm"
                   value={selectedPropId}
                   onChange={(e) => handlePropChange(e.target.value)}
-                  className="w-full h-8 px-2.5 bg-muted/40 border border-input rounded text-xs focus:outline-none"
                   data-testid="filter-property-select"
                 >
                   <option value="">全部属性</option>
@@ -503,7 +507,7 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
                       {p.name} ({p.type})
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
 
               {/* Dynamic Property Filter Input */}
@@ -527,7 +531,7 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
             </div>
           </div>
         )}
-      </div>
+      </Card>
 
       {/* Results List */}
       <div className="space-y-3">
@@ -537,20 +541,21 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
         </div>
 
         {results.length === 0 ? (
-          <div className="bg-card border border-border rounded-xl p-12 text-center text-sm text-muted-foreground">
+          <Card className="p-12 text-center text-sm text-muted-foreground shadow-none">
             <Layers className="w-8 h-8 mx-auto mb-2 opacity-40" />
             <p>输入搜索词或设置属性过滤条件后点击查询</p>
-          </div>
+          </Card>
         ) : (
           <div className="space-y-2">
             {results.map((b) => {
               const blockTags = tagRepo.getBlockTags(b.id)
 
               return (
-                <div
+                <Card
                   key={b.id}
+                  variant="interactive"
                   onClick={() => onNavigateToDocument(b.document_id, b.id)}
-                  className="bg-card border border-border rounded-xl p-4 hover:border-primary/50 hover:shadow-md transition-all cursor-pointer group"
+                  className="p-4 hover:border-primary/50 hover:shadow-md hover:bg-card group"
                   data-testid={`search-result-block-${b.id}`}
                 >
                   <div className="flex items-center justify-between mb-2 text-xs text-muted-foreground">
@@ -571,28 +576,30 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
                       {blockTags.map((tagId) => {
                         const tag = tags.find((t) => t.id === tagId)
                         return (
-                          <span
+                          <Badge
                             key={tagId}
-                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] bg-blue-500/10 text-blue-500 border border-blue-500/20"
+                            variant="info"
+                            size="sm"
+                            className="border-blue-500/20"
                           >
                             <span>{tag?.icon || '🏷️'}</span>
                             <span>{tag?.name || tagId}</span>
-                          </span>
+                          </Badge>
                         )
                       })}
                     </div>
                   )}
 
                   <div className="mt-3 pt-2 border-t border-border/50 flex items-center justify-between text-[11px] text-muted-foreground">
-                    <span className="capitalize px-1.5 py-0.5 rounded bg-muted text-[10px]">
+                    <Badge variant="muted" size="sm" className="capitalize font-normal">
                       类型: {b.type}
-                    </span>
+                    </Badge>
                     <div className="flex items-center gap-1 text-primary opacity-0 group-hover:opacity-100 transition-opacity font-medium">
                       <span>打开此段落</span>
                       <ArrowRight className="w-3 h-3" />
                     </div>
                   </div>
-                </div>
+                </Card>
               )
             })}
           </div>

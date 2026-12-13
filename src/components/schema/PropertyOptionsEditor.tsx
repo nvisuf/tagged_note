@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react'
 import { Plus, Minus, GripVertical, Check, AlertCircle, Tag as TagIcon, Zap } from 'lucide-react'
-import { Button } from '../ui/button'
+import { Badge, Button, Input, Label, Select } from '@/components/ui'
 import type { PropertyOptionsConfig, PropertySelectOption, Tag, TagPreset } from '../../types/domain'
 
 interface PropertyOptionsEditorProps {
@@ -251,16 +251,17 @@ export const PropertyOptionsEditor: React.FC<PropertyOptionsEditorProps> = ({
     <div className="bg-popover/90 text-popover-foreground border border-border/80 rounded-xl p-3.5 space-y-3.5 shadow-md text-xs">
       {/* 1. Header & Add option */}
       <div className="space-y-1.5">
-        <label className="text-muted-foreground font-medium text-[11px] flex items-center justify-between">
+        <Label variant="muted" className="flex items-center justify-between">
           <span>选项配置 (文字 / 关联 Tag)</span>
           <span className="text-[10px] text-muted-foreground/80">输入 # 关联已有标签</span>
-        </label>
+        </Label>
 
         <div className="relative">
           <div className="flex items-center gap-1.5">
-            <input
+            <Input
               ref={inputRef}
               type="text"
+              inputSize="sm"
               value={newOptionInput}
               onChange={(e) => setNewOptionInput(e.target.value)}
               onKeyDown={(e) => {
@@ -270,7 +271,7 @@ export const PropertyOptionsEditor: React.FC<PropertyOptionsEditorProps> = ({
                 }
               }}
               placeholder="添加选项... (输入 # 自动联想 Tag)"
-              className="flex-1 h-8 px-2.5 bg-background border border-input rounded text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+              className="flex-1"
               data-testid="new-option-input"
             />
             <Button
@@ -333,9 +334,9 @@ export const PropertyOptionsEditor: React.FC<PropertyOptionsEditorProps> = ({
                                 ➔ {hostTag.name}
                               </span>
                             )}
-                            <span className="text-[10px] px-1.5 py-0.2 rounded bg-amber-500/10 text-amber-500 font-mono ml-auto shrink-0">
+                            <Badge variant="warning" size="sm" className="font-mono ml-auto shrink-0">
                               PRESET
-                            </span>
+                            </Badge>
                           </button>
                         )
                       })}
@@ -421,11 +422,13 @@ export const PropertyOptionsEditor: React.FC<PropertyOptionsEditorProps> = ({
                     </span>
                   </div>
                 ) : (
-                  <input
+                  <Input
                     type="text"
+                    variant="ghost"
+                    inputSize="xs"
                     value={opt.value}
                     onChange={(e) => handleUpdateOptionValue(opt.id, e.target.value)}
-                    className="flex-1 h-7 px-2 bg-transparent text-xs text-foreground focus:outline-none focus:bg-muted/40 rounded"
+                    className="flex-1 focus-visible:bg-muted/40"
                     placeholder="选项内容"
                   />
                 )}
@@ -480,10 +483,10 @@ export const PropertyOptionsEditor: React.FC<PropertyOptionsEditorProps> = ({
         </div>
 
         {config.useDefaultValue && (
-          <select
+          <Select
+            selectSize="sm"
             value={typeof config.defaultValue === 'string' ? config.defaultValue : ''}
             onChange={(e) => handleSelectDefault(e.target.value)}
-            className="w-full h-8 px-2.5 bg-background border border-input rounded text-xs text-foreground focus:outline-none"
             data-testid="default-value-select"
           >
             <option value="">-- 请选择默认选项 --</option>
@@ -492,7 +495,7 @@ export const PropertyOptionsEditor: React.FC<PropertyOptionsEditorProps> = ({
                 {opt.type === 'tag' ? `#${opt.value}` : opt.value}
               </option>
             ))}
-          </select>
+          </Select>
         )}
       </div>
     </div>

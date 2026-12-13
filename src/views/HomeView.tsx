@@ -1,6 +1,6 @@
 import React from 'react'
 import { Home, Sparkles, ArrowRight } from 'lucide-react'
-import { Button } from '../components/ui/button'
+import { Button, Card } from '@/components/ui'
 import type { ActiveView } from '../store/useAppStore'
 
 interface HomeViewProps {
@@ -21,7 +21,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div className="p-5 bg-card border border-border rounded-xl space-y-3">
+        <Card className="p-5 space-y-3 shadow-none">
           <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
             <Sparkles className="w-4 h-4 text-amber-500" />
             <span>快速上手</span>
@@ -52,14 +52,14 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
               </>
             )}
           </div>
-        </div>
+        </Card>
 
-        <div className="p-5 bg-muted/30 border border-border/60 rounded-xl space-y-2 flex flex-col justify-center">
+        <Card variant="muted" className="p-5 rounded-xl space-y-2 flex flex-col justify-center">
           <div className="text-xs font-medium text-foreground">当前页面状态</div>
           <p className="text-xs text-muted-foreground leading-relaxed">
             此页面为纯空白功能预留页，后续将支持仪表盘、最近访问、待办聚焦等扩展模块。
           </p>
-        </div>
+        </Card>
       </div>
     </div>
   )
