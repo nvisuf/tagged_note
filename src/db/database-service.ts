@@ -1,4 +1,5 @@
 import { createSqliteAdapter } from './sqlite-adapter'
+import { migrateBase64ImagesInDatabase } from './migrate-base64-images'
 import {
   saveDatabaseToIndexedDB,
   loadDatabaseFromIndexedDB,
@@ -60,6 +61,13 @@ export async function getDatabaseService(): Promise<AppRepositories> {
         }
       },
     })
+
+    if (!isNode) {
+      const migration = await migrateBase64ImagesInDatabase(adapter)
+      if (migration.updatedBlocks > 0) {
+        adapter.persistNow?.()
+      }
+    }
 
     const docRepo = new DocumentRepository(adapter)
     const blockRepo = new BlockRepository(adapter)

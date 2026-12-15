@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import { splitBlockContainerAtSelection } from './commands'
 import { Button, Separator } from '@/components/ui'
+import { uploadImageFile } from '@/services/asset-storage'
 
 export interface FormattingToolbarProps {
   editor: Editor
@@ -26,22 +27,18 @@ export interface FormattingToolbarProps {
 export const FormattingToolbar: React.FC<FormattingToolbarProps> = ({ editor }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
-  const handleInsertImageFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleInsertImageFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
-    if (!file) return
-    const reader = new FileReader()
-    reader.onload = () => {
-      const src = typeof reader.result === 'string' ? reader.result : ''
-      if (src) {
-        editor
-          .chain()
-          .focus()
-          .insertContent({ type: 'image', attrs: { src, alt: file.name, mediaType: 'image' } })
-          .run()
-      }
-    }
-    reader.readAsDataURL(file)
     e.target.value = ''
+    if (!file) return
+    const { src, mediaId } = await uploadImageFile(file, file.name)
+    if (src) {
+      editor
+        .chain()
+        .focus()
+        .insertContent({ type: 'image', attrs: { src, alt: file.name, mediaType: 'image', mediaId } })
+        .run()
+    }
   }
 
   return (

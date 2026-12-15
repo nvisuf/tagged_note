@@ -11,6 +11,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { uploadImageFile } from '../../services/asset-storage'
 
 export function BlockActionMenu({
   editor,
@@ -95,18 +96,14 @@ export function BlockActionMenu({
     editor.commands.setMeta('lockDragHandle', false)
   }
 
-  const handleInsertImageFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleInsertImageFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
-    if (!file) return
-    const reader = new FileReader()
-    reader.onload = () => {
-      const src = typeof reader.result === 'string' ? reader.result : ''
-      if (src) {
-        insertAfterTargetBlock({ type: 'image', attrs: { src, alt: file.name } })
-      }
-    }
-    reader.readAsDataURL(file)
     e.target.value = ''
+    if (!file) return
+    const { src, mediaId } = await uploadImageFile(file, file.name)
+    if (src) {
+      insertAfterTargetBlock({ type: 'image', attrs: { src, alt: file.name, mediaId } })
+    }
   }
 
   const handleInsertBlockMath = () => {

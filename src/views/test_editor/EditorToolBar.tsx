@@ -12,6 +12,7 @@ import {
     Sigma,
 } from 'lucide-react';
 import { pasteHtmlBlockFromClipboard } from './RawHtmlBlock';
+import { uploadImageFile } from '../../services/asset-storage';
 
 interface EditorToolbarProps {
     editor: Editor | null;
@@ -37,22 +38,18 @@ export const Toolbar = ({ editor, leadingActions, extraActions, className }: Edi
         return null;
     }
 
-    const handleInsertInlineImageFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const handleInsertInlineImageFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
-        if (!file) return;
-        const reader = new FileReader();
-        reader.onload = () => {
-            const src = typeof reader.result === 'string' ? reader.result : '';
-            if (src) {
-                editor
-                    .chain()
-                    .focus()
-                    .insertContent({ type: 'inlineImage', attrs: { src, alt: file.name, height: 32 } })
-                    .run();
-            }
-        };
-        reader.readAsDataURL(file);
         e.target.value = '';
+        if (!file) return;
+        const { src, mediaId } = await uploadImageFile(file, file.name);
+        if (src) {
+            editor
+                .chain()
+                .focus()
+                .insertContent({ type: 'inlineImage', attrs: { src, alt: file.name, height: 32, mediaId } })
+                .run();
+        }
     };
 
     const hasInlineImage = Boolean(editor.schema.nodes.inlineImage);

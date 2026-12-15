@@ -65,6 +65,7 @@ import {
   type LightboxImageItem,
 } from './box_test_editor/ImageLightbox'
 import { loadBoxDocFromSqlite, saveBoxDocToSqlite } from './box_test_editor/box-sqlite-sync'
+import { uploadImageFile } from '../services/asset-storage'
 import type { BlockRepository } from '../db/repositories/block-repo'
 import type { TagRepository } from '../db/repositories/tag-repo'
 import type { Tag, TagProperty, BlockTagValue, TagPreset } from '../types/domain'
@@ -275,6 +276,61 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
         placeholder: '输入正文，敲 # 打标，Tab 段首转子盒，Ctrl+Enter 拆出同级盒...',
       }),
     ],
+    editorProps: {
+      handlePaste(_view, event) {
+        const files = Array.from(event.clipboardData?.files ?? []).filter((f) =>
+          f.type.startsWith('image/')
+        )
+        if (files.length === 0) return false
+        event.preventDefault()
+        void (async () => {
+          for (const file of files) {
+            const { src, mediaId } = await uploadImageFile(file, file.name)
+            const currentEditor = editorRef.current
+            if (src && currentEditor && !currentEditor.isDestroyed) {
+              currentEditor
+                .chain()
+                .focus()
+                .insertContent({
+                  type: 'image',
+                  attrs: { src, alt: file.name, mediaId },
+                })
+                .run()
+            }
+          }
+        })()
+        return true
+      },
+      handleDrop(view, event, _slice, moved) {
+        if (moved) return false
+        const files = Array.from(event.dataTransfer?.files ?? []).filter((f) =>
+          f.type.startsWith('image/')
+        )
+        if (files.length === 0) return false
+        event.preventDefault()
+        const coords = view.posAtCoords({ left: event.clientX, top: event.clientY })
+        void (async () => {
+          let insertPos = coords?.pos
+          for (const file of files) {
+            const { src, mediaId } = await uploadImageFile(file, file.name)
+            const currentEditor = editorRef.current
+            if (src && currentEditor && !currentEditor.isDestroyed) {
+              const nodeContent = {
+                type: 'image',
+                attrs: { src, alt: file.name, mediaId },
+              }
+              if (typeof insertPos === 'number') {
+                currentEditor.chain().focus().insertContentAt(insertPos, nodeContent).run()
+                insertPos = currentEditor.state.selection.to
+              } else {
+                currentEditor.chain().focus().insertContent(nodeContent).run()
+              }
+            }
+          }
+        })()
+        return true
+      },
+    },
     content: initialContent,
     onUpdate({ editor: e }) {
       if (blockRepo && tagRepo && documentId) {
@@ -678,7 +734,10 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
 
     const domImgs = Array.from(editor.view.dom.querySelectorAll('img'))
     const domIdx = domImgs.indexOf(target)
-    const fallbackIdx = images.findIndex((item) => item.src === target.src)
+    const targetAttrSrc = target.getAttribute('src') || target.src
+    const fallbackIdx = images.findIndex(
+      (item) => item.src === targetAttrSrc || item.src === target.src
+    )
     const initialIndex =
       domIdx >= 0 && domIdx < images.length
         ? domIdx

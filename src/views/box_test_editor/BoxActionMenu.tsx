@@ -14,6 +14,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { ChevronDown, ChevronRight, Image as ImageIcon, Sigma, Tag as TagIcon, Trash2 } from 'lucide-react'
 import { SNAP_WIDTHS } from './BoxBlock'
+import { uploadImageFile } from '../../services/asset-storage'
 
 const DRAG_THRESHOLD_PX = 5
 
@@ -111,18 +112,14 @@ export function BoxActionMenu({
     editor.chain().focus().insertContentAt(insertPos, content).run()
   }
 
-  const handleInsertImageFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleInsertImageFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
-    if (!file) return
-    const reader = new FileReader()
-    reader.onload = () => {
-      const src = typeof reader.result === 'string' ? reader.result : ''
-      if (src) {
-        insertNodeAtBoxEnd({ type: 'image', attrs: { src, alt: file.name } })
-      }
-    }
-    reader.readAsDataURL(file)
     e.target.value = ''
+    if (!file) return
+    const { src, mediaId } = await uploadImageFile(file, file.name)
+    if (src) {
+      insertNodeAtBoxEnd({ type: 'image', attrs: { src, alt: file.name, mediaId } })
+    }
   }
 
   const handleInsertBlockMath = () => {
