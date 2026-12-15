@@ -49,3 +49,4 @@ build/
 *.tsbuildinfo
 .superpowers/
 data/
+plan/
