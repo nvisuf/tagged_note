@@ -79,17 +79,28 @@ export class QueryRepository {
     `
     const args: any[] = [preset.tag_id]
 
-    const entries = Object.entries(preset.preset_values || {})
-    for (const [propId, val] of entries) {
-      if (val === undefined || val === null || val === '') continue
-      const valStr = JSON.stringify(val)
-      const rawStr = String(val)
-      sql += ` AND EXISTS (
-        SELECT 1 FROM block_tag_values btv
-        WHERE btv.block_id = b.id AND btv.tag_id = ? AND btv.instance_id = bt.instance_id AND btv.property_id = ?
-        AND (btv.val_json = ? OR btv.val_json LIKE ?)
-      )`
-      args.push(preset.tag_id, propId, valStr, `%${rawStr}%`)
+    const activeEntries = Object.entries(preset.preset_values || {}).filter(
+      ([, val]) => val !== undefined && val !== null && val !== ''
+    )
+
+    if (activeEntries.length === 0) {
+      sql += ` AND bt.preset_id = ?`
+      args.push(preset.id)
+    } else {
+      const attrConditions: string[] = []
+      const attrArgs: any[] = []
+      for (const [propId, val] of activeEntries) {
+        const valStr = JSON.stringify(val)
+        const rawStr = String(val)
+        attrConditions.push(`EXISTS (
+          SELECT 1 FROM block_tag_values btv
+          WHERE btv.block_id = b.id AND btv.tag_id = ? AND btv.instance_id = bt.instance_id AND btv.property_id = ?
+          AND (btv.val_json = ? OR btv.val_json LIKE ?)
+        )`)
+        attrArgs.push(preset.tag_id, propId, valStr, `%${rawStr}%`)
+      }
+      sql += ` AND (bt.preset_id = ? OR (${attrConditions.join(' AND ')}))`
+      args.push(preset.id, ...attrArgs)
     }
 
     if (extraParams?.property_id) {

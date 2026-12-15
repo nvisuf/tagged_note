@@ -528,4 +528,117 @@ describe('TiptapEditorView Component Integration', () => {
       expect(editorContainer?.getAttribute('data-show-date-dividers')).toBe('true')
     })
   })
+
+  it('persists empty preset identity across reload, coexists with plain parent tag, and unbinds presetId when property deviates', async () => {
+    docRepo.createDocument({ id: 'doc_empty_preset_ui', title: '空指针编辑测试' })
+    tagRepo.createTag({ id: 'tag_char', name: '角色', color: '#8b5cf6' })
+    const propForm = tagRepo.createProperty({ id: 'prop_form', name: '形态', type: 'text' })
+    tagRepo.attachPropertyToTag('tag_char', propForm.id)
+
+    const emptyPreset = tagRepo.createTagPreset({
+      id: 'preset_empty_ui',
+      tag_id: 'tag_char',
+      name: '空指针形态',
+      preset_values: {},
+    })
+    tagRepo.createTagPreset({
+      id: 'preset_valued_ui',
+      tag_id: 'tag_char',
+      name: '魔人形态',
+      preset_values: { [propForm.id]: 'SDT' },
+    })
+
+    blockRepo.createBlock({
+      id: 'b_ep1',
+      document_id: 'doc_empty_preset_ui',
+      type: 'boxBlock',
+      content_json: JSON.stringify({
+        type: 'boxBlock',
+        attrs: { width: 100, collapsed: false },
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: '测试空指针段落' }] }],
+      }),
+      content_text: '测试空指针段落',
+      sort_order: 'a0',
+    })
+
+    const { unmount } = render(
+      <TiptapEditorView
+        documentId="doc_empty_preset_ui"
+        documentTitle="空指针编辑测试"
+        blockRepo={blockRepo}
+        tagRepo={tagRepo}
+      />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('测试空指针段落')).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByTitle('切换正文中显示标签'))
+    const addTagBtn = await screen.findByTitle('为该盒子添加标签')
+
+    // Apply empty preset -> renders preset badge, not plain parent tag
+    fireEvent.mouseDown(addTagBtn)
+    fireEvent.click(screen.getByTestId(`select-preset-${emptyPreset.name}`))
+
+    await waitFor(() => {
+      expect(screen.getByText('空指针形态')).toBeInTheDocument()
+    })
+
+    // Also apply plain parent tag -> should coexist alongside empty preset!
+    fireEvent.mouseDown(addTagBtn)
+    fireEvent.click(screen.getByTestId('select-tag-tag_char'))
+
+    await waitFor(() => {
+      expect(screen.getByText('空指针形态')).toBeInTheDocument()
+      expect(screen.getAllByTestId('tag-badge-tag_char')).toHaveLength(2)
+    })
+
+    // Unmount flushes to SQLite; remount and verify preset identity persisted
+    unmount()
+
+    const savedInstances = tagRepo.getBlockTagInstances('b_ep1')
+    expect(savedInstances.some((i) => i.preset_id === emptyPreset.id)).toBe(true)
+    expect(savedInstances.some((i) => !i.preset_id)).toBe(true)
+
+    const { unmount: unmount2 } = render(
+      <TiptapEditorView
+        documentId="doc_empty_preset_ui"
+        documentTitle="空指针编辑测试"
+        blockRepo={blockRepo}
+        tagRepo={tagRepo}
+      />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('空指针形态')).toBeInTheDocument()
+      expect(screen.getAllByTestId('tag-badge-tag_char')).toHaveLength(2)
+    })
+
+    // Apply valued preset, then modify its property so it deviates -> should unbind presetId
+    const addTagBtn2 = await screen.findByTitle('为该盒子添加标签')
+    fireEvent.mouseDown(addTagBtn2)
+    fireEvent.click(screen.getByTestId('select-preset-魔人形态'))
+
+    await waitFor(() => {
+      expect(screen.getByText('魔人形态')).toBeInTheDocument()
+    })
+
+    const badges = screen.getAllByTestId('tag-badge-tag_char')
+    const valuedBadge = badges.find((el) => el.textContent?.includes('魔人形态'))!
+    fireEvent.click(valuedBadge)
+
+    const formInput = await screen.findByDisplayValue('SDT')
+    fireEvent.change(formInput, { target: { value: '普通' } })
+
+    await waitFor(() => {
+      expect(screen.queryByText('魔人形态')).not.toBeInTheDocument()
+      expect(screen.getByText('普通')).toBeInTheDocument()
+    })
+
+    const instancesAfterEdit = tagRepo.getBlockTagInstances('b_ep1')
+    expect(instancesAfterEdit.some((i) => i.preset_id === 'preset_valued_ui')).toBe(false)
+
+    unmount2()
+  })
 })

@@ -54,15 +54,17 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
   const inheritedTags: Array<{
     key: string
     tagId: string
+    presetId?: string
     values: BlockTagValue[]
   }> = []
   if (ctx.showTags && ctx.showInheritedTags) {
     const pos = getPos()
     if (typeof pos === 'number') {
       const $pos = editor.state.doc.resolve(pos)
-      const collected: Array<{ tagId: string; values: BlockTagValue[] }> = tagBindings.map(
-        ({ instanceId, tagId }) => ({
+      const collected: Array<{ tagId: string; presetId?: string; values: BlockTagValue[] }> = tagBindings.map(
+        ({ instanceId, tagId, presetId }) => ({
           tagId,
+          presetId,
           values: blockValues.filter(
             (v) => v.tag_id === tagId && (v.instance_id ?? '') === instanceId
           ),
@@ -76,20 +78,23 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
           const ancestorBindings = getBoxTagBindings(ancestor.attrs)
           const ancestorBlockValues = ancestorBlockId ? ctx.blockValuesMap[ancestorBlockId] || [] : []
 
-          for (const { instanceId, tagId } of ancestorBindings) {
+          for (const { instanceId, tagId, presetId } of ancestorBindings) {
             const instValues = ancestorBlockValues.filter(
               (v) => v.tag_id === tagId && (v.instance_id ?? '') === instanceId
             )
             const props = ctx.tagProperties[tagId] || []
             const isDuplicate = collected.some(
               (item) =>
-                item.tagId === tagId && areTagPropertiesEqual(item.values, instValues, props)
+                item.tagId === tagId &&
+                (item.presetId ?? '') === (presetId ?? '') &&
+                areTagPropertiesEqual(item.values, instValues, props)
             )
             if (!isDuplicate) {
-              collected.push({ tagId, values: instValues })
+              collected.push({ tagId, presetId, values: instValues })
               inheritedTags.push({
                 key: `inherited-${ancestorBlockId || d}-${tagId}::${instanceId}`,
                 tagId,
+                presetId,
                 values: instValues,
               })
             }
@@ -298,7 +303,7 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
 
             {ctx.showTags && (
               <div className="flex flex-wrap items-center gap-1">
-                {tagBindings.map(({ instanceId, tagId }) => {
+                {tagBindings.map(({ instanceId, tagId, presetId }) => {
                   const tagDef: Tag = ctx.tagDefinitions[tagId] || {
                     id: tagId,
                     name: tagId,
@@ -311,6 +316,7 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
                     <TagBadge
                       key={`${tagId}::${instanceId}`}
                       tag={tagDef}
+                      presetId={presetId}
                       properties={ctx.tagProperties[tagId] || []}
                       values={blockValues.filter(
                         (v) => v.tag_id === tagId && (v.instance_id ?? '') === instanceId
@@ -347,6 +353,7 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
                     <TagBadge
                       key={item.key}
                       tag={tagDef}
+                      presetId={item.presetId}
                       properties={ctx.tagProperties[item.tagId] || []}
                       values={item.values}
                       presets={ctx.presets}

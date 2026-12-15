@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS block_tags (
     block_id TEXT NOT NULL,
     tag_id TEXT NOT NULL,
     instance_id TEXT NOT NULL DEFAULT '',
+    preset_id TEXT,
     created_at INTEGER NOT NULL,
     PRIMARY KEY (block_id, tag_id, instance_id),
     FOREIGN KEY(block_id) REFERENCES blocks(id) ON DELETE CASCADE,
@@ -55,6 +56,7 @@ CREATE TABLE IF NOT EXISTS block_tags (
 );
 
 CREATE INDEX IF NOT EXISTS idx_block_tags_tag ON block_tags(tag_id);
+CREATE INDEX IF NOT EXISTS idx_block_tags_preset ON block_tags(preset_id);
 
 -- 5. Properties Table (Global Reusable Property Library)
 CREATE TABLE IF NOT EXISTS properties (

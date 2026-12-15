@@ -2,9 +2,11 @@ import React, { useState } from 'react'
 import { TagPropertyPopover } from './TagPropertyPopover'
 import type { Tag, TagProperty, BlockTagValue, TagPreset } from '../../types/domain'
 import { parseOptionsConfig } from '../../types/domain'
+import { doesValuesMatchPreset } from '../../utils/tag-instance'
 
 interface TagBadgeProps {
   tag: Tag
+  presetId?: string
   properties?: TagProperty[]
   values?: BlockTagValue[]
   presets?: TagPreset[]
@@ -49,6 +51,7 @@ function formatPropertyValue(val: any): string {
 
 export const TagBadge: React.FC<TagBadgeProps> = ({
   tag,
+  presetId,
   properties = [],
   values = [],
   presets = [],
@@ -60,29 +63,29 @@ export const TagBadge: React.FC<TagBadgeProps> = ({
 }) => {
   const [isOpen, setIsOpen] = useState(false)
 
-  // Check if current block tag values match any shortcut preset
-  const matchingPresets = presets.filter((p) => {
-    if (p.tag_id !== tag.id) return false
-    const presetEntries = Object.entries(p.preset_values)
-    if (presetEntries.length === 0) return false
-    return presetEntries.every(([propId, val]) => {
-      // Must be an active property attached to this tag
-      if (!properties.some((prop) => prop.id === propId)) return false
-      const v = values.find((item) => item.property_id === propId)
-      if (!v) return false
-      try {
-        const parsed = JSON.parse(v.val_json)
-        return JSON.stringify(parsed) === JSON.stringify(val)
-      } catch {
-        return v.val_json === String(val)
-      }
-    })
-  })
+  // Check explicit presetId binding first, then fall back to attribute matching
+  const explicitPreset = presetId
+    ? presets.find((p) => p.id === presetId && p.tag_id === tag.id)
+    : undefined
 
-  // Pick the most specific matching preset (with greatest number of configured values)
-  const matchedPreset = matchingPresets.sort(
-    (a, b) => Object.keys(b.preset_values).length - Object.keys(a.preset_values).length
-  )[0]
+  let matchedPreset: TagPreset | undefined
+  if (explicitPreset && doesValuesMatchPreset(values, explicitPreset, properties)) {
+    matchedPreset = explicitPreset
+  } else {
+    const matchingPresets = presets.filter((p) => {
+      if (p.tag_id !== tag.id) return false
+      const presetEntries = Object.entries(p.preset_values || {}).filter(
+        ([, val]) => val !== undefined && val !== null && val !== ''
+      )
+      if (presetEntries.length === 0) return false
+      return doesValuesMatchPreset(values, p, properties)
+    })
+
+    // Pick the most specific matching preset (with greatest number of configured values)
+    matchedPreset = matchingPresets.sort(
+      (a, b) => Object.keys(b.preset_values).length - Object.keys(a.preset_values).length
+    )[0]
+  }
 
   // Determine modified values to display
   // 1. Defaults: from matchedPreset if matched, otherwise from property definition

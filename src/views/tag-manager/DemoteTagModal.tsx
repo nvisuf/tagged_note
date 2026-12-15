@@ -66,7 +66,7 @@ export const DemoteTagModal: React.FC<DemoteTagModalProps> = ({
         <Card variant="muted" className="p-3 space-y-1.5 text-[11px] text-muted-foreground">
           <div className="font-semibold text-foreground">降级收编后系统将自动：</div>
           <div>• 在母标签下新建对应预设；</div>
-          <div>• 批量检索所有打标此标签的段落，将其标签替换为母标签；</div>
+          <div>• 批量检索所有打标此标签的段落，将其转为归属该快捷预设（保留快捷标签身份）；</div>
           <div>• 彻底销毁原独立标签，消除冗余孤立实体。</div>
         </Card>
 

@@ -248,6 +248,7 @@ export function loadBoxDocFromSqlite(
         tagInstances: tagInstances.map((inst) => ({
           instanceId: inst.instance_id ?? '',
           tagId: inst.tag_id,
+          ...(inst.preset_id ? { presetId: inst.preset_id } : {}),
         })),
         width,
         collapsed,
@@ -423,7 +424,11 @@ export function saveBoxDocToSqlite(
         if (bindings.length > 0) {
           tagRepo.setBlockTagInstances(
             blockId,
-            bindings.map((b) => ({ instance_id: b.instanceId, tag_id: b.tagId }))
+            bindings.map((b) => ({
+              instance_id: b.instanceId,
+              tag_id: b.tagId,
+              preset_id: b.presetId ?? null,
+            }))
           )
         }
       } else {
@@ -452,12 +457,17 @@ export function saveBoxDocToSqlite(
           existingInstances.some(
             (inst, i) =>
               inst.tag_id !== bindings[i]?.tagId ||
-              (inst.instance_id ?? '') !== (bindings[i]?.instanceId ?? '')
+              (inst.instance_id ?? '') !== (bindings[i]?.instanceId ?? '') ||
+              (inst.preset_id ?? '') !== (bindings[i]?.presetId ?? '')
           )
         if (tagsChanged) {
           tagRepo.setBlockTagInstances(
             blockId,
-            bindings.map((b) => ({ instance_id: b.instanceId, tag_id: b.tagId }))
+            bindings.map((b) => ({
+              instance_id: b.instanceId,
+              tag_id: b.tagId,
+              preset_id: b.presetId ?? null,
+            }))
           )
         }
       }

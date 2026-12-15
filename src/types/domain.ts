@@ -105,6 +105,7 @@ export interface TagProperty {
 export interface BlockTagInstance {
   instance_id: string
   tag_id: string
+  preset_id?: string | null
   created_at?: number
 }
 

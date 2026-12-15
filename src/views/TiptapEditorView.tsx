@@ -71,6 +71,7 @@ import type { TagRepository } from '../db/repositories/tag-repo'
 import type { Tag, TagProperty, BlockTagValue, TagPreset } from '../types/domain'
 import {
   areTagPropertiesEqual,
+  doesValuesMatchPreset,
   generateTagInstanceId,
   getBoxTagBindings,
   getTagIdsFromBindings,
@@ -382,7 +383,7 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
           const props = tagPropsMapRef.current[tag.id] || []
 
           const hasIdentical = bindings.some((b) => {
-            if (b.tagId !== tag.id) return false
+            if (b.tagId !== tag.id || b.presetId) return false
             const instValues = blockValues.filter(
               (v) => v.tag_id === tag.id && (v.instance_id ?? '') === b.instanceId
             )
@@ -421,6 +422,7 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
 
           const hasIdentical = bindings.some((b) => {
             if (b.tagId !== preset.tag_id) return false
+            if ((b.presetId ?? '') !== preset.id) return false
             const instValues = blockValues.filter(
               (v) => v.tag_id === preset.tag_id && (v.instance_id ?? '') === b.instanceId
             )
@@ -431,7 +433,7 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
             addedInstanceId = generateTagInstanceId()
             const nextBindings = [
               ...bindings,
-              { instanceId: addedInstanceId, tagId: preset.tag_id },
+              { instanceId: addedInstanceId, tagId: preset.tag_id, presetId: preset.id },
             ]
             const tr = editor.state.tr
             tr.setNodeMarkup(pos, undefined, {
@@ -578,8 +580,10 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
         nextBlockValues = [...filtered, record]
       }
 
-      // Check if this edited tag instance now has identical properties to another instance of the same tag on this box
+      // Check if this edited tag instance no longer matches its bound preset, or now matches another instance
       let mergedIntoOther = false
+      let unboundPreset = false
+      let effectivePresetId: string | undefined
       if (editor) {
         const props = tagPropsMapRef.current[tagId] || []
         const editedInstValues = nextBlockValues.filter(
@@ -589,8 +593,24 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
         editor.state.doc.descendants((node, pos) => {
           if (node.type.name === 'boxBlock' && node.attrs.blockId === blockId) {
             const bindings = getBoxTagBindings(node.attrs)
+            const currentBinding = bindings.find(
+              (b) => b.tagId === tagId && b.instanceId === instanceId
+            )
+            effectivePresetId = currentBinding?.presetId
+
+            if (currentBinding?.presetId) {
+              const boundPreset = presetsRef.current.find(
+                (p) => p.id === currentBinding.presetId
+              )
+              if (boundPreset && !doesValuesMatchPreset(editedInstValues, boundPreset, props)) {
+                effectivePresetId = undefined
+                unboundPreset = true
+              }
+            }
+
             const matchingOther = bindings.find((b) => {
               if (b.tagId !== tagId || b.instanceId === instanceId) return false
+              if ((b.presetId ?? '') !== (effectivePresetId ?? '')) return false
               const otherValues = nextBlockValues.filter(
                 (v) => v.tag_id === tagId && (v.instance_id ?? '') === b.instanceId
               )
@@ -602,6 +622,21 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
               const nextBindings = bindings.filter(
                 (b) => !(b.tagId === tagId && b.instanceId === instanceId)
               )
+              const tr = editor.state.tr
+              tr.setNodeMarkup(pos, undefined, {
+                ...node.attrs,
+                tagInstances: nextBindings,
+                tags: getTagIdsFromBindings(nextBindings),
+                updatedAt: Date.now(),
+              })
+              editor.view.dispatch(tr)
+            } else if (unboundPreset) {
+              const nextBindings = bindings.map((b) => {
+                if (b.tagId === tagId && b.instanceId === instanceId) {
+                  return { instanceId: b.instanceId, tagId: b.tagId }
+                }
+                return b
+              })
               const tr = editor.state.tr
               tr.setNodeMarkup(pos, undefined, {
                 ...node.attrs,
@@ -622,6 +657,8 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
         nextBlockValues = nextBlockValues.filter(
           (v) => !(v.tag_id === tagId && (v.instance_id ?? '') === instanceId)
         )
+      } else if (unboundPreset) {
+        tagRepo.updateBlockTagInstancePreset(blockId, tagId, instanceId, null)
       }
 
       blockValuesMapRef.current = { ...blockValuesMapRef.current, [blockId]: nextBlockValues }

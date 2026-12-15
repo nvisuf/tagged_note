@@ -1168,4 +1168,143 @@ describe('SQLite Repositories Integration', () => {
     })
     expect(queryRepo.queryBlocksByPreset(validPreset).map((b) => b.id)).toEqual(['b_multi'])
   })
+
+  it('persists block_tags.preset_id, migrates legacy DB without preset_id, and queries empty presets exclusively', async () => {
+    // 1. Verify migration from legacy DB lacking preset_id on block_tags
+    const initSqlJs = (await import('sql.js')).default
+    const SQL = await initSqlJs()
+    const rawDb = new SQL.Database()
+    rawDb.run(`
+      CREATE TABLE documents (id TEXT PRIMARY KEY, title TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER);
+      CREATE TABLE blocks (id TEXT PRIMARY KEY, document_id TEXT NOT NULL, parent_block_id TEXT, type TEXT NOT NULL, content_json TEXT NOT NULL, content_text TEXT NOT NULL, sort_order TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+      CREATE TABLE tags (id TEXT PRIMARY KEY, name TEXT NOT NULL, icon TEXT, color TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER, aliases TEXT);
+      CREATE TABLE block_tags (
+        block_id TEXT NOT NULL,
+        tag_id TEXT NOT NULL,
+        instance_id TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (block_id, tag_id, instance_id)
+      );
+      INSERT INTO documents VALUES ('d1', 'Doc', 1, 1, NULL);
+      INSERT INTO blocks VALUES ('b1', 'd1', NULL, 'paragraph', '{}', 'hi', 'a0', 1, 1);
+      INSERT INTO tags VALUES ('t1', 'Tag1', NULL, NULL, 1, 1, NULL, NULL);
+      INSERT INTO block_tags VALUES ('b1', 't1', 'inst_legacy', 1);
+    `)
+    const migratedDb = await createSqliteAdapter({ initialData: rawDb.export() })
+    rawDb.close()
+
+    const btCols = migratedDb.query<any>('PRAGMA table_info(block_tags);')
+    expect(btCols.some((c: any) => c.name === 'preset_id')).toBe(true)
+    const migratedTagRepo = new TagRepository(migratedDb)
+    expect(migratedTagRepo.getBlockTagInstances('b1')[0].preset_id ?? null).toBeNull()
+
+    // 2. Empty preset binding + query isolation from plain parent-tag blocks
+    docRepo.createDocument({ id: 'doc_empty_preset', title: '空指针测试' })
+    tagRepo.createTag({ id: 'tag_parent', name: '角色' })
+    const propGame = tagRepo.createProperty({ id: 'prop_game', name: '作品', type: 'text' })
+    tagRepo.attachPropertyToTag('tag_parent', propGame.id)
+
+    const emptyPreset = tagRepo.createTagPreset({
+      id: 'preset_empty',
+      tag_id: 'tag_parent',
+      name: '但丁空指针',
+      preset_values: {},
+    })
+
+    blockRepo.createBlock({
+      id: 'b_bound_empty',
+      document_id: 'doc_empty_preset',
+      type: 'paragraph',
+      content_json: '{}',
+      content_text: '绑定空指针的块',
+      sort_order: 'a0',
+    })
+    blockRepo.createBlock({
+      id: 'b_plain_parent',
+      document_id: 'doc_empty_preset',
+      type: 'paragraph',
+      content_json: '{}',
+      content_text: '只打母标签的块',
+      sort_order: 'a1',
+    })
+
+    tagRepo.setBlockTagInstances('b_bound_empty', [
+      { instance_id: 'inst_e1', tag_id: 'tag_parent', preset_id: emptyPreset.id },
+    ])
+    tagRepo.setBlockTagInstances('b_plain_parent', [
+      { instance_id: 'inst_p1', tag_id: 'tag_parent', preset_id: null },
+    ])
+
+    expect(tagRepo.getBlockTagInstances('b_bound_empty')[0].preset_id).toBe(emptyPreset.id)
+    expect(queryRepo.queryBlocksByPreset(emptyPreset).map((b) => b.id)).toEqual(['b_bound_empty'])
+
+    // 3. Backfilling preset_values via updateTagPreset syncs ONLY preset_id-bound blocks
+    tagRepo.updateTagPreset(emptyPreset.id, {
+      preset_values: { [propGame.id]: 'DMC5' },
+    })
+
+    const boundVals = tagRepo.getBlockTagValues('b_bound_empty', 'tag_parent', 'inst_e1')
+    expect(boundVals.length).toBe(1)
+    expect(JSON.parse(boundVals[0].val_json)).toBe('DMC5')
+    expect(tagRepo.getBlockTagValues('b_plain_parent')).toEqual([])
+  })
+
+  it('demotes empty Tag A into Tag B preset preserving preset_id (even with collision) and promotes it back accurately', () => {
+    docRepo.createDocument({ id: 'doc_demote_empty', title: '空指针降级与提拔' })
+    tagRepo.createTag({ id: 'tag_a', name: 'A标签' })
+    tagRepo.createTag({ id: 'tag_b', name: 'B母标签' })
+
+    blockRepo.createBlock({
+      id: 'b_only_a',
+      document_id: 'doc_demote_empty',
+      type: 'paragraph',
+      content_json: '{}',
+      content_text: '只有A的块',
+      sort_order: 'a0',
+    })
+    blockRepo.createBlock({
+      id: 'b_both_ab',
+      document_id: 'doc_demote_empty',
+      type: 'paragraph',
+      content_json: '{}',
+      content_text: '同时有A和B的块',
+      sort_order: 'a1',
+    })
+    blockRepo.createBlock({
+      id: 'b_only_b',
+      document_id: 'doc_demote_empty',
+      type: 'paragraph',
+      content_json: '{}',
+      content_text: '只有B的块',
+      sort_order: 'a2',
+    })
+
+    tagRepo.setBlockTagInstances('b_only_a', [{ instance_id: '', tag_id: 'tag_a' }])
+    tagRepo.setBlockTagInstances('b_both_ab', [
+      { instance_id: '', tag_id: 'tag_b' },
+      { instance_id: '', tag_id: 'tag_a' },
+    ])
+    tagRepo.setBlockTagInstances('b_only_b', [{ instance_id: '', tag_id: 'tag_b' }])
+
+    // Demote A into an empty preset under B
+    const demotedPreset = tagRepo.demoteTagToPreset('tag_a', 'tag_b', {
+      preset_name: 'A收编预设',
+    })
+
+    expect(tagRepo.getBlockTagInstances('b_only_a').map((i) => ({ tag_id: i.tag_id, preset_id: i.preset_id }))).toEqual([
+      { tag_id: 'tag_b', preset_id: demotedPreset.id },
+    ])
+    const bothInstances = tagRepo.getBlockTagInstances('b_both_ab')
+    expect(bothInstances.length).toBe(2)
+    expect(bothInstances.some((i) => i.tag_id === 'tag_b' && !i.preset_id)).toBe(true)
+    expect(bothInstances.some((i) => i.tag_id === 'tag_b' && i.preset_id === demotedPreset.id)).toBe(true)
+    expect(tagRepo.getBlockTagInstances('b_only_b').every((i) => !i.preset_id)).toBe(true)
+
+    // Promote that empty preset back to a standalone tag: only b_only_a and b_both_ab should get it
+    const promotedTag = tagRepo.promotePresetToTag(demotedPreset.id)
+    expect(tagRepo.getBlockTags('b_only_a')).toEqual([promotedTag.id])
+    expect(tagRepo.getBlockTags('b_both_ab')).toContain(promotedTag.id)
+    expect(tagRepo.getBlockTags('b_both_ab')).toContain('tag_b')
+    expect(tagRepo.getBlockTags('b_only_b')).toEqual(['tag_b'])
+  })
 })

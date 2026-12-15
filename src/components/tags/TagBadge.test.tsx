@@ -545,4 +545,65 @@ describe('TagBadge and Property Popover', () => {
     // Popover should close
     expect(screen.queryByTestId('goto-tag-edit-btn-tag_vergil')).toBeNull()
   })
+
+  it('renders empty shortcut preset when presetId is explicitly provided', () => {
+    const emptyPreset: TagPreset = {
+      id: 'preset_empty_3v',
+      tag_id: 'tag_vergil',
+      name: '3V空指针',
+      icon: '⚡',
+      color: '#f59e0b',
+      preset_values: {},
+      created_at: 1000,
+      updated_at: 1000,
+    }
+
+    render(
+      <TagBadge
+        tag={mockTag}
+        presetId="preset_empty_3v"
+        properties={mockProps}
+        values={[]}
+        presets={[emptyPreset]}
+      />
+    )
+
+    const badge = screen.getByTestId('tag-badge-tag_vergil')
+    expect(badge.textContent).toContain('3V空指针')
+    expect(badge.textContent).toContain('(维吉尔)')
+  })
+
+  it('falls back to parent tag when values deviate from explicit presetId definition', () => {
+    const presetWithVal: TagPreset = {
+      id: 'preset_yamato',
+      tag_id: 'tag_vergil',
+      name: '阎魔刀模式',
+      icon: '⚡',
+      preset_values: { prop_weapon: '阎魔刀' },
+      created_at: 1000,
+      updated_at: 1000,
+    }
+
+    render(
+      <TagBadge
+        tag={mockTag}
+        presetId="preset_yamato"
+        properties={mockProps}
+        values={[
+          {
+            block_id: 'b_1',
+            tag_id: 'tag_vergil',
+            property_id: 'prop_weapon',
+            val_json: JSON.stringify('幻影剑'),
+          },
+        ]}
+        presets={[presetWithVal]}
+      />
+    )
+
+    const badge = screen.getByTestId('tag-badge-tag_vergil')
+    expect(badge.textContent).not.toContain('阎魔刀模式')
+    expect(badge.textContent).toContain('维吉尔')
+    expect(badge.textContent).toContain('幻影剑')
+  })
 })

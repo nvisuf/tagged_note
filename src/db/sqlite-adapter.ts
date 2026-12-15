@@ -298,6 +298,11 @@ export async function createSqliteAdapter(options: SqliteAdapterOptions = {}): P
     console.error('Migration error for block_tags instance_id:', err)
   }
 
+  // Safe migration for block_tags.preset_id
+  try {
+    db.run("ALTER TABLE block_tags ADD COLUMN preset_id TEXT;")
+  } catch {}
+
   try {
     const btvInfo = db.exec("PRAGMA table_info(block_tag_values);")
     const btvExists = btvInfo.length > 0 && btvInfo[0].values.length > 0
@@ -335,6 +340,7 @@ export async function createSqliteAdapter(options: SqliteAdapterOptions = {}): P
   try {
     db.run(`
       DELETE FROM block_tags WHERE tag_id NOT IN (SELECT id FROM tags);
+      UPDATE block_tags SET preset_id = NULL WHERE preset_id IS NOT NULL AND preset_id NOT IN (SELECT id FROM tag_presets);
       DELETE FROM block_tag_values WHERE tag_id NOT IN (SELECT id FROM tags);
       DELETE FROM block_tag_values WHERE property_id NOT IN (SELECT id FROM properties);
       DELETE FROM block_tag_values WHERE (tag_id, property_id) NOT IN (SELECT tag_id, property_id FROM tag_properties);

@@ -1,9 +1,10 @@
-import type { BlockTagValue, TagProperty } from '../types/domain'
+import type { BlockTagValue, TagPreset, TagProperty } from '../types/domain'
 import { parseOptionsConfig } from '../types/domain'
 
 export interface BoxTagBinding {
   instanceId: string
   tagId: string
+  presetId?: string
 }
 
 export function generateTagInstanceId(): string {
@@ -16,13 +17,21 @@ export function getBoxTagBindings(attrs?: {
 } | null): BoxTagBinding[] {
   if (!attrs) return []
   if (Array.isArray(attrs.tagInstances) && attrs.tagInstances.length > 0) {
-    return attrs.tagInstances.filter(
-      (item): item is BoxTagBinding =>
-        Boolean(item) &&
-        typeof item === 'object' &&
-        typeof (item as any).tagId === 'string' &&
-        typeof (item as any).instanceId === 'string'
-    )
+    return attrs.tagInstances
+      .filter(
+        (item): item is BoxTagBinding =>
+          Boolean(item) &&
+          typeof item === 'object' &&
+          typeof (item as any).tagId === 'string' &&
+          typeof (item as any).instanceId === 'string'
+      )
+      .map((item) => ({
+        instanceId: item.instanceId,
+        tagId: item.tagId,
+        ...(typeof (item as any).presetId === 'string' && (item as any).presetId.length > 0
+          ? { presetId: (item as any).presetId }
+          : {}),
+      }))
   }
   if (Array.isArray(attrs.tags) && attrs.tags.length > 0) {
     return attrs.tags
@@ -134,4 +143,27 @@ export function areTagPropertiesEqual(
   const mapA = buildNormalizedPropertyMap(a, properties)
   const mapB = buildNormalizedPropertyMap(b, properties)
   return JSON.stringify(mapA) === JSON.stringify(mapB)
+}
+
+export function doesValuesMatchPreset(
+  values: BlockTagValue[],
+  preset: TagPreset,
+  properties: TagProperty[]
+): boolean {
+  const activeEntries = Object.entries(preset.preset_values || {}).filter(
+    ([, val]) => val !== undefined && val !== null && val !== ''
+  )
+  if (activeEntries.length === 0) return true
+
+  return activeEntries.every(([propId, val]) => {
+    if (!properties.some((prop) => prop.id === propId)) return false
+    const v = values.find((item) => item.property_id === propId)
+    if (!v) return false
+    try {
+      const parsed = JSON.parse(v.val_json)
+      return JSON.stringify(parsed) === JSON.stringify(val)
+    } catch {
+      return v.val_json === String(val)
+    }
+  })
 }
