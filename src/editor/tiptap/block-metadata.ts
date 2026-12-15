@@ -80,6 +80,39 @@ export const BlockMetadata = Extension.create<BlockMetadataOptions>({
             },
             keepOnSplit: false,
           },
+          customCreatedAt: {
+            default: null,
+            parseHTML: (element) => {
+              const val = element.getAttribute('data-custom-created-at')
+              return val ? Number(val) : null
+            },
+            renderHTML: (attributes) => {
+              if (attributes.customCreatedAt == null) return {}
+              return { 'data-custom-created-at': String(attributes.customCreatedAt) }
+            },
+            keepOnSplit: false,
+          },
+          customCreatedAtHasTime: {
+            default: true,
+            parseHTML: (element) => element.getAttribute('data-custom-created-at-has-time') !== 'false',
+            renderHTML: (attributes) => {
+              if (attributes.customCreatedAtHasTime !== false) return {}
+              return { 'data-custom-created-at-has-time': 'false' }
+            },
+            keepOnSplit: false,
+          },
+          timestampSource: {
+            default: 'auto',
+            parseHTML: (element) => {
+              const val = element.getAttribute('data-timestamp-source')
+              return val === 'manual' || val === 'imported' ? val : 'auto'
+            },
+            renderHTML: (attributes) => {
+              if (!attributes.timestampSource || attributes.timestampSource === 'auto') return {}
+              return { 'data-timestamp-source': String(attributes.timestampSource) }
+            },
+            keepOnSplit: false,
+          },
           tags: {
             default: [],
             parseHTML: (element) => {
@@ -170,6 +203,9 @@ export const BlockMetadata = Extension.create<BlockMetadataOptions>({
                   blockId: id,
                   createdAt: now,
                   updatedAt: now,
+                  customCreatedAt: null,
+                  customCreatedAtHasTime: true,
+                  timestampSource: 'auto',
                   tags: [], // 铁律 1: 新建或拆出块强制清空 tags
                   tagInstances: [],
                   collapsed: isDuplicate ? false : Boolean(node.attrs.collapsed),

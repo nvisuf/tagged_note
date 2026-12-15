@@ -23,6 +23,7 @@ export interface BoxEditorContextValue {
     instanceId?: string
   ) => void
   onNavigateToTag?: (tagId: string) => void
+  onEditDateDivider?: (pos: number) => void
 }
 
 const DEFAULT_CONTEXT: BoxEditorContextValue = {
@@ -39,6 +40,7 @@ const DEFAULT_CONTEXT: BoxEditorContextValue = {
   onRemoveTag: () => {},
   onUpdatePropertyValue: () => {},
   onNavigateToTag: undefined,
+  onEditDateDivider: undefined,
 }
 
 const BoxEditorContext = createContext<BoxEditorContextValue>(DEFAULT_CONTEXT)

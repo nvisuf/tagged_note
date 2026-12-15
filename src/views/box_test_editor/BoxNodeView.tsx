@@ -4,7 +4,7 @@ import { TextSelection } from '@tiptap/pm/state'
 import { ChevronDown, ChevronRight, Plus } from 'lucide-react'
 import { TagBadge } from '../../components/tags/TagBadge'
 import type { BlockTagValue, Tag } from '../../types/domain'
-import { formatFullTimestamp } from '../../editor/tiptap/BlockNodeView'
+import { formatBoxTimestampDisplay, type TimestampSource } from '../../utils/box-timestamp'
 import { getBoxSummaryText, snapBoxWidth } from './BoxBlock'
 import { BoxActionMenu } from './BoxActionMenu'
 import { useBoxEditorContext } from './BoxEditorContext'
@@ -28,6 +28,16 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
   const blockId = (node.attrs.blockId as string) || ''
   const createdAt = node.attrs.createdAt as number | undefined
   const updatedAt = node.attrs.updatedAt as number | undefined
+  const customCreatedAt = node.attrs.customCreatedAt as number | null | undefined
+  const customCreatedAtHasTime = node.attrs.customCreatedAtHasTime as boolean | undefined
+  const timestampSource = node.attrs.timestampSource as TimestampSource | undefined
+  const timestampDisplay = formatBoxTimestampDisplay({
+    createdAt,
+    updatedAt,
+    customCreatedAt,
+    customCreatedAtHasTime,
+    timestampSource,
+  })
   const tagBindings = getBoxTagBindings(node.attrs)
 
   const attrWidth =
@@ -109,10 +119,21 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
 
   const handleDelete = () => {
     const pos = getPos()
-    const isOnlyTopLevelBox =
-      typeof pos === 'number' && pos === 0 && editor.state.doc.childCount <= 1
+    let topLevelBoxCount = 0
+    let isCurrentTopLevel = false
+    let scanPos = 0
+    for (let i = 0; i < editor.state.doc.childCount; i++) {
+      const child = editor.state.doc.child(i)
+      if (child.type.name === 'boxBlock') {
+        topLevelBoxCount += 1
+        if (typeof pos === 'number' && scanPos === pos) {
+          isCurrentTopLevel = true
+        }
+      }
+      scanPos += child.nodeSize
+    }
 
-    if (isOnlyTopLevelBox) {
+    if (isCurrentTopLevel && topLevelBoxCount <= 1 && typeof pos === 'number') {
       editor
         .chain()
         .focus()
@@ -125,8 +146,8 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
               { width: 100, collapsed: false },
               paragraphType.create()
             )
-            tr.replaceWith(0, state.doc.content.size, emptyBox)
-            tr.setSelection(TextSelection.near(tr.doc.resolve(2)))
+            tr.replaceWith(pos, pos + node.nodeSize, emptyBox)
+            tr.setSelection(TextSelection.near(tr.doc.resolve(pos + 2)))
           }
           return true
         })
@@ -264,7 +285,10 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
               <span className="font-mono tracking-tight truncate">
                 {ctx.showTimestamps && (
                   <>
-                    创建: {formatFullTimestamp(createdAt)} | 编辑: {formatFullTimestamp(updatedAt)}
+                    <span>{timestampDisplay.primary}</span>
+                    {timestampDisplay.secondary && (
+                      <span className="opacity-70 ml-1.5">({timestampDisplay.secondary})</span>
+                    )}
                   </>
                 )}
                 {ctx.showTimestamps && ctx.showUid && ' | '}

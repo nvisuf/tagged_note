@@ -213,6 +213,20 @@ ul[data-type='taskList'] ul[data-type='taskList'] {
   display: none;
 }
 
+.box-mvp-editor[data-show-date-dividers="true"] .tiptap > .date-folded-hidden {
+  display: none !important;
+}
+
+.box-mvp-editor[data-show-date-dividers="false"] .tiptap > .node-dateDivider {
+  display: none !important;
+}
+
+.box-mvp-editor .tiptap > .node-dateDivider {
+  flex: 0 0 100%;
+  width: 100%;
+  min-width: 0;
+}
+
 .box-mvp-editor .tiptap> :not(.node-boxBlock),
 .box-mvp-editor .box-block-content> :not(.node-boxBlock),
 .box-mvp-editor .box-block-content>[data-node-view-content-react]> :not(.node-boxBlock) {

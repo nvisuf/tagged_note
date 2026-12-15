@@ -21,6 +21,9 @@ export interface DocumentDisplayOptions {
   showInheritedTags: boolean
   showTimestamps: boolean
   showUid: boolean
+  showDateDividers: boolean
+  showOutlineDates: boolean
+  showOutlineHeadings: boolean
 }
 
 export const DEFAULT_DOCUMENT_DISPLAY_OPTIONS: DocumentDisplayOptions = {
@@ -28,6 +31,9 @@ export const DEFAULT_DOCUMENT_DISPLAY_OPTIONS: DocumentDisplayOptions = {
   showInheritedTags: false,
   showTimestamps: false,
   showUid: false,
+  showDateDividers: false,
+  showOutlineDates: true,
+  showOutlineHeadings: true,
 }
 
 interface AppState {
@@ -104,7 +110,10 @@ export const useAppStore = create<AppState>()(
       setTags: (tags) => set({ tags }),
       setSelectedBlockIds: (selectedBlockIds) => set({ selectedBlockIds }),
       toggleDocumentDisplayOption: (documentId, key) => set((state) => {
-        const current = state.documentDisplayOptions[documentId] ?? DEFAULT_DOCUMENT_DISPLAY_OPTIONS
+        const current = {
+          ...DEFAULT_DOCUMENT_DISPLAY_OPTIONS,
+          ...(state.documentDisplayOptions[documentId] ?? {}),
+        }
         return {
           documentDisplayOptions: {
             ...state.documentDisplayOptions,

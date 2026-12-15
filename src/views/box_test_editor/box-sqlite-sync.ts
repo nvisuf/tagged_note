@@ -171,6 +171,20 @@ export function loadBoxDocFromSqlite(
       }
     }
 
+    if (b.type === 'dateDivider' || parsed?.type === 'dateDivider') {
+      const date = (typeof parsed?.attrs?.date === 'string' ? parsed.attrs.date : b.content_text || '').trim()
+      if (!date) return null
+      return {
+        type: 'dateDivider',
+        attrs: {
+          blockId: b.id,
+          level: parsed?.attrs?.level === 'year' || parsed?.attrs?.level === 'month' ? parsed.attrs.level : 'day',
+          date,
+          collapsed: Boolean(parsed?.attrs?.collapsed),
+        },
+      }
+    }
+
     if (parsed?.type === 'boxBlock') {
       width = typeof parsed.attrs?.width === 'number' ? parsed.attrs.width : 100
       collapsed = Boolean(parsed.attrs?.collapsed)
@@ -211,12 +225,25 @@ export function loadBoxDocFromSqlite(
       content.push({ type: 'paragraph' })
     }
 
+    const customCreatedAt =
+      typeof parsed?.attrs?.customCreatedAt === 'number' && Number.isFinite(parsed.attrs.customCreatedAt)
+        ? parsed.attrs.customCreatedAt
+        : null
+    const customCreatedAtHasTime = parsed?.attrs?.customCreatedAtHasTime !== false
+    const timestampSource =
+      parsed?.attrs?.timestampSource === 'manual' || parsed?.attrs?.timestampSource === 'imported'
+        ? parsed.attrs.timestampSource
+        : 'auto'
+
     return {
       type: 'boxBlock',
       attrs: {
         blockId: b.id,
         createdAt: b.created_at,
         updatedAt: b.updated_at,
+        customCreatedAt,
+        customCreatedAtHasTime,
+        timestampSource,
         tags,
         tagInstances: tagInstances.map((inst) => ({
           instanceId: inst.instance_id ?? '',
@@ -279,6 +306,55 @@ export function saveBoxDocToSqlite(
 
   const visitBoxes = (nodes: any[], parentBlockId: string | null) => {
     for (const node of nodes) {
+      if (node.type === 'dateDivider') {
+        const date = typeof node.attrs?.date === 'string' ? node.attrs.date.trim() : ''
+        if (!date) continue
+
+        const blockId = (node.attrs?.blockId as string) || generateBlockId()
+        newBlockIds.add(blockId)
+
+        const sort_order = `a${(globalOrderCounter++).toString().padStart(5, '0')}`
+        const level = node.attrs?.level === 'year' || node.attrs?.level === 'month' ? node.attrs.level : 'day'
+        const collapsed = Boolean(node.attrs?.collapsed)
+        const content_json = JSON.stringify({
+          type: 'dateDivider',
+          attrs: { level, date, collapsed },
+        })
+        const content_text = date
+
+        if (!existingMap.has(blockId)) {
+          blockRepo.createBlock({
+            id: blockId,
+            document_id: documentId,
+            parent_block_id: parentBlockId,
+            type: 'dateDivider',
+            content_json,
+            content_text,
+            sort_order,
+          })
+        } else {
+          const existing = existingMap.get(blockId)!
+          const needsUpdate =
+            existing.parent_block_id !== parentBlockId ||
+            existing.content_text !== content_text ||
+            existing.content_json !== content_json ||
+            existing.type !== 'dateDivider' ||
+            existing.sort_order !== sort_order
+
+          if (needsUpdate) {
+            blockRepo.updateBlock(blockId, {
+              parent_block_id: parentBlockId,
+              type: 'dateDivider',
+              content_json,
+              content_text,
+              sort_order,
+              updated_at: Date.now(),
+            })
+          }
+        }
+        continue
+      }
+
       if (node.type !== 'boxBlock') continue
 
       const blockId = (node.attrs?.blockId as string) || generateBlockId()
@@ -306,12 +382,21 @@ export function saveBoxDocToSqlite(
       }
 
       const content_text = extractBoxPlainText(serializedChildren)
+      const boxJsonAttrs: Record<string, unknown> = {
+        width: typeof node.attrs?.width === 'number' ? node.attrs.width : 100,
+        collapsed: Boolean(node.attrs?.collapsed),
+      }
+      if (typeof node.attrs?.customCreatedAt === 'number' && Number.isFinite(node.attrs.customCreatedAt)) {
+        boxJsonAttrs.customCreatedAt = node.attrs.customCreatedAt
+        boxJsonAttrs.customCreatedAtHasTime = node.attrs.customCreatedAtHasTime !== false
+      }
+      if (node.attrs?.timestampSource === 'manual' || node.attrs?.timestampSource === 'imported') {
+        boxJsonAttrs.timestampSource = node.attrs.timestampSource
+      }
+
       const content_json = JSON.stringify({
         type: 'boxBlock',
-        attrs: {
-          width: typeof node.attrs?.width === 'number' ? node.attrs.width : 100,
-          collapsed: Boolean(node.attrs?.collapsed),
-        },
+        attrs: boxJsonAttrs,
         content: serializedChildren,
       })
 

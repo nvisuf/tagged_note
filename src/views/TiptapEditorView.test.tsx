@@ -354,4 +354,178 @@ describe('TiptapEditorView Component Integration', () => {
       expect(childBox.querySelector('[data-testid="tag-badge-tag_weapon"]')?.textContent).toContain('叛逆之刃')
     })
   })
+
+  it('supports date divider folding, editing date with sync to boxes (preserving original createdAt), and empty hh:mm', async () => {
+    docRepo.createDocument({ id: 'doc_dates', title: '日记测试文档' })
+    blockRepo.createBlock({
+      id: 'd_day_1',
+      document_id: 'doc_dates',
+      type: 'dateDivider',
+      content_json: JSON.stringify({
+        type: 'dateDivider',
+        attrs: { level: 'day', date: '2026-12-10', collapsed: false },
+      }),
+      content_text: '2026-12-10',
+      sort_order: 'a00000',
+    })
+    blockRepo.createBlock({
+      id: 'b_diary_1',
+      document_id: 'doc_dates',
+      type: 'boxBlock',
+      content_json: JSON.stringify({
+        type: 'boxBlock',
+        attrs: { width: 100, collapsed: false },
+        content: [
+          { type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: '日记标题' }] },
+          { type: 'paragraph', content: [{ type: 'text', text: '日记正文内容' }] },
+        ],
+      }),
+      content_text: '日记标题\n日记正文内容',
+      sort_order: 'a00001',
+    })
+
+    render(
+      <TiptapEditorView
+        documentId="doc_dates"
+        documentTitle="日记测试文档"
+        blockRepo={blockRepo}
+        tagRepo={tagRepo}
+      />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('日记正文内容')).toBeInTheDocument()
+      expect(document.querySelector('[data-type="date-divider"]')).not.toBeNull()
+    })
+
+    // Toggle fold on the date divider -> box gets .date-folded-hidden class
+    fireEvent.click(screen.getByLabelText('折叠该时间段'))
+    await waitFor(() => {
+      const boxNodeWrapper = document.querySelector('.node-boxBlock')
+      expect(boxNodeWrapper?.classList.contains('date-folded-hidden')).toBe(true)
+    })
+
+    // Unfold
+    fireEvent.click(screen.getByLabelText('展开该时间段'))
+    await waitFor(() => {
+      const boxNodeWrapper = document.querySelector('.node-boxBlock')
+      expect(boxNodeWrapper?.classList.contains('date-folded-hidden')).toBe(false)
+    })
+
+    // Open edit dialog & change date to 2025-08-12 with sync & empty hh:mm
+    fireEvent.click(screen.getByLabelText('编辑日期分割线'))
+    await waitFor(() => {
+      expect(screen.getByText('编辑日期分割线')).toBeInTheDocument()
+    })
+
+    const dateInput = document.getElementById('date-divider-input') as HTMLInputElement
+    fireEvent.change(dateInput, { target: { value: '2025-08-12' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+
+    // Turn on timestamps display and verify modified date vs original createdAt
+    fireEvent.click(screen.getByTitle('切换正文中显示时间戳'))
+    await waitFor(() => {
+      expect(screen.getByText(/日期\(已改\): 2025-08-12/)).toBeInTheDocument()
+      expect(screen.getByText(/原创建:/)).toBeInTheDocument()
+    })
+  })
+
+  it('renders Notion-style hover outline rail that expands on hover with date and heading toggles', async () => {
+    docRepo.createDocument({ id: 'doc_outline', title: '目录测试文档' })
+    blockRepo.createBlock({
+      id: 'd_year_1',
+      document_id: 'doc_outline',
+      type: 'dateDivider',
+      content_json: JSON.stringify({
+        type: 'dateDivider',
+        attrs: { level: 'year', date: '2026', collapsed: false },
+      }),
+      content_text: '2026',
+      sort_order: 'a00000',
+    })
+    blockRepo.createBlock({
+      id: 'b_head_1',
+      document_id: 'doc_outline',
+      type: 'boxBlock',
+      content_json: JSON.stringify({
+        type: 'boxBlock',
+        attrs: { width: 100, collapsed: false },
+        content: [
+          { type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: '目录测试标题' }] },
+        ],
+      }),
+      content_text: '目录测试标题',
+      sort_order: 'a00001',
+    })
+
+    render(
+      <TiptapEditorView
+        documentId="doc_outline"
+        documentTitle="目录测试文档"
+        blockRepo={blockRepo}
+        tagRepo={tagRepo}
+      />
+    )
+
+    const rail = await screen.findByTestId('outline-tick-rail')
+    expect(screen.queryByTestId('outline-panel')).not.toBeInTheDocument()
+
+    // Hover to expand outline panel
+    fireEvent.mouseEnter(rail)
+    const panel = await screen.findByTestId('outline-panel')
+    expect(panel).toHaveTextContent('2026')
+    expect(panel).toHaveTextContent('目录测试标题')
+
+    // Toggle off dates -> date disappears, heading remains
+    fireEvent.click(screen.getByTitle('显示/关闭日期'))
+    await waitFor(() => {
+      expect(panel).not.toHaveTextContent('2026')
+      expect(panel).toHaveTextContent('目录测试标题')
+    })
+
+    // Toggle off headings -> both hidden
+    fireEvent.click(screen.getByTitle('显示/关闭标题'))
+    await waitFor(() => {
+      expect(panel).toHaveTextContent('已隐藏日期与标题')
+    })
+  })
+
+  it('auto-generates date dividers in background (hidden by default) and toggles visibility via toolbar', async () => {
+    docRepo.createDocument({ id: 'doc_autogen', title: '自动时间线隐藏测试' })
+    blockRepo.createBlock({
+      id: 'b_auto_1',
+      document_id: 'doc_autogen',
+      type: 'boxBlock',
+      content_json: JSON.stringify({
+        type: 'boxBlock',
+        attrs: { width: 100, collapsed: false },
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: '自动生成时间线的盒子' }] }],
+      }),
+      content_text: '自动生成时间线的盒子',
+      sort_order: 'a00000',
+    })
+
+    render(
+      <TiptapEditorView
+        documentId="doc_autogen"
+        documentTitle="自动时间线隐藏测试"
+        blockRepo={blockRepo}
+        tagRepo={tagRepo}
+      />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('自动生成时间线的盒子')).toBeInTheDocument()
+      expect(document.querySelectorAll('[data-type="date-divider"]').length).toBeGreaterThanOrEqual(3)
+    })
+
+    const editorContainer = document.querySelector('.box-mvp-editor')
+    expect(editorContainer?.getAttribute('data-show-date-dividers')).toBe('false')
+
+    // Click toolbar toggle to show date dividers
+    fireEvent.click(screen.getByTitle('切换正文中显示日期折叠线'))
+    await waitFor(() => {
+      expect(editorContainer?.getAttribute('data-show-date-dividers')).toBe('true')
+    })
+  })
 })

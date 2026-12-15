@@ -16,15 +16,46 @@ import {
   Tag as TagIcon,
   Hash,
   CalendarClock,
+  CalendarDays,
+  CalendarPlus,
   Split,
   GitBranch,
 } from 'lucide-react'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '../components/ui/dialog'
+import { Button } from '../components/ui/button'
+import { Input } from '../components/ui/input'
+import { Label } from '../components/ui/label'
 import { TagAutocompleteModal } from '../components/tags/TagAutocompleteModal'
 import { BlockMetadata, TagSuggestion } from '../editor/tiptap'
 import { Toolbar } from './test_editor/EditorToolBar'
 import { BlockActionMenu } from './test_editor/BlockActionMenu'
 import { RawHtmlBlock } from './test_editor/RawHtmlBlock'
-import { BoxBlock, BoxDocument } from './box_test_editor/BoxBlock'
+import { BoxBlock } from './box_test_editor/BoxBlock'
+import {
+  BoxTimelineDocument,
+  DateDivider,
+  getSectionStats,
+  normalizeDividerLevel,
+  parseFlexibleDateString,
+} from './box_test_editor/DateDivider'
+import {
+  DateDividerEditDialog,
+  type DateDividerEditConfirmPayload,
+} from './box_test_editor/DateDividerEditDialog'
+import { EditorOutline } from './box_test_editor/EditorOutline'
+import {
+  applyDateToTimestamp,
+  formatDateOnly,
+  getEffectiveBoxTimestamp,
+  type DateDividerLevel,
+} from '../utils/box-timestamp'
 import { BoxImage, InlineImage } from './box_test_editor/InlineImage'
 import { BoxEditorProvider } from './box_test_editor/BoxEditorContext'
 import { DEFAULT_DOCUMENT_DISPLAY_OPTIONS, useAppStore } from '../store/useAppStore'
@@ -64,7 +95,7 @@ const INNER_BLOCK_NESTED_CONFIG = {
     {
       id: 'excludeBoxBlock',
       evaluate: ({ node }: { node: ProseMirrorNode }) =>
-        node.type.name === 'boxBlock' ? 1000 : 0,
+        node.type.name === 'boxBlock' || node.type.name === 'dateDivider' ? 1000 : 0,
     },
   ],
 }
@@ -86,6 +117,10 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
   const [tagVersion, setTagVersion] = useState(0)
   const [blockValuesMap, setBlockValuesMap] = useState<Record<string, BlockTagValue[]>>({})
   const [hoveredPos, setHoveredPos] = useState<number | null>(null)
+  const [editingDividerPos, setEditingDividerPos] = useState<number | null>(null)
+  const [insertDateDialogOpen, setInsertDateDialogOpen] = useState(false)
+  const [insertDateText, setInsertDateText] = useState(() => formatDateOnly(Date.now()))
+  const [insertDateError, setInsertDateError] = useState<string | null>(null)
   const [lightboxState, setLightboxState] = useState<{
     images: LightboxImageItem[]
     initialIndex: number
@@ -97,6 +132,9 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
   )
   const toggleDocumentDisplayOption = useAppStore((state) => state.toggleDocumentDisplayOption)
   const { showTags, showInheritedTags, showTimestamps, showUid } = displayOptions
+  const showDateDividers = displayOptions.showDateDividers ?? false
+  const showOutlineDates = displayOptions.showOutlineDates ?? true
+  const showOutlineHeadings = displayOptions.showOutlineHeadings ?? true
 
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -151,18 +189,20 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
     `
   }, [blockRepo, tagRepo, documentId])
 
-  const onSelectTagRef = useRef<(tag: Tag, blockId: string) => void>(() => {})
-  const onSelectPresetRef = useRef<(preset: TagPreset, blockId: string) => void>(() => {})
+  const onSelectTagRef = useRef<(tag: Tag, blockId: string) => void>(() => { })
+  const onSelectPresetRef = useRef<(preset: TagPreset, blockId: string) => void>(() => { })
 
   const editor = useEditor({
     onCreate: ({ editor: e }) => {
       editorRef.current = e
     },
     extensions: [
-      BoxDocument,
+      BoxTimelineDocument,
       BoxBlock,
+      DateDivider,
       StarterKit.configure({
         document: false,
+        trailingNode: false,
         dropcursor: {
           color: 'hsl(var(--primary))',
           width: 3,
@@ -251,6 +291,20 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
   })
 
   editorRef.current = editor
+
+  // Ensure every document has chronological dateDividers generated in the background (hidden by default)
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return
+    let hasDivider = false
+    let hasBox = false
+    editor.state.doc.forEach((node) => {
+      if (node.type.name === 'dateDivider') hasDivider = true
+      if (node.type.name === 'boxBlock') hasBox = true
+    })
+    if (!hasDivider && hasBox) {
+      editor.commands.generateMissingDateDividers()
+    }
+  }, [editor, documentId])
 
   // Flush on unmount
   useEffect(() => {
@@ -535,6 +589,78 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
     setActivePicker(null)
   }
 
+  const editingDividerInfo = useMemo(() => {
+    if (!editor || editingDividerPos === null) return null
+    const node = editor.state.doc.nodeAt(editingDividerPos)
+    if (!node || node.type.name !== 'dateDivider') return null
+    const stats = getSectionStats(editor.state.doc, editingDividerPos)
+    return {
+      pos: editingDividerPos,
+      level: normalizeDividerLevel(node.attrs.level) as DateDividerLevel,
+      date: String(node.attrs.date || ''),
+      affectedBoxCount: stats.boxPositions.length,
+      boxPositions: stats.boxPositions,
+    }
+  }, [editor, editingDividerPos])
+
+  const handleEditDateDividerConfirm = useCallback(
+    (payload: DateDividerEditConfirmPayload) => {
+      if (!editor || !editingDividerInfo) return
+      const dividerNode = editor.state.doc.nodeAt(editingDividerInfo.pos)
+      if (!dividerNode || dividerNode.type.name !== 'dateDivider') {
+        setEditingDividerPos(null)
+        return
+      }
+
+      const tr = editor.state.tr
+      tr.setNodeMarkup(editingDividerInfo.pos, undefined, {
+        ...dividerNode.attrs,
+        level: payload.level,
+        date: payload.date,
+      })
+
+      if (payload.syncBoxes) {
+        for (const boxPos of editingDividerInfo.boxPositions) {
+          const boxNode = tr.doc.nodeAt(boxPos)
+          if (!boxNode || boxNode.type.name !== 'boxBlock') continue
+          const baseTs = getEffectiveBoxTimestamp(boxNode.attrs)
+          const nextCustomTs = applyDateToTimestamp(
+            baseTs,
+            payload.level,
+            payload.date,
+            !payload.clearTime
+          )
+          const nextSource = boxNode.attrs.timestampSource === 'imported' ? 'imported' : 'manual'
+          tr.setNodeMarkup(boxPos, undefined, {
+            ...boxNode.attrs,
+            customCreatedAt: nextCustomTs,
+            customCreatedAtHasTime: !payload.clearTime,
+            timestampSource: nextSource,
+          })
+        }
+      }
+
+      tr.setMeta('skipAutoDateDivider', true)
+      editor.view.dispatch(tr)
+      setEditingDividerPos(null)
+    },
+    [editor, editingDividerInfo]
+  )
+
+  const handleDeleteEditingDivider = useCallback(() => {
+    if (!editor || !editingDividerInfo) return
+    const dividerNode = editor.state.doc.nodeAt(editingDividerInfo.pos)
+    if (dividerNode && dividerNode.type.name === 'dateDivider') {
+      const tr = editor.state.tr.delete(
+        editingDividerInfo.pos,
+        editingDividerInfo.pos + dividerNode.nodeSize
+      )
+      tr.setMeta('skipAutoDateDivider', true)
+      editor.view.dispatch(tr)
+    }
+    setEditingDividerPos(null)
+  }, [editor, editingDividerInfo])
+
   if (!editor) {
     return (
       <div className="p-8 text-center text-sm text-muted-foreground">
@@ -579,6 +705,7 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
         onOpenTagPicker: (bId, anchor) => setActivePicker({ blockId: bId, anchor }),
         onRemoveTag: handleRemoveTag,
         onUpdatePropertyValue: handleUpdatePropertyValue,
+        onEditDateDivider: (pos) => setEditingDividerPos(pos),
       }}
     >
       <div className="space-y-3 animate-in fade-in duration-150">
@@ -608,13 +735,26 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
                   <span>拆盒 / 新建</span>
                 </button>
 
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInsertDateText(formatDateOnly(Date.now()))
+                    setInsertDateError(null)
+                    setInsertDateDialogOpen(true)
+                  }}
+                  className="flex items-center gap-1 px-2 py-1 rounded hover:bg-accent text-xs font-medium text-foreground transition-colors"
+                  title="输入日期并在对应时间位置插入日期线与新盒子"
+                >
+                  <CalendarPlus className="w-3.5 h-3.5 text-violet-400" />
+                  <span>+ 日期线</span>
+                </button>
+
                 <div className="ml-auto flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
                   <button
                     type="button"
                     onClick={() => toggleDocumentDisplayOption(documentId, 'showTags')}
-                    className={`inline-flex items-center gap-1 px-2 py-1 rounded transition-colors ${
-                      showTags ? 'bg-violet-500/20 text-violet-400 font-medium' : 'hover:bg-accent'
-                    }`}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded transition-colors ${showTags ? 'bg-violet-500/20 text-violet-400 font-medium' : 'hover:bg-accent'
+                      }`}
                     title="切换正文中显示标签"
                   >
                     <TagIcon className="w-3 h-3" />
@@ -623,9 +763,8 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
                   <button
                     type="button"
                     onClick={() => toggleDocumentDisplayOption(documentId, 'showInheritedTags')}
-                    className={`inline-flex items-center gap-1 px-2 py-1 rounded transition-colors ${
-                      showInheritedTags ? 'bg-violet-500/20 text-violet-400 font-medium' : 'hover:bg-accent'
-                    }`}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded transition-colors ${showInheritedTags ? 'bg-violet-500/20 text-violet-400 font-medium' : 'hover:bg-accent'
+                      }`}
                     title="切换显示从父盒继承的标签"
                   >
                     <GitBranch className="w-3 h-3" />
@@ -634,9 +773,8 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
                   <button
                     type="button"
                     onClick={() => toggleDocumentDisplayOption(documentId, 'showTimestamps')}
-                    className={`inline-flex items-center gap-1 px-2 py-1 rounded transition-colors ${
-                      showTimestamps ? 'bg-violet-500/20 text-violet-400 font-medium' : 'hover:bg-accent'
-                    }`}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded transition-colors ${showTimestamps ? 'bg-violet-500/20 text-violet-400 font-medium' : 'hover:bg-accent'
+                      }`}
                     title="切换正文中显示时间戳"
                   >
                     <CalendarClock className="w-3 h-3" />
@@ -645,25 +783,32 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
                   <button
                     type="button"
                     onClick={() => toggleDocumentDisplayOption(documentId, 'showUid')}
-                    className={`inline-flex items-center gap-1 px-2 py-1 rounded transition-colors ${
-                      showUid ? 'bg-violet-500/20 text-violet-400 font-medium' : 'hover:bg-accent'
-                    }`}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded transition-colors ${showUid ? 'bg-violet-500/20 text-violet-400 font-medium' : 'hover:bg-accent'
+                      }`}
                     title="切换正文中显示块 UID"
                   >
                     <Hash className="w-3 h-3" />
                     <span>UID</span>
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleDocumentDisplayOption(documentId, 'showDateDividers')}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded transition-colors ${showDateDividers ? 'bg-violet-500/20 text-violet-400 font-medium' : 'hover:bg-accent'
+                      }`}
+                    title="切换正文中显示日期折叠线"
+                  >
+                    <CalendarDays className="w-3 h-3" />
+                    <span>日期线</span>
+                  </button>
 
                   {saveStatus === 'saving' && (
                     <span className="flex items-center gap-1 pl-1 text-amber-500 font-mono">
                       <Clock className="w-3.5 h-3.5 animate-spin" />
-                      保存中...
                     </span>
                   )}
                   {saveStatus === 'saved' && (
                     <span className="flex items-center gap-1 pl-1 text-emerald-500 font-mono">
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      已落盘
                     </span>
                   )}
                 </div>
@@ -683,7 +828,7 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
             computePositionConfig={INNER_DRAG_HANDLE_POSITION}
             nested={INNER_BLOCK_NESTED_CONFIG}
             onNodeChange={({ node, pos }) => {
-              if (pos >= 0 && node?.type.name !== 'boxBlock') {
+              if (pos >= 0 && node?.type.name !== 'boxBlock' && node?.type.name !== 'dateDivider') {
                 setHoveredPos(pos)
               }
             }}
@@ -693,6 +838,7 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
 
           <EditorContent
             editor={editor}
+            data-show-date-dividers={showDateDividers ? 'true' : 'false'}
             className="box-mvp-editor focus:outline-none min-h-[420px] text-foreground text-sm leading-relaxed [&_.tiptap]:outline-none [&_.tiptap]:min-h-[400px]"
           />
         </div>
@@ -702,6 +848,95 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
           initialIndex={lightboxState?.initialIndex ?? null}
           onClose={() => setLightboxState(null)}
         />
+
+        <EditorOutline
+          editor={editor}
+          showDates={showOutlineDates}
+          showHeadings={showOutlineHeadings}
+          onToggleDates={() => toggleDocumentDisplayOption(documentId, 'showOutlineDates')}
+          onToggleHeadings={() => toggleDocumentDisplayOption(documentId, 'showOutlineHeadings')}
+        />
+
+        <DateDividerEditDialog
+          open={editingDividerInfo !== null}
+          onOpenChange={(open) => {
+            if (!open) setEditingDividerPos(null)
+          }}
+          initialLevel={editingDividerInfo?.level ?? 'day'}
+          initialDate={editingDividerInfo?.date ?? ''}
+          affectedBoxCount={editingDividerInfo?.affectedBoxCount ?? 0}
+          onConfirm={handleEditDateDividerConfirm}
+          onDelete={handleDeleteEditingDivider}
+        />
+
+        <Dialog open={insertDateDialogOpen} onOpenChange={setInsertDateDialogOpen}>
+          <DialogContent className="max-w-sm">
+            <DialogHeader>
+              <DialogTitle>按日期插入模块</DialogTitle>
+              <DialogDescription>
+                输入日期后会自动定位到对应时间位置，仅补齐缺失的年/月/日线并新建盒子。
+              </DialogDescription>
+            </DialogHeader>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                const parsed = parseFlexibleDateString(insertDateText)
+                if (!parsed) {
+                  setInsertDateError('请输入有效日期，如 2026/11/18 或 2026-11-18')
+                  return
+                }
+                editor.chain().focus().insertDateEntryAtChronologicalPosition(parsed.fullDate).run()
+                setInsertDateDialogOpen(false)
+              }}
+              className="space-y-4"
+            >
+              <div className="space-y-1.5">
+                <Label htmlFor="insert-date-input">日期</Label>
+                <div className="flex items-center gap-2">
+                  <Input
+                    id="insert-date-input"
+                    type="text"
+                    value={insertDateText}
+                    onChange={(e) => {
+                      setInsertDateText(e.target.value)
+                      if (insertDateError) setInsertDateError(null)
+                    }}
+                    placeholder="2026/11/18 或 2026-11-18"
+                    autoFocus
+                  />
+                  <Input
+                    type="date"
+                    aria-label="选择日期"
+                    value={parseFlexibleDateString(insertDateText)?.fullDate ?? ''}
+                    onChange={(e) => {
+                      if (e.target.value) {
+                        setInsertDateText(e.target.value)
+                        setInsertDateError(null)
+                      }
+                    }}
+                    className="w-36 shrink-0"
+                  />
+                </div>
+                {insertDateError && (
+                  <p className="text-xs text-destructive">{insertDateError}</p>
+                )}
+              </div>
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setInsertDateDialogOpen(false)}
+                >
+                  取消
+                </Button>
+                <Button type="submit" size="sm">
+                  插入并跳转
+                </Button>
+              </DialogFooter>
+            </form>
+          </DialogContent>
+        </Dialog>
 
         {activePicker && (
           <TagAutocompleteModal
