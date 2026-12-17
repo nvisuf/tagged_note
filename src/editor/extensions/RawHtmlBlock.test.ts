@@ -1,13 +1,45 @@
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import { Editor } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
-import { RawHtmlBlock, sanitizeRawHtml, pasteHtmlBlockFromClipboard } from './RawHtmlBlock'
+import { BoxBlock, BoxDocument } from './BoxBlock'
+import {
+  RawHtmlBlock,
+  sanitizeRawHtml,
+  pasteHtmlBlockFromClipboard,
+  getRawHtmlSummaryText,
+  extractSourceUrlFromRawHtml,
+  formatSourceDisplay,
+} from './RawHtmlBlock'
 
 function createEditor(content = '<p></p>') {
   return new Editor({
     extensions: [StarterKit, RawHtmlBlock],
     content,
   })
+}
+
+function createBoxEditor(content: string) {
+  return new Editor({
+    extensions: [
+      BoxDocument,
+      BoxBlock,
+      StarterKit.configure({ document: false }),
+      RawHtmlBlock,
+    ],
+    content,
+  })
+}
+
+function findFirstNodePos(editor: Editor, typeName: string): number {
+  let found = -1
+  editor.state.doc.descendants((node, pos) => {
+    if (found === -1 && node.type.name === typeName) {
+      found = pos
+      return false
+    }
+    return true
+  })
+  return found
 }
 
 describe('RawHtmlBlock', () => {
@@ -157,5 +189,244 @@ describe('RawHtmlBlock', () => {
     expect(deniedRes.reason).toContain('剪贴板权限')
 
     editor.destroy()
+  })
+
+  it('sanitizeRawHtml preserves safe links with target="_blank" and rel while stripping javascript: URLs', () => {
+    const input =
+      '<p>参考 <a href="https://example.com/docs" title="Docs">官方文档</a> 和 <a href="javascript:alert(1)">恶意链接</a></p>'
+    const clean = sanitizeRawHtml(input)
+
+    expect(clean).toContain('href="https://example.com/docs"')
+    expect(clean).toContain('target="_blank"')
+    expect(clean).toContain('rel="noopener noreferrer"')
+    expect(clean).toContain('title="Docs"')
+    expect(clean).not.toContain('javascript:')
+  })
+
+  it('persists collapsed state on rawHtmlBlock and extracts summary text cleanly', () => {
+    const editor = createEditor('<p></p>')
+    editor.commands.insertContent({
+      type: 'rawHtmlBlock',
+      attrs: {
+        html: '<style>.x{color:red}</style><p>这是一段 <a href="https://example.com">带链接的HTML</a> 内容</p>',
+        collapsed: true,
+      },
+    })
+
+    const html = editor.getHTML()
+    expect(html).toContain('data-collapsed="true"')
+
+    const reloaded = createEditor(html)
+    const node = reloaded.getJSON().content?.find((n) => n.type === 'rawHtmlBlock')
+    expect(node?.attrs?.collapsed).toBe(true)
+
+    expect(
+      getRawHtmlSummaryText('<style>.a{}</style><p>第一行   <strong>摘要</strong></p>')
+    ).toBe('第一行 摘要')
+
+    editor.destroy()
+    reloaded.destroy()
+  })
+
+  it('extracts sourceUrl from raw clipboard metadata when available', () => {
+    const cfHtml = [
+      'Version:0.9',
+      'StartHTML:00000097',
+      'SourceURL:https://docs.example.com/guide/tiptap?tab=1',
+      '<!--StartFragment--><p>Hello</p><!--EndFragment-->',
+    ].join('\n')
+    expect(extractSourceUrlFromRawHtml(cfHtml)).toBe('https://docs.example.com/guide/tiptap?tab=1')
+
+    expect(
+      extractSourceUrlFromRawHtml('<base href="https://news.example.org/post/42"><p>Body</p>')
+    ).toBe('https://news.example.org/post/42')
+
+    expect(
+      extractSourceUrlFromRawHtml(
+        '<link rel="canonical" href="https://blog.example.dev/article"><p>Body</p>'
+      )
+    ).toBe('https://blog.example.dev/article')
+
+    expect(
+      extractSourceUrlFromRawHtml('<!-- SourceURL: https://comment.example.net/page --><p>Hi</p>')
+    ).toBe('https://comment.example.net/page')
+
+    expect(extractSourceUrlFromRawHtml('<p>No metadata</p>')).toBe('')
+    expect(formatSourceDisplay('https://docs.example.com/guide/tiptap?tab=1')).toBe(
+      'docs.example.com/guide/tiptap'
+    )
+    expect(formatSourceDisplay('本地手册第 3 章')).toBe('本地手册第 3 章')
+  })
+
+  it('auto-populates and persists sourceUrl on rawHtmlBlock HTML round-trip', () => {
+    const editor = createEditor('<p></p>')
+    editor.commands.insertRawHtmlBlock(
+      'SourceURL:https://developer.mozilla.org/en-US/docs/Web/API/Clipboard\n<p>Clipboard API</p>'
+    )
+
+    const html = editor.getHTML()
+    expect(html).toContain('data-source-url="https://developer.mozilla.org/en-US/docs/Web/API/Clipboard"')
+
+    const reloaded = createEditor(html)
+    const node = reloaded.getJSON().content?.find((n) => n.type === 'rawHtmlBlock')
+    expect(node?.attrs?.sourceUrl).toBe('https://developer.mozilla.org/en-US/docs/Web/API/Clipboard')
+
+    // Manual sourceUrl overrides metadata if supplied
+    editor.commands.insertRawHtmlBlock('<p>Manual</p>', '自定义来源笔记')
+    const secondNode = editor
+      .getJSON()
+      .content?.filter((n) => n.type === 'rawHtmlBlock')
+      .at(-1)
+    expect(secondNode?.attrs?.sourceUrl).toBe('自定义来源笔记')
+
+    editor.destroy()
+    reloaded.destroy()
+  })
+
+  it('exits rawHtmlBlock to a paragraph in parent boxBlock on Alt-Enter and reuses empty trailing paragraph', () => {
+    const editor = createBoxEditor(
+      '<div data-type="box-block"><div data-type="raw-html-block" data-html="<p>Widget</p>"></div></div>'
+    )
+
+    const rawPos = findFirstNodePos(editor, 'rawHtmlBlock')
+    expect(rawPos).toBeGreaterThanOrEqual(0)
+    editor.commands.setNodeSelection(rawPos)
+
+    const altEnterEvent = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    const handled = editor.view.someProp('handleKeyDown', (fn) => fn(editor.view, altEnterEvent))
+    expect(handled).toBe(true)
+
+    const box = editor.state.doc.child(0)
+    expect(box.childCount).toBe(2)
+    expect(box.child(0).type.name).toBe('rawHtmlBlock')
+    expect(box.child(1).type.name).toBe('paragraph')
+    expect(box.child(1).content.size).toBe(0)
+
+    const { $from } = editor.state.selection
+    expect($from.depth).toBe(2)
+    expect($from.node(1).type.name).toBe('boxBlock')
+    expect($from.parent.type.name).toBe('paragraph')
+    expect($from.index(1)).toBe(1)
+
+    // Calling exitRawHtmlBlockToParent again reuses existing empty trailing paragraph
+    expect(editor.commands.exitRawHtmlBlockToParent(rawPos)).toBe(true)
+    expect(editor.state.doc.child(0).childCount).toBe(2)
+    expect(editor.state.selection.$from.index(1)).toBe(1)
+
+    editor.destroy()
+  })
+
+  it('creates a sibling boxBlock after rawHtmlBlock on Mod-Enter without deleting the HTML block', () => {
+    const editor = createBoxEditor(
+      '<div data-type="box-block"><div data-type="raw-html-block" data-html="<p>Card</p>"></div></div>'
+    )
+
+    const rawPos = findFirstNodePos(editor, 'rawHtmlBlock')
+    editor.commands.setNodeSelection(rawPos)
+
+    const modEnterEvent = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    const handled = editor.view.someProp('handleKeyDown', (fn) => fn(editor.view, modEnterEvent))
+    expect(handled).toBe(true)
+
+    expect(editor.state.doc.childCount).toBe(2)
+    const firstBox = editor.state.doc.child(0)
+    const secondBox = editor.state.doc.child(1)
+    expect(firstBox.childCount).toBe(1)
+    expect(firstBox.child(0).type.name).toBe('rawHtmlBlock')
+    expect(secondBox.childCount).toBe(1)
+    expect(secondBox.child(0).type.name).toBe('paragraph')
+
+    const { $from } = editor.state.selection
+    expect($from.node(1)).toBe(secondBox)
+
+    editor.destroy()
+  })
+
+  it('deletes sole rawHtmlBlock in a boxBlock by replacing with an empty paragraph and moving cursor inside', () => {
+    const editor = createBoxEditor(
+      '<div data-type="box-block"><div data-type="raw-html-block" data-html="<p>Only</p>"></div></div>'
+    )
+
+    const rawPos = findFirstNodePos(editor, 'rawHtmlBlock')
+    editor.commands.setNodeSelection(rawPos)
+
+    const backspaceEvent = new KeyboardEvent('keydown', {
+      key: 'Backspace',
+      bubbles: true,
+      cancelable: true,
+    })
+    const handled = editor.view.someProp('handleKeyDown', (fn) => fn(editor.view, backspaceEvent))
+    expect(handled).toBe(true)
+
+    expect(editor.state.doc.childCount).toBe(1)
+    const box = editor.state.doc.child(0)
+    expect(box.type.name).toBe('boxBlock')
+    expect(box.childCount).toBe(1)
+    expect(box.child(0).type.name).toBe('paragraph')
+    expect(box.child(0).content.size).toBe(0)
+
+    const { $from } = editor.state.selection
+    expect($from.depth).toBe(2)
+    expect($from.node(1)).toBe(box)
+    expect($from.parent.type.name).toBe('paragraph')
+
+    editor.destroy()
+  })
+
+  it('deletes rawHtmlBlock with sibling paragraphs and keeps cursor inside parent boxBlock', () => {
+    const editor = createBoxEditor(
+      '<div data-type="box-block"><p>Before</p></div><div data-type="box-block"><div data-type="raw-html-block" data-html="<p>Middle</p>"></div><p>After</p></div>'
+    )
+
+    const rawPos = findFirstNodePos(editor, 'rawHtmlBlock')
+    expect(editor.commands.deleteRawHtmlBlockAt(rawPos)).toBe(true)
+
+    expect(editor.state.doc.childCount).toBe(2)
+    const secondBox = editor.state.doc.child(1)
+    expect(secondBox.childCount).toBe(1)
+    expect(secondBox.child(0).type.name).toBe('paragraph')
+    expect(secondBox.child(0).textContent).toBe('After')
+
+    const { $from } = editor.state.selection
+    expect($from.node(1)).toBe(secondBox)
+
+    editor.destroy()
+  })
+
+  it('persists rawHtmlBlock width across HTML serialization and omits default 100%', () => {
+    const editor = createEditor('<p></p>')
+    editor.commands.insertContent([
+      {
+        type: 'rawHtmlBlock',
+        attrs: { html: '<p>Half</p>', width: 50 },
+      },
+      {
+        type: 'rawHtmlBlock',
+        attrs: { html: '<p>Full</p>', width: 100 },
+      },
+    ])
+
+    const html = editor.getHTML()
+    expect(html).toContain('data-width="50"')
+    expect(html).not.toContain('data-width="100"')
+
+    const reloaded = createEditor(html)
+    const blocks = reloaded.getJSON().content?.filter((n) => n.type === 'rawHtmlBlock') ?? []
+    expect(blocks).toHaveLength(2)
+    expect(blocks[0]?.attrs?.width).toBe(50)
+    expect(blocks[1]?.attrs?.width).toBe(100)
+
+    editor.destroy()
+    reloaded.destroy()
   })
 })

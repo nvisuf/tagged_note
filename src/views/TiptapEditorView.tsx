@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { useEditor, EditorContent } from '@tiptap/react'
 import type { Editor } from '@tiptap/core'
-import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
+import type { Node as ProseMirrorNode, ResolvedPos } from '@tiptap/pm/model'
 import StarterKit from '@tiptap/starter-kit'
 import Placeholder from '@tiptap/extension-placeholder'
 import { TableKit } from '@tiptap/extension-table'
@@ -38,7 +38,7 @@ import { TagSuggestion } from '../editor/extensions/tag-suggestion'
 import { Toolbar } from '../editor/components/EditorToolBar'
 import { BlockActionMenu } from '../editor/components/BlockActionMenu'
 import { RawHtmlBlock } from '../editor/extensions/RawHtmlBlock'
-import { BoxBlock } from '../editor/extensions/BoxBlock'
+import { BoxBlock, PreventTabFocusEscape } from '../editor/extensions/BoxBlock'
 import {
   BoxTimelineDocument,
   DateDivider,
@@ -114,6 +114,17 @@ const INNER_BLOCK_NESTED_CONFIG = {
       id: 'excludeBoxBlock',
       evaluate: ({ node }: { node: ProseMirrorNode }) =>
         node.type.name === 'boxBlock' || node.type.name === 'dateDivider' ? 1000 : 0,
+    },
+    {
+      id: 'excludeBlockquoteChildren',
+      evaluate: ({ depth, $pos }: { depth: number; $pos: ResolvedPos }) => {
+        for (let d = depth - 1; d >= 1; d--) {
+          if ($pos.node(d).type.name === 'blockquote') {
+            return 1000
+          }
+        }
+        return 0
+      },
     },
   ],
 }
@@ -306,6 +317,7 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
     extensions: [
       BoxTimelineDocument,
       BoxBlock,
+      PreventTabFocusEscape,
       DateDivider,
       StarterKit.configure({
         document: false,

@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react'
 import type { Editor } from '@tiptap/core'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
+import { TextSelection } from '@tiptap/pm/state'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -87,8 +88,12 @@ export function BoxActionMenu({
 
   const runAtBoxFirstBlock = (fn: () => void, options?: { keepBlockquote?: boolean }) => {
     const pos = getPos()
-    if (typeof pos !== 'number' || pos < 0) return
-    editor.chain().focus().setTextSelection(pos + 2).run()
+    if (typeof pos !== 'number' || pos < 0 || pos >= editor.state.doc.content.size) return
+    const firstTextPos = TextSelection.near(
+      editor.state.doc.resolve(Math.min(pos + 1, editor.state.doc.content.size)),
+      1
+    ).from
+    editor.chain().focus().setTextSelection(firstTextPos).run()
 
     let maxDepth = 10
     while (
@@ -131,7 +136,7 @@ export function BoxActionMenu({
   const hasBlockMath = Boolean(editor.schema.nodes.blockMath)
 
   return (
-    <div ref={handleRef} className="relative flex items-center" contentEditable={false}>
+    <div ref={handleRef} className="relative flex items-stretch self-stretch" contentEditable={false}>
       <input
         ref={fileInputRef}
         type="file"
@@ -142,7 +147,7 @@ export function BoxActionMenu({
       <div
         data-drag-handle=""
         draggable={true}
-        className="box-drag-handle custom-drag-handle"
+        className="box-drag-handle"
         title="拖动排序，点击打开菜单"
         onPointerDown={handlePointerDown}
         onPointerUp={handlePointerUp}
@@ -175,11 +180,10 @@ export function BoxActionMenu({
                     onUpdateWidth(w)
                     handleOpenChange(false)
                   }}
-                  className={`px-1.5 py-1 rounded text-[11px] font-mono transition-colors ${
-                    isActive
-                      ? 'bg-primary text-primary-foreground font-semibold'
-                      : 'bg-muted/60 hover:bg-accent text-foreground'
-                  }`}
+                  className={`px-1.5 py-1 rounded text-[11px] font-mono transition-colors ${isActive
+                    ? 'bg-primary text-primary-foreground font-semibold'
+                    : 'bg-muted/60 hover:bg-accent text-foreground'
+                    }`}
                 >
                   {w}%
                 </button>

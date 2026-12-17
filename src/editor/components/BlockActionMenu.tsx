@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react'
 import type { Editor } from '@tiptap/core'
-import { Image as ImageIcon, Sigma } from 'lucide-react'
+import { TextSelection } from '@tiptap/pm/state'
+import { Box, Image as ImageIcon, Sigma } from 'lucide-react'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -67,8 +68,34 @@ export function BlockActionMenu({
 
   const runAtBlock = (fn: () => void, options?: { keepBlockquote?: boolean }) => {
     const targetPos = lockedPos ?? pos
-    if (targetPos == null || targetPos < 0) return
-    editor.chain().focus().setTextSelection(targetPos + 1).run()
+    if (targetPos == null || targetPos < 0 || targetPos >= editor.state.doc.content.size) return
+    const targetNode = editor.state.doc.nodeAt(targetPos)
+    if (!targetNode) return
+
+    const { doc } = editor.state
+    const startSel = TextSelection.near(
+      doc.resolve(Math.min(targetPos + 1, doc.content.size)),
+      1
+    )
+    const isMultiBlockquote =
+      targetNode.type.name === 'blockquote' && targetNode.childCount > 1
+
+    if (isMultiBlockquote) {
+      const endSel = TextSelection.near(
+        doc.resolve(Math.max(0, targetPos + targetNode.nodeSize - 1)),
+        -1
+      )
+      editor
+        .chain()
+        .focus()
+        .command(({ tr }) => {
+          tr.setSelection(TextSelection.create(tr.doc, startSel.from, endSel.to))
+          return true
+        })
+        .run()
+    } else {
+      editor.chain().focus().setTextSelection(startSel.from).run()
+    }
 
     // 如果是列表项，使用专用的 liftListItem 将其逐层脱离列表
     let maxDepth = 10
@@ -84,6 +111,37 @@ export function BlockActionMenu({
     }
 
     fn()
+
+    if (isMultiBlockquote && !editor.state.selection.empty) {
+      editor.commands.setTextSelection(editor.state.selection.from)
+    }
+    editor.commands.setMeta('lockDragHandle', false)
+  }
+
+  const currentTargetPos = lockedPos ?? pos
+  const canWrapInNestedBox = (() => {
+    if (
+      currentTargetPos == null ||
+      currentTargetPos < 0 ||
+      currentTargetPos >= editor.state.doc.content.size
+    ) {
+      return false
+    }
+    const targetNode = editor.state.doc.nodeAt(currentTargetPos)
+    if (
+      !targetNode ||
+      targetNode.type.name === 'boxBlock' ||
+      targetNode.type.name === 'dateDivider'
+    ) {
+      return false
+    }
+    return editor.state.doc.resolve(currentTargetPos).parent.type.name === 'boxBlock'
+  })()
+
+  const handleWrapInNestedBox = () => {
+    const targetPos = lockedPos ?? pos
+    if (targetPos == null || targetPos < 0) return
+    editor.chain().focus().wrapBlockAtPosInNestedBox(targetPos).run()
     editor.commands.setMeta('lockDragHandle', false)
   }
 
@@ -152,6 +210,13 @@ export function BlockActionMenu({
             >
               <Sigma className="w-3.5 h-3.5 mr-2 text-fuchsia-500" />
               <span>插入块公式</span>
+            </DropdownMenuItem>
+          )}
+
+          {canWrapInNestedBox && (
+            <DropdownMenuItem onSelect={handleWrapInNestedBox}>
+              <Box className="w-3.5 h-3.5 mr-2 text-violet-500" />
+              <span>转为子盒</span>
             </DropdownMenuItem>
           )}
 

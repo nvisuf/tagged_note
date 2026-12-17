@@ -227,16 +227,17 @@ ul[data-type='taskList'] ul[data-type='taskList'] {
   min-width: 0;
 }
 
-.box-mvp-editor .tiptap> :not(.node-boxBlock),
-.box-mvp-editor .box-block-content> :not(.node-boxBlock),
-.box-mvp-editor .box-block-content>[data-node-view-content-react]> :not(.node-boxBlock) {
+.box-mvp-editor .tiptap> :not(.node-boxBlock):not(.node-rawHtmlBlock),
+.box-mvp-editor .box-block-content> :not(.node-boxBlock):not(.node-rawHtmlBlock),
+.box-mvp-editor .box-block-content>[data-node-view-content-react]> :not(.node-boxBlock):not(.node-rawHtmlBlock) {
   flex: 0 0 100%;
   width: 100%;
   min-width: 0;
 }
 
 .box-block-shell>.box-left-controls .box-drag-handle,
-.box-block-shell>.box-card>.box-collapse-btn {
+.box-block-shell>.box-card>.box-collapse-btn,
+.box-block-shell>.box-card>.box-resize-handle {
   opacity: 0;
   transition: opacity 120ms ease;
 }
@@ -245,14 +246,52 @@ ul[data-type='taskList'] ul[data-type='taskList'] {
   opacity: 0.85;
 }
 
+.box-block-shell>.box-card>.box-resize-handle[data-resizing="true"] {
+  opacity: 1;
+}
+
 .box-block-shell:hover:not(:has(.box-block-shell:hover))>.box-left-controls .box-drag-handle,
 .box-block-shell:hover:not(:has(.box-block-shell:hover))>.box-card>.box-collapse-btn,
+.box-block-shell:hover:not(:has(.box-block-shell:hover))>.box-card>.box-resize-handle,
 .box-block-shell[data-menu-open="true"]>.box-left-controls .box-drag-handle,
 .box-block-shell[data-menu-open="true"]>.box-card>.box-collapse-btn {
   opacity: 1;
 }
 
-.box-drag-handle.custom-drag-handle::after,
+.box-block-shell:hover:not(:has(.box-block-shell:hover))>.box-card>.box-resize-handle>.box-resize-bar {
+  background: hsl(var(--primary) / 0.6);
+}
+
+.box-drag-handle {
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  width: 0.625rem;
+  min-height: 100%;
+  padding: 2px 0;
+  cursor: grab;
+  z-index: 50;
+}
+
+.box-drag-handle:active {
+  cursor: grabbing;
+}
+
+.box-drag-handle::after {
+  content: '';
+  display: block;
+  width: 3px;
+  height: 100%;
+  border-radius: 9999px;
+  background: hsl(var(--muted-foreground) / 0.45);
+  transition: background-color 120ms ease;
+}
+
+.box-drag-handle:hover::after,
+.box-block-shell[data-menu-open="true"]>.box-left-controls .box-drag-handle::after {
+  background: hsl(var(--primary));
+}
+
 .box-inner-drag-handle .custom-drag-handle::after {
   width: 0.875rem;
   height: 0.875rem;

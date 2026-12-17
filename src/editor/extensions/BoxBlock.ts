@@ -1,4 +1,5 @@
-import { Node, mergeAttributes } from '@tiptap/core'
+import type { Editor } from '@tiptap/core'
+import { Extension, Node, mergeAttributes } from '@tiptap/core'
 import Document from '@tiptap/extension-document'
 import type { Node as ProseMirrorNode, ResolvedPos } from '@tiptap/pm/model'
 import { GapCursor } from '@tiptap/pm/gapcursor'
@@ -10,6 +11,7 @@ import {
   type EditorState,
   type Transaction,
 } from '@tiptap/pm/state'
+import { liftTarget } from '@tiptap/pm/transform'
 import type { EditorView } from '@tiptap/pm/view'
 import { ReactNodeViewRenderer } from '@tiptap/react'
 import { BoxNodeView } from '../components/BoxNodeView'
@@ -32,6 +34,7 @@ declare module '@tiptap/core' {
       insertNestedBox: () => ReturnType
       exitToParentBoxNextLine: () => ReturnType
       wrapParagraphInNestedBox: () => ReturnType
+      wrapBlockAtPosInNestedBox: (pos: number) => ReturnType
       mergeNextBoxForward: () => ReturnType
       mergePrevBoxBackward: () => ReturnType
     }
@@ -555,6 +558,10 @@ export const BoxBlock = Node.create({
     return ReactNodeViewRenderer(BoxNodeView)
   },
 
+  addExtensions() {
+    return [BoxSafeClearNodes]
+  },
+
   addProseMirrorPlugins() {
     return [createBoxDropAssistPlugin(), createImageSideCursorPlugin()]
   },
@@ -564,6 +571,13 @@ export const BoxBlock = Node.create({
       insertSiblingBox:
         () =>
         ({ state, tr, dispatch }) => {
+          if (
+            tr.selection instanceof NodeSelection &&
+            tr.selection.node.type.name === 'rawHtmlBlock'
+          ) {
+            return false
+          }
+
           const boxType = state.schema.nodes.boxBlock
           const paragraphType = state.schema.nodes.paragraph
           if (!boxType || !paragraphType) return false
@@ -718,6 +732,13 @@ export const BoxBlock = Node.create({
       exitToParentBoxNextLine:
         () =>
         ({ state, tr, dispatch }) => {
+          if (
+            tr.selection instanceof NodeSelection &&
+            tr.selection.node.type.name === 'rawHtmlBlock'
+          ) {
+            return false
+          }
+
           const paragraphType = state.schema.nodes.paragraph
           if (!paragraphType) return false
 
@@ -784,12 +805,17 @@ export const BoxBlock = Node.create({
           }
 
           if (!selection.empty) return false
-          if ($from.parent.type.name !== 'paragraph') return false
+          if (
+            $from.parent.type.name !== 'paragraph' &&
+            $from.parent.type.name !== 'heading'
+          ) {
+            return false
+          }
           if ($from.depth < 2 || $from.node($from.depth - 1)?.type.name !== 'boxBlock') {
             return false
           }
 
-          // 情况 2a：段落首按 Tab 将整段包裹进子盒
+          // 情况 2a：段落或标题行首按 Tab 将整块包裹进子盒
           if ($from.parentOffset === 0) {
             const paraPos = $from.before($from.depth)
             const paraNode = $from.parent
@@ -835,6 +861,42 @@ export const BoxBlock = Node.create({
           }
 
           return false
+        },
+
+      wrapBlockAtPosInNestedBox:
+        (pos: number) =>
+        ({ state, tr, dispatch }) => {
+          const boxType = state.schema.nodes.boxBlock
+          if (!boxType || !Number.isInteger(pos) || pos < 0 || pos >= state.doc.content.size) {
+            return false
+          }
+
+          const node = state.doc.nodeAt(pos)
+          if (!node || node.type.name === 'boxBlock' || node.type.name === 'dateDivider') {
+            return false
+          }
+
+          const $pos = state.doc.resolve(pos)
+          if ($pos.parent.type.name !== 'boxBlock') {
+            return false
+          }
+
+          const newBox = boxType.create({ width: 100, collapsed: false }, node)
+          if (dispatch) {
+            tr.replaceWith(pos, pos + node.nodeSize, newBox)
+            if (node.type.name === 'image') {
+              tr.setSelection(new GapCursor(tr.doc.resolve(pos + 1)))
+            } else {
+              tr.setSelection(
+                TextSelection.near(
+                  tr.doc.resolve(Math.min(pos + 1, tr.doc.content.size)),
+                  1
+                )
+              )
+            }
+            dispatch(tr.scrollIntoView())
+          }
+          return true
         },
 
       mergeNextBoxForward:
@@ -991,7 +1053,57 @@ export const BoxBlock = Node.create({
 
           const parentNode = $from.node(depth - 1)
           const indexInParent = $from.index(depth - 1)
-          if (indexInParent === 0) return false
+          if (indexInParent === 0) {
+            if (parentNode.type.name === 'boxBlock' && $from.parent.type.name !== 'codeBlock') {
+              const parentPos = $from.before(depth - 1)
+              const parentEndPos = $from.after(depth - 1)
+
+              const parentTags: string[] = Array.isArray(parentNode.attrs.tags)
+                ? parentNode.attrs.tags
+                : []
+              const curTags: string[] = Array.isArray(curBox.attrs.tags) ? curBox.attrs.tags : []
+              const mergedBindings = mergeBoxTagBindings(
+                getBoxTagBindings(parentNode.attrs),
+                getBoxTagBindings(curBox.attrs)
+              )
+              const mergedTags = Array.from(
+                new Set([...parentTags, ...curTags, ...getTagIdsFromBindings(mergedBindings)])
+              )
+
+              const mergedChildren: ProseMirrorNode[] = []
+              for (let i = 0; i < curBox.childCount; i++) {
+                mergedChildren.push(curBox.child(i))
+              }
+              for (let i = 1; i < parentNode.childCount; i++) {
+                mergedChildren.push(parentNode.child(i))
+              }
+
+              const mergedParentBox = boxType.create(
+                {
+                  ...parentNode.attrs,
+                  tags: mergedTags,
+                  tagInstances: mergedBindings,
+                  updatedAt: Date.now(),
+                },
+                mergedChildren
+              )
+
+              if (dispatch) {
+                tr.replaceWith(parentPos, parentEndPos, mergedParentBox)
+                tr.setSelection(
+                  TextSelection.near(
+                    tr.doc.resolve(Math.min(parentPos + 1, tr.doc.content.size)),
+                    1
+                  )
+                )
+                tr.setMeta('blockContainerMerged', true)
+                tr.setMeta('skipAutoDateDivider', true)
+                dispatch(tr.scrollIntoView())
+              }
+              return true
+            }
+            return false
+          }
 
           const prevImmediate = parentNode.child(indexInParent - 1)
           if (prevImmediate.type.name !== 'dateDivider') {
@@ -1123,12 +1235,142 @@ export const BoxBlock = Node.create({
 
   addKeyboardShortcuts() {
     return {
+      Enter: () => {
+        const { selection } = this.editor.state
+        if (!selection.empty || selection instanceof GapCursor) {
+          return false
+        }
+        const { $from } = selection
+        if (
+          $from.depth >= 2 &&
+          $from.node($from.depth - 1)?.type.name === 'boxBlock' &&
+          $from.parent.isTextblock &&
+          $from.parent.type.name !== 'codeBlock' &&
+          $from.parent.content.size === 0
+        ) {
+          return this.editor.commands.splitBlock()
+        }
+        return false
+      },
       'Mod-Enter': () => this.editor.commands.insertSiblingBox(),
       'Mod-Shift-Enter': () => this.editor.commands.insertNestedBox(),
       'Alt-Enter': () => this.editor.commands.exitToParentBoxNextLine(),
       Tab: () => this.editor.commands.wrapParagraphInNestedBox(),
       Delete: () => this.editor.commands.mergeNextBoxForward(),
       Backspace: () => this.editor.commands.mergePrevBoxBackward(),
+    }
+  },
+})
+
+/**
+ * Unwrap the nearest enclosing blockquote around the current selection without
+ * using ProseMirror's generic lift(), which could lift an outer boxBlock.
+ */
+export function unwrapNearestBlockquote(editor: Editor): boolean {
+  const { state, view } = editor
+  const { $from, $to, empty } = state.selection
+  for (let d = $from.depth; d >= 1; d--) {
+    if ($from.node(d).type.name === 'blockquote') {
+      const bqPos = $from.before(d)
+      const bqNode = $from.node(d)
+      const fromOffset = Math.max(0, $from.pos - (bqPos + 1))
+      const toOffset = Math.max(fromOffset, $to.pos - (bqPos + 1))
+      const tr = state.tr.replaceWith(bqPos, bqPos + bqNode.nodeSize, bqNode.content)
+      if (empty) {
+        const nextPos = Math.min(bqPos + fromOffset, tr.doc.content.size)
+        tr.setSelection(TextSelection.near(tr.doc.resolve(nextPos), 1))
+      } else {
+        const mappedFrom = TextSelection.near(
+          tr.doc.resolve(Math.min(bqPos + fromOffset, tr.doc.content.size)),
+          1
+        ).from
+        const mappedTo = TextSelection.near(
+          tr.doc.resolve(Math.min(bqPos + toOffset, tr.doc.content.size)),
+          -1
+        ).to
+        tr.setSelection(TextSelection.create(tr.doc, mappedFrom, mappedTo))
+      }
+      view.dispatch(tr)
+      return true
+    }
+  }
+  return false
+}
+
+export const BoxSafeClearNodes = Extension.create({
+  name: 'boxSafeClearNodes',
+  priority: 1,
+  addCommands() {
+    return {
+      clearNodes:
+        () =>
+        ({ tr, dispatch }) => {
+          const { selection } = tr
+          const { ranges } = selection
+          if (!dispatch) return true
+          const startMapsLength = tr.mapping.maps.length
+          ranges.forEach(({ $from, $to }) => {
+            const from = $from.pos
+            const to = $to.pos
+            const depthMapping = tr.mapping.slice(startMapsLength)
+            let maxSweeps = 1
+            tr.doc.nodesBetween(depthMapping.map(from), depthMapping.map(to), (_node, pos) => {
+              maxSweeps = Math.max(maxSweeps, tr.doc.resolve(pos).depth + 1)
+            })
+            for (let sweep = 0; sweep < maxSweeps; sweep += 1) {
+              const docBefore = tr.doc
+              const sweepMapsLength = tr.mapping.maps.length
+              const rangeMapping = tr.mapping.slice(startMapsLength)
+              let cachedMapsLength = sweepMapsLength
+              let sweepMapping = tr.mapping.slice(sweepMapsLength)
+              const mappedFrom = rangeMapping.map(from)
+              const mappedTo = rangeMapping.map(to)
+              docBefore.nodesBetween(mappedFrom, mappedTo, (node, pos) => {
+                if (node.type.isText || node.type.name === 'boxBlock') return
+                if (tr.mapping.maps.length !== cachedMapsLength) {
+                  cachedMapsLength = tr.mapping.maps.length
+                  sweepMapping = tr.mapping.slice(sweepMapsLength)
+                }
+                const $mappedFrom = tr.doc.resolve(sweepMapping.map(pos))
+                const $mappedTo = tr.doc.resolve(sweepMapping.map(pos + node.nodeSize))
+                const nodeRange = $mappedFrom.blockRange($mappedTo)
+                if (!nodeRange) return
+                const targetLiftDepth = liftTarget(nodeRange)
+                if (node.type.isTextblock) {
+                  const { defaultType } = $mappedFrom.parent.contentMatchAt($mappedFrom.index())
+                  const target = tr.doc.nodeAt(nodeRange.start)
+                  if (
+                    defaultType &&
+                    target &&
+                    !target.hasMarkup(defaultType) &&
+                    defaultType.validContent(target.content)
+                  ) {
+                    tr.setNodeMarkup(nodeRange.start, defaultType)
+                  }
+                }
+                if (
+                  nodeRange.parent.type.name !== 'boxBlock' &&
+                  (targetLiftDepth || targetLiftDepth === 0)
+                ) {
+                  tr.lift(nodeRange, targetLiftDepth)
+                }
+              })
+              if (tr.doc.eq(docBefore)) break
+            }
+          })
+          return true
+        },
+    }
+  },
+})
+
+export const PreventTabFocusEscape = Extension.create({
+  name: 'preventTabFocusEscape',
+  priority: 1,
+  addKeyboardShortcuts() {
+    return {
+      Tab: () => true,
+      'Shift-Tab': () => true,
     }
   },
 })

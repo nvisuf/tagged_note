@@ -226,13 +226,13 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
       data-width={String(activeWidth)}
       data-collapsed={collapsed ? 'true' : 'false'}
       data-menu-open={menuOpen ? 'true' : 'false'}
-      className="box-block-shell group/box relative flex items-start p-0.5 min-w-0 w-full box-border"
+      className="box-block-shell relative flex items-stretch p-0.5 min-w-0 w-full box-border"
     >
       {/* 左侧控制区：与方框同属 .box-block-shell，无断层连接，鼠标在模块和手柄间移动不会消失 */}
       <div
         contentEditable={false}
         style={{ userSelect: 'none' }}
-        className="box-left-controls flex items-center shrink-0 pr-0 pt-1 select-none"
+        className="box-left-controls flex items-stretch shrink-0 pr-0.5 select-none"
       >
         <BoxActionMenu
           editor={editor}
@@ -417,6 +417,7 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
         <div
           contentEditable={false}
           draggable={false}
+          data-resizing={isResizing ? 'true' : 'false'}
           onPointerDown={handleResizePointerDown}
           onDoubleClick={(e) => {
             e.stopPropagation()
@@ -424,13 +425,13 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
           }}
           onDragStart={(e) => e.stopPropagation()}
           title="左右拖动调整宽度（按住 Alt 取消吸附，双击恢复 100%）"
-          className={`absolute top-1 bottom-1 right-0 w-2 cursor-col-resize flex items-center justify-center rounded-r transition-colors z-10 ${isResizing
+          className={`box-resize-handle absolute top-1 bottom-1 right-0 w-2 cursor-col-resize flex items-center justify-center rounded-r transition-colors z-10 ${isResizing
             ? 'bg-primary/25'
-            : 'opacity-0 group-hover/box:opacity-100 hover:bg-primary/15'
+            : 'hover:bg-primary/15'
             }`}
         >
           <div
-            className={`w-0.5 h-6 rounded-full ${isResizing ? 'bg-primary' : 'bg-border group-hover/box:bg-primary/60'
+            className={`box-resize-bar w-0.5 h-6 rounded-full ${isResizing ? 'bg-primary' : 'bg-border'
               }`}
           />
         </div>

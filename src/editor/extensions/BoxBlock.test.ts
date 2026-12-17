@@ -16,10 +16,12 @@ import { loadBoxDocFromSqlite, saveBoxDocToSqlite } from '../box-sqlite-sync'
 import {
   BoxBlock,
   BoxDocument,
+  PreventTabFocusEscape,
   getBoxSummaryText,
   getImageSideCursor,
   moveBoxBlockRelative,
   snapBoxWidth,
+  unwrapNearestBlockquote,
 } from './BoxBlock'
 
 function createBoxEditor(content: string) {
@@ -777,6 +779,424 @@ describe('BoxBlock TipTap schema and commands', () => {
       expect(editor.state.doc.childCount).toBe(1)
       expect(editor.state.doc.child(0).textContent).toBe('前段后段')
       expect(editor.state.doc.child(0).attrs.tags).toEqual(['t1', 't2'])
+    } finally {
+      editor.destroy()
+    }
+  })
+
+  it('keeps both child boxes inside parent when pressing Enter twice between nested boxes', () => {
+    const editor = createBoxEditor(`
+      <div data-type="box-block">
+        <div data-type="box-block"><p>子盒一</p></div>
+        <div data-type="box-block"><p>子盒二</p></div>
+      </div>
+    `)
+
+    try {
+      const parentBox = editor.state.doc.child(0)
+      const firstChildBox = parentBox.child(0)
+      // GapCursor between child(0) and child(1) inside parentBox
+      const betweenPos = 1 + firstChildBox.nodeSize
+      editor.view.dispatch(
+        editor.state.tr.setSelection(new GapCursor(editor.state.doc.resolve(betweenPos)))
+      )
+
+      const pressEnter = () => {
+        const event = new KeyboardEvent('keydown', {
+          key: 'Enter',
+          bubbles: true,
+          cancelable: true,
+        })
+        return editor.view.someProp('handleKeyDown', (fn) => fn(editor.view, event))
+      }
+
+      expect(pressEnter()).toBe(true)
+      expect(editor.state.doc.childCount).toBe(1)
+      expect(editor.state.doc.child(0).childCount).toBe(3)
+      expect(editor.state.doc.child(0).child(1).type.name).toBe('paragraph')
+
+      // Second Enter on the empty paragraph between the two child boxes must NOT split parentBox
+      expect(pressEnter()).toBe(true)
+      expect(editor.state.doc.childCount).toBe(1)
+      const updatedParent = editor.state.doc.child(0)
+      expect(updatedParent.childCount).toBe(4)
+      expect(updatedParent.child(0).type.name).toBe('boxBlock')
+      expect(updatedParent.child(1).type.name).toBe('paragraph')
+      expect(updatedParent.child(2).type.name).toBe('paragraph')
+      expect(updatedParent.child(3).type.name).toBe('boxBlock')
+      expect(updatedParent.child(3).textContent).toBe('子盒二')
+    } finally {
+      editor.destroy()
+    }
+  })
+
+  it('still lifts out of blockquote when pressing Enter on an empty paragraph inside blockquote', () => {
+    const editor = createBoxEditor(`
+      <div data-type="box-block">
+        <blockquote><p>引用内容</p><p></p></blockquote>
+      </div>
+    `)
+
+    try {
+      // Position inside the second empty paragraph of the blockquote
+      let emptyParaPos = -1
+      editor.state.doc.descendants((node, pos) => {
+        if (node.type.name === 'paragraph' && node.content.size === 0) {
+          emptyParaPos = pos + 1
+          return false
+        }
+        return true
+      })
+      expect(emptyParaPos).toBeGreaterThan(0)
+      editor.commands.setTextSelection(emptyParaPos)
+
+      const event = new KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true,
+      })
+      const handled = editor.view.someProp('handleKeyDown', (fn) => fn(editor.view, event))
+      expect(handled).toBe(true)
+
+      const box = editor.state.doc.child(0)
+      expect(box.childCount).toBe(2)
+      expect(box.child(0).type.name).toBe('blockquote')
+      expect(box.child(1).type.name).toBe('paragraph')
+    } finally {
+      editor.destroy()
+    }
+  })
+
+  it('wraps heading in a nested box when pressing Tab at heading start', () => {
+    const editor = createBoxEditor(`
+      <div data-type="box-block">
+        <h1>一级标题</h1>
+        <h2>二级标题</h2>
+      </div>
+    `)
+
+    try {
+      let h1Start = -1
+      editor.state.doc.descendants((node, pos) => {
+        if (node.type.name === 'heading' && node.attrs.level === 1) {
+          h1Start = pos + 1
+          return false
+        }
+        return true
+      })
+      editor.commands.setTextSelection(h1Start)
+
+      const tabEvent = new KeyboardEvent('keydown', {
+        key: 'Tab',
+        bubbles: true,
+        cancelable: true,
+      })
+      const handled = editor.view.someProp('handleKeyDown', (fn) => fn(editor.view, tabEvent))
+      expect(handled).toBe(true)
+
+      const root = editor.state.doc.child(0)
+      expect(root.childCount).toBe(2)
+      expect(root.child(0).type.name).toBe('boxBlock')
+      expect(root.child(0).firstChild?.type.name).toBe('heading')
+      expect(root.child(0).firstChild?.attrs.level).toBe(1)
+      expect(root.child(0).textContent).toBe('一级标题')
+      expect(root.child(1).type.name).toBe('heading')
+    } finally {
+      editor.destroy()
+    }
+  })
+
+  it('consumes unhandled Tab and Shift-Tab via PreventTabFocusEscape without modifying doc', () => {
+    const editor = new Editor({
+      extensions: [
+        BoxDocument,
+        BoxBlock,
+        PreventTabFocusEscape,
+        StarterKit.configure({ document: false }),
+      ],
+      content: '<div data-type="box-block"><p>普通段落</p></div>',
+    })
+
+    try {
+      // 光标在段落中间（offset > 0），wrapParagraphInNestedBox 返回 false，由 PreventTabFocusEscape 兜底消费
+      editor.commands.setTextSelection(4)
+      const beforeJson = editor.getJSON()
+      const beforeFrom = editor.state.selection.from
+
+      const tabHandled = editor.view.someProp('handleKeyDown', (fn) =>
+        fn(editor.view, new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+      )
+      expect(tabHandled).toBe(true)
+      expect(editor.getJSON()).toEqual(beforeJson)
+      expect(editor.state.selection.from).toBe(beforeFrom)
+
+      const shiftTabHandled = editor.view.someProp('handleKeyDown', (fn) =>
+        fn(
+          editor.view,
+          new KeyboardEvent('keydown', {
+            key: 'Tab',
+            shiftKey: true,
+            bubbles: true,
+            cancelable: true,
+          })
+        )
+      )
+      expect(shiftTabHandled).toBe(true)
+      expect(editor.getJSON()).toEqual(beforeJson)
+      expect(editor.state.selection.from).toBe(beforeFrom)
+    } finally {
+      editor.destroy()
+    }
+  })
+
+  it('wraps paragraph, heading, and blockquote at pos into nested box via wrapBlockAtPosInNestedBox', () => {
+    const editor = createBoxEditor(`
+      <div data-type="box-block">
+        <p>段落</p>
+        <h2>标题</h2>
+        <blockquote><p>引用</p></blockquote>
+      </div>
+    `)
+
+    try {
+      const findChildPos = (typeName: string) => {
+        const root = editor.state.doc.child(0)
+        let pos = 1
+        for (let i = 0; i < root.childCount; i++) {
+          const child = root.child(i)
+          if (child.type.name === typeName) return pos
+          pos += child.nodeSize
+        }
+        return -1
+      }
+
+      expect(editor.commands.wrapBlockAtPosInNestedBox(findChildPos('paragraph'))).toBe(true)
+      expect(editor.commands.wrapBlockAtPosInNestedBox(findChildPos('heading'))).toBe(true)
+      expect(editor.commands.wrapBlockAtPosInNestedBox(findChildPos('blockquote'))).toBe(true)
+
+      const root = editor.state.doc.child(0)
+      expect(root.childCount).toBe(3)
+      expect(root.child(0).type.name).toBe('boxBlock')
+      expect(root.child(0).firstChild?.type.name).toBe('paragraph')
+      expect(root.child(1).type.name).toBe('boxBlock')
+      expect(root.child(1).firstChild?.type.name).toBe('heading')
+      expect(root.child(2).type.name).toBe('boxBlock')
+      expect(root.child(2).firstChild?.type.name).toBe('blockquote')
+
+      // Cannot wrap another boxBlock
+      expect(editor.commands.wrapBlockAtPosInNestedBox(1)).toBe(false)
+    } finally {
+      editor.destroy()
+    }
+  })
+
+  it('keeps child box intact when converting blockquote inside nested box via unwrapNearestBlockquote + setParagraph', () => {
+    const editor = createBoxEditor(`
+      <div data-type="box-block">
+        <p>父盒</p>
+        <div data-type="box-block">
+          <blockquote><p>子盒引用</p></blockquote>
+        </div>
+      </div>
+    `)
+
+    try {
+      let quoteTextPos = -1
+      editor.state.doc.descendants((node, pos) => {
+        if (node.isText && node.text === '子盒引用') {
+          quoteTextPos = pos + 1
+          return false
+        }
+        return true
+      })
+      editor.commands.setTextSelection(quoteTextPos)
+
+      expect(unwrapNearestBlockquote(editor)).toBe(true)
+      // Simulate BlockActionMenu / BoxActionMenu calling setParagraph() on the already-paragraph node
+      editor.chain().focus().setParagraph().run()
+
+      expect(editor.state.doc.childCount).toBe(1)
+      const parentBox = editor.state.doc.child(0)
+      expect(parentBox.childCount).toBe(2)
+      const childBox = parentBox.child(1)
+      expect(childBox.type.name).toBe('boxBlock')
+      expect(childBox.childCount).toBe(1)
+      expect(childBox.firstChild?.type.name).toBe('paragraph')
+      expect(childBox.textContent).toBe('子盒引用')
+    } finally {
+      editor.destroy()
+    }
+  })
+
+  it('keeps nested box intact when calling setParagraph or setHeading on already-matching nodes', () => {
+    const editor = createBoxEditor(`
+      <div data-type="box-block">
+        <div data-type="box-block"><p>子盒段落</p></div>
+        <div data-type="box-block"><h1>子盒标题</h1></div>
+      </div>
+    `)
+
+    try {
+      let paraPos = -1
+      let h1Pos = -1
+      editor.state.doc.descendants((node, pos) => {
+        if (node.isText && node.text === '子盒段落') paraPos = pos + 1
+        if (node.isText && node.text === '子盒标题') h1Pos = pos + 1
+        return true
+      })
+
+      editor.commands.setTextSelection(paraPos)
+      editor.chain().focus().setParagraph().run()
+
+      editor.commands.setTextSelection(h1Pos)
+      editor.chain().focus().setHeading({ level: 1 }).run()
+
+      const parentBox = editor.state.doc.child(0)
+      expect(parentBox.childCount).toBe(2)
+      expect(parentBox.child(0).type.name).toBe('boxBlock')
+      expect(parentBox.child(0).firstChild?.type.name).toBe('paragraph')
+      expect(parentBox.child(1).type.name).toBe('boxBlock')
+      expect(parentBox.child(1).firstChild?.type.name).toBe('heading')
+      expect(parentBox.child(1).firstChild?.attrs.level).toBe(1)
+    } finally {
+      editor.destroy()
+    }
+  })
+
+  it('unwraps enclosing blockquote without lifting inner boxBlock', () => {
+    const editor = createBoxEditor(`
+      <div data-type="box-block">
+        <blockquote>
+          <div data-type="box-block"><p>引用里的子盒</p></div>
+        </blockquote>
+      </div>
+    `)
+
+    try {
+      let innerTextPos = -1
+      editor.state.doc.descendants((node, pos) => {
+        if (node.isText && node.text === '引用里的子盒') {
+          innerTextPos = pos + 1
+          return false
+        }
+        return true
+      })
+      editor.commands.setTextSelection(innerTextPos)
+
+      expect(unwrapNearestBlockquote(editor)).toBe(true)
+
+      const parentBox = editor.state.doc.child(0)
+      expect(parentBox.childCount).toBe(1)
+      const childBox = parentBox.firstChild
+      expect(childBox?.type.name).toBe('boxBlock')
+      expect(childBox?.firstChild?.type.name).toBe('paragraph')
+      expect(childBox?.firstChild?.textContent).toBe('引用里的子盒')
+    } finally {
+      editor.destroy()
+    }
+  })
+
+  it('merges first child box into parent box on Backspace instead of merging parent into previous sibling box', () => {
+    const editor = new Editor({
+      extensions: [
+        BoxDocument,
+        BoxBlock,
+        StarterKit.configure({ document: false }),
+        BlockMetadata.configure({ types: ['boxBlock'] }),
+      ],
+      content: `
+        <div data-type="box-block" data-block-id="box_a"><p>A盒</p></div>
+        <div data-type="box-block" data-block-id="box_b" data-tags='["t_b"]'>
+          <div data-type="box-block" data-block-id="box_c" data-tags='["t_c"]'>
+            <p>子盒首行</p>
+            <p>子盒次行</p>
+          </div>
+          <p>B盒后续</p>
+        </div>
+      `,
+    })
+
+    try {
+      let startPos = -1
+      editor.state.doc.descendants((node, pos) => {
+        if (node.isText && node.text === '子盒首行') {
+          startPos = pos
+          return false
+        }
+        return true
+      })
+      editor.commands.setTextSelection(startPos)
+
+      const bsEvent = new KeyboardEvent('keydown', {
+        key: 'Backspace',
+        bubbles: true,
+        cancelable: true,
+      })
+      const handled = editor.view.someProp('handleKeyDown', (fn) => fn(editor.view, bsEvent))
+      expect(handled).toBe(true)
+
+      expect(editor.state.doc.childCount).toBe(2)
+      const boxA = editor.state.doc.child(0)
+      const boxB = editor.state.doc.child(1)
+      expect(boxA.attrs.blockId).toBe('box_a')
+      expect(boxA.textContent).toBe('A盒')
+
+      expect(boxB.attrs.blockId).toBe('box_b')
+      expect(boxB.attrs.tags).toEqual(expect.arrayContaining(['t_b', 't_c']))
+      expect(boxB.childCount).toBe(3)
+      expect(boxB.child(0).type.name).toBe('paragraph')
+      expect(boxB.child(0).textContent).toBe('子盒首行')
+      expect(boxB.child(1).type.name).toBe('paragraph')
+      expect(boxB.child(1).textContent).toBe('子盒次行')
+      expect(boxB.child(2).type.name).toBe('paragraph')
+      expect(boxB.child(2).textContent).toBe('B盒后续')
+    } finally {
+      editor.destroy()
+    }
+  })
+
+  it('unwraps multi-level first child boxes one level at a time on Backspace', () => {
+    const editor = createBoxEditor(`
+      <div data-type="box-block">
+        <div data-type="box-block">
+          <div data-type="box-block"><p>最内层</p></div>
+        </div>
+      </div>
+    `)
+
+    try {
+      let innerPos = -1
+      editor.state.doc.descendants((node, pos) => {
+        if (node.isText && node.text === '最内层') {
+          innerPos = pos
+          return false
+        }
+        return true
+      })
+      editor.commands.setTextSelection(innerPos)
+
+      const pressBackspace = () =>
+        editor.view.someProp('handleKeyDown', (fn) =>
+          fn(
+            editor.view,
+            new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true })
+          )
+        )
+
+      // 1st Backspace: grandChildBox merges into childBox
+      expect(pressBackspace()).toBe(true)
+      const rootAfterFirst = editor.state.doc.child(0)
+      expect(rootAfterFirst.childCount).toBe(1)
+      expect(rootAfterFirst.firstChild?.type.name).toBe('boxBlock')
+      expect(rootAfterFirst.firstChild?.firstChild?.type.name).toBe('paragraph')
+      expect(rootAfterFirst.firstChild?.textContent).toBe('最内层')
+
+      // 2nd Backspace: childBox merges into boxB (root)
+      expect(pressBackspace()).toBe(true)
+      const rootAfterSecond = editor.state.doc.child(0)
+      expect(rootAfterSecond.childCount).toBe(1)
+      expect(rootAfterSecond.firstChild?.type.name).toBe('paragraph')
+      expect(rootAfterSecond.firstChild?.textContent).toBe('最内层')
     } finally {
       editor.destroy()
     }
