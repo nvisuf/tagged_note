@@ -1,20 +1,29 @@
 import React, { useState } from 'react'
 import { TagPropertyPopover } from './TagPropertyPopover'
-import type { Tag, TagProperty, BlockTagValue, TagPreset } from '../../types/domain'
+import type { Tag, TagProperty, BlockTagValue, EntityTagValue, TagPreset } from '../../types/domain'
 import { parseOptionsConfig } from '../../types/domain'
 import { doesValuesMatchPreset } from '../../utils/tag-instance'
+import type { EffectivePropertySource } from '../../services/tag-inheritance'
+
+export type TagBadgeProperty = TagProperty & {
+  inheritedFromTagId?: string | null
+  inheritedFromTagName?: string
+}
 
 interface TagBadgeProps {
   tag: Tag
   presetId?: string
-  properties?: TagProperty[]
-  values?: BlockTagValue[]
+  properties?: TagBadgeProperty[]
+  values?: Array<BlockTagValue | EntityTagValue>
   presets?: TagPreset[]
   allTags?: Tag[]
   onNavigateToTag?: (tagId: string) => void
   onUpdateValue?: (propertyId: string, rawVal: any, numMin?: number, numMax?: number) => void
   onRemove?: () => void
   inherited?: boolean
+  inheritedSourceLabel?: string
+  propertySources?: Record<string, EffectivePropertySource>
+  onOverride?: () => void
 }
 
 function formatPropertyValue(val: any): string {
@@ -60,6 +69,9 @@ export const TagBadge: React.FC<TagBadgeProps> = ({
   onUpdateValue,
   onRemove,
   inherited = false,
+  inheritedSourceLabel,
+  propertySources,
+  onOverride,
 }) => {
   const [isOpen, setIsOpen] = useState(false)
 
@@ -177,11 +189,12 @@ export const TagBadge: React.FC<TagBadgeProps> = ({
 
   if (inherited) {
     const displayLabel = matchedPreset ? matchedPreset.name : tag.name
+    const sourcePrefix = inheritedSourceLabel ? `继承自 ${inheritedSourceLabel}` : '继承自父盒'
     return (
       <span
         data-testid={`inherited-tag-badge-${tag.id}`}
-        title={`继承自父盒: ${displayLabel}`}
-        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-dashed border-border/80 text-[10px] text-muted-foreground opacity-65 select-none"
+        title={`${sourcePrefix}: ${displayLabel}`}
+        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-dashed border-border/80 text-[10px] text-muted-foreground opacity-75 select-none"
         style={
           matchedPreset?.color
             ? { color: matchedPreset.color, borderColor: `${matchedPreset.color}60`, backgroundColor: `${matchedPreset.color}10` }
@@ -216,6 +229,21 @@ export const TagBadge: React.FC<TagBadgeProps> = ({
             <span className="font-normal opacity-90">{valStr}</span>
           </React.Fragment>
         ))}
+
+        {onOverride && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation()
+              onOverride()
+            }}
+            className="ml-0.5 px-1 py-0 rounded bg-background/80 hover:bg-primary/15 text-[9px] text-primary border border-border/60 cursor-pointer"
+            title="在此处覆写该继承标签"
+            data-testid={`override-inherited-tag-${tag.id}`}
+          >
+            覆写
+          </button>
+        )}
       </span>
     )
   }
@@ -260,6 +288,7 @@ export const TagBadge: React.FC<TagBadgeProps> = ({
           tag={tag}
           properties={properties}
           values={values}
+          propertySources={propertySources}
           allTags={allTags}
           presets={presets}
           onNavigateToTag={onNavigateToTag}

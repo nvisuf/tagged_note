@@ -12,7 +12,7 @@ import {
 } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
 import { ReactNodeViewRenderer } from '@tiptap/react'
-import { BoxNodeView } from './BoxNodeView'
+import { BoxNodeView } from '../components/BoxNodeView'
 import { getBoxTagBindings, getTagIdsFromBindings, mergeBoxTagBindings } from '../../utils/tag-instance'
 
 export const SNAP_WIDTHS = [25, 33, 50, 66, 75, 100] as const

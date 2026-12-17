@@ -2,9 +2,76 @@
  * Canonical domain models for Tagged Note
  */
 
+export type EntityType = 'folder' | 'document' | 'block' | 'asset'
+
+export type StorageRootType = 'local_managed' | 'local' | 'removable' | 'nas'
+
+export interface StorageRoot {
+  id: string
+  name: string
+  root_type: StorageRootType
+  volume_marker: string
+  last_mount_path?: string | null
+  is_online: number
+  last_seen_at: number
+}
+
+export interface Folder {
+  id: string
+  parent_id?: string | null
+  root_id?: string | null
+  relative_path?: string | null
+  fs_file_id?: string | null
+  name: string
+  icon?: string | null
+  color?: string | null
+  sort_order: string
+  created_at: number
+  updated_at: number
+  deleted_at?: number | null
+}
+
+export type AssetKind = 'image' | 'video' | 'audio' | 'document' | 'model_3d' | 'other'
+export type AssetPreviewStatus = 'pending' | 'ready' | 'failed'
+export type BlockAssetRole = 'inline' | 'embed' | 'attachment'
+
+export interface Asset {
+  id: string
+  root_id: string
+  folder_id?: string | null
+  relative_path: string
+  fs_file_id?: string | null
+  quick_hash?: string | null
+  sha256?: string | null
+  original_name: string
+  ext: string
+  mime_type: string
+  asset_kind: AssetKind
+  size_bytes: number
+  thumb_path?: string | null
+  preview_status: AssetPreviewStatus
+  rating: number
+  annotation: string
+  source_url?: string | null
+  meta_json: string
+  created_at: number
+  updated_at: number
+  missing_at?: number | null
+  deleted_at?: number | null
+}
+
+export interface BlockAsset {
+  block_id: string
+  asset_id: string
+  role: BlockAssetRole
+  created_at: number
+}
+
 export interface Document {
   id: string
   title: string
+  folder_id?: string | null
+  sort_order?: string
   created_at: number
   updated_at: number
   deleted_at?: number | null
@@ -100,6 +167,26 @@ export interface TagProperty {
   name: string
   type: PropertyType
   options_json?: string
+}
+
+export interface EntityTagInstance {
+  entity_type?: EntityType
+  entity_id?: string
+  instance_id: string
+  tag_id: string
+  preset_id?: string | null
+  created_at?: number
+}
+
+export interface EntityTagValue {
+  entity_type: EntityType
+  entity_id: string
+  tag_id: string
+  instance_id?: string
+  property_id: string
+  val_json: string
+  val_num_min?: number
+  val_num_max?: number
 }
 
 export interface BlockTagInstance {

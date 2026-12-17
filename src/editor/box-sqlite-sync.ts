@@ -1,9 +1,12 @@
 import type { Editor } from '@tiptap/core'
-import type { BlockRepository } from '../../db/repositories/block-repo'
-import type { TagRepository } from '../../db/repositories/tag-repo'
-import type { Block } from '../../types/domain'
-import { generateBlockId } from '../../editor/block-operations'
-import { getBoxTagBindings } from '../../utils/tag-instance'
+import type { BlockRepository } from '../db/repositories/block-repo'
+import type { TagRepository } from '../db/repositories/tag-repo'
+import type { AssetRepository, SyncBlockAssetRef } from '../db/repositories/asset-repo'
+import type { Block } from '../types/domain'
+import { generateBlockId } from './block-operations'
+import { getBoxTagBindings } from '../utils/tag-instance'
+import { extractAssetRefsFromContentJson } from '../db/backfill-assets'
+import { DEFAULT_STORAGE_ROOT_ID } from '../db/migrations'
 
 const INLINE_WRAPPER_TYPES = new Set(['paragraph', 'heading', 'text'])
 
@@ -295,7 +298,8 @@ export function saveBoxDocToSqlite(
   documentId: string,
   editor: Editor,
   blockRepo: BlockRepository,
-  tagRepo: TagRepository
+  tagRepo: TagRepository,
+  assetRepo?: AssetRepository
 ) {
   const docJson = editor.getJSON()
   const topLevelNodes = docJson.content || []
@@ -470,6 +474,24 @@ export function saveBoxDocToSqlite(
             }))
           )
         }
+      }
+
+      if (assetRepo && (!existingMap.has(blockId) || existingMap.get(blockId)!.content_json !== content_json)) {
+        const assetRefs = extractAssetRefsFromContentJson(content_json)
+        const syncedRefs: SyncBlockAssetRef[] = assetRefs.map((ref) => {
+          const { asset } = assetRepo.upsertAssetByPath({
+            root_id: DEFAULT_STORAGE_ROOT_ID,
+            relative_path: ref.relativePath,
+            sha256: ref.sha256,
+            original_name: ref.originalName,
+            ext: ref.ext,
+            mime_type: ref.mimeType,
+            asset_kind: 'image',
+            preview_status: 'ready',
+          })
+          return { assetId: asset.id, role: ref.role }
+        })
+        assetRepo.syncBlockAssets(blockId, syncedRefs)
       }
 
       if (childBoxes.length > 0) {

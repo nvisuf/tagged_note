@@ -1,5 +1,11 @@
 import React, { createContext, useContext } from 'react'
 import type { Tag, TagProperty, BlockTagValue, TagPreset } from '../../types/domain'
+import type { EffectiveTagInstance } from '../../services/tag-inheritance'
+
+export type ContextTagProperty = TagProperty & {
+  inheritedFromTagId?: string | null
+  inheritedFromTagName?: string
+}
 
 export interface BoxEditorContextValue {
   showTags: boolean
@@ -7,8 +13,9 @@ export interface BoxEditorContextValue {
   showTimestamps: boolean
   showUid: boolean
   tagDefinitions: Record<string, Tag>
-  tagProperties: Record<string, TagProperty[]>
+  tagProperties: Record<string, ContextTagProperty[]>
   blockValuesMap: Record<string, BlockTagValue[]>
+  docInheritedTags: EffectiveTagInstance[]
   presets: TagPreset[]
   allTags: Tag[]
   onOpenTagPicker: (blockId: string, anchor?: { x: number; y: number }) => void
@@ -22,6 +29,7 @@ export interface BoxEditorContextValue {
     numMax?: number,
     instanceId?: string
   ) => void
+  onOverrideInheritedTag?: (blockId: string, item: EffectiveTagInstance) => void
   onNavigateToTag?: (tagId: string) => void
   onEditDateDivider?: (pos: number) => void
 }
@@ -34,11 +42,13 @@ const DEFAULT_CONTEXT: BoxEditorContextValue = {
   tagDefinitions: {},
   tagProperties: {},
   blockValuesMap: {},
+  docInheritedTags: [],
   presets: [],
   allTags: [],
   onOpenTagPicker: () => {},
   onRemoveTag: () => {},
   onUpdatePropertyValue: () => {},
+  onOverrideInheritedTag: undefined,
   onNavigateToTag: undefined,
   onEditDateDivider: undefined,
 }

@@ -33,42 +33,53 @@ import { Button } from '../components/ui/button'
 import { Input } from '../components/ui/input'
 import { Label } from '../components/ui/label'
 import { TagAutocompleteModal } from '../components/tags/TagAutocompleteModal'
-import { BlockMetadata, TagSuggestion } from '../editor/tiptap'
-import { Toolbar } from './test_editor/EditorToolBar'
-import { BlockActionMenu } from './test_editor/BlockActionMenu'
-import { RawHtmlBlock } from './test_editor/RawHtmlBlock'
-import { BoxBlock } from './box_test_editor/BoxBlock'
+import { BlockMetadata } from '../editor/extensions/block-metadata'
+import { TagSuggestion } from '../editor/extensions/tag-suggestion'
+import { Toolbar } from '../editor/components/EditorToolBar'
+import { BlockActionMenu } from '../editor/components/BlockActionMenu'
+import { RawHtmlBlock } from '../editor/extensions/RawHtmlBlock'
+import { BoxBlock } from '../editor/extensions/BoxBlock'
 import {
   BoxTimelineDocument,
   DateDivider,
   getSectionStats,
   normalizeDividerLevel,
   parseFlexibleDateString,
-} from './box_test_editor/DateDivider'
+} from '../editor/extensions/DateDivider'
 import {
   DateDividerEditDialog,
   type DateDividerEditConfirmPayload,
-} from './box_test_editor/DateDividerEditDialog'
-import { EditorOutline } from './box_test_editor/EditorOutline'
+} from '../editor/components/DateDividerEditDialog'
+import { EditorOutline } from '../editor/components/EditorOutline'
 import {
   applyDateToTimestamp,
   formatDateOnly,
   getEffectiveBoxTimestamp,
   type DateDividerLevel,
 } from '../utils/box-timestamp'
-import { BoxImage, InlineImage } from './box_test_editor/InlineImage'
-import { BoxEditorProvider } from './box_test_editor/BoxEditorContext'
+import { BoxImage, InlineImage } from '../editor/extensions/InlineImage'
+import { BoxEditorProvider } from '../editor/components/BoxEditorContext'
 import { DEFAULT_DOCUMENT_DISPLAY_OPTIONS, useAppStore } from '../store/useAppStore'
 import {
   collectDocumentImages,
   ImageLightbox,
   type LightboxImageItem,
-} from './box_test_editor/ImageLightbox'
-import { loadBoxDocFromSqlite, saveBoxDocToSqlite } from './box_test_editor/box-sqlite-sync'
+} from '../editor/components/ImageLightbox'
+import { loadBoxDocFromSqlite, saveBoxDocToSqlite } from '../editor/box-sqlite-sync'
 import { uploadImageFile } from '../services/asset-storage'
 import type { BlockRepository } from '../db/repositories/block-repo'
 import type { TagRepository } from '../db/repositories/tag-repo'
-import type { Tag, TagProperty, BlockTagValue, TagPreset } from '../types/domain'
+import type { DocumentRepository } from '../db/repositories/document-repo'
+import type { FolderRepository } from '../db/repositories/folder-repo'
+import type { AssetRepository } from '../db/repositories/asset-repo'
+import type { TagSchemaCache, EffectiveTagProperty } from '../services/tag-schema-cache'
+import {
+  resolveAncestorChainEffectiveTags,
+  resolveEffectiveTags,
+  type EffectiveTagInstance,
+} from '../services/tag-inheritance'
+import { EntityTagBar } from '../components/tags/EntityTagBar'
+import type { Tag, BlockTagValue, TagPreset } from '../types/domain'
 import {
   areTagPropertiesEqual,
   doesValuesMatchPreset,
@@ -80,8 +91,13 @@ import {
 export interface TiptapEditorViewProps {
   documentId?: string
   documentTitle?: string
+  docRepo?: DocumentRepository
+  folderRepo?: FolderRepository
+  assetRepo?: AssetRepository
   blockRepo?: BlockRepository
   tagRepo?: TagRepository
+  tagSchemaCache?: TagSchemaCache
+  externalTagVersion?: number
   onNavigateToDocument?: (docId: string) => void
   onTagClick?: (tagId: string) => void
 }
@@ -105,8 +121,13 @@ const INNER_BLOCK_NESTED_CONFIG = {
 export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
   documentId = 'doc_tiptap_demo',
   documentTitle = '通用盒子编辑器',
+  docRepo,
+  folderRepo,
+  assetRepo,
   blockRepo,
   tagRepo,
+  tagSchemaCache,
+  externalTagVersion = 0,
   onNavigateToDocument: _onNavigateToDocument,
   onTagClick,
 }) => {
@@ -117,6 +138,7 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
     anchor?: { x: number; y: number }
   } | null>(null)
   const [tagVersion, setTagVersion] = useState(0)
+  const [schemaVersion, setSchemaVersion] = useState(0)
   const [blockValuesMap, setBlockValuesMap] = useState<Record<string, BlockTagValue[]>>({})
   const [hoveredPos, setHoveredPos] = useState<number | null>(null)
   const [editingDividerPos, setEditingDividerPos] = useState<number | null>(null)
@@ -140,7 +162,15 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
 
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  const allTags = useMemo(() => (tagRepo ? tagRepo.listTags() : []), [tagRepo, tagVersion])
+  useEffect(() => {
+    if (!tagSchemaCache) return
+    return tagSchemaCache.subscribe(() => setSchemaVersion((v) => v + 1))
+  }, [tagSchemaCache])
+
+  const allTags = useMemo(
+    () => (tagRepo ? tagRepo.listTags() : []),
+    [tagRepo, tagVersion, externalTagVersion, schemaVersion]
+  )
   const tagDefinitions = useMemo(() => {
     const defMap: Record<string, Tag> = {}
     for (const t of allTags) {
@@ -149,21 +179,96 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
     return defMap
   }, [allTags])
 
-  const tagPropsMap = useMemo(() => {
+  const tagPropsMap = useMemo<Record<string, EffectiveTagProperty[]>>(() => {
+    if (tagSchemaCache) {
+      return tagSchemaCache.getEffectivePropertiesMap()
+    }
     if (!tagRepo) return {}
-    const pMap: Record<string, TagProperty[]> = {}
+    const pMap: Record<string, EffectiveTagProperty[]> = {}
     for (const t of allTags) {
-      pMap[t.id] = tagRepo.getTagProperties(t.id)
+      const seen = new Set<string>()
+      const list: EffectiveTagProperty[] = []
+      for (const p of tagRepo.getTagProperties(t.id)) {
+        if (!seen.has(p.id)) {
+          seen.add(p.id)
+          list.push({ ...p, inheritedFromTagId: null })
+        }
+      }
+      for (const ancId of tagRepo.getAncestorTagIds(t.id)) {
+        const ancTag = tagDefinitions[ancId]
+        for (const p of tagRepo.getTagProperties(ancId)) {
+          if (!seen.has(p.id)) {
+            seen.add(p.id)
+            list.push({
+              ...p,
+              tag_id: t.id,
+              inheritedFromTagId: ancId,
+              inheritedFromTagName: ancTag?.name,
+            })
+          }
+        }
+      }
+      pMap[t.id] = list
     }
     return pMap
-  }, [tagRepo, allTags])
+  }, [tagSchemaCache, tagRepo, allTags, tagDefinitions, schemaVersion, tagVersion, externalTagVersion])
 
-  const presets = useMemo(() => (tagRepo ? tagRepo.listAllPresets() : []), [tagRepo, tagVersion])
+  const presets = useMemo(
+    () => (tagRepo ? tagRepo.listAllPresets() : []),
+    [tagRepo, tagVersion, externalTagVersion, schemaVersion]
+  )
+
+  const { folderInheritedTags, docInheritedTags } = useMemo(() => {
+    if (!tagRepo || !documentId) {
+      return { folderInheritedTags: [] as EffectiveTagInstance[], docInheritedTags: [] as EffectiveTagInstance[] }
+    }
+    const doc = docRepo ? docRepo.getDocument(documentId) : null
+    const ancestorFolderIds =
+      doc?.folder_id && folderRepo
+        ? folderRepo.getAncestorFolderIds(doc.folder_id, { includeSelf: true })
+        : []
+
+    const entities: Array<{ entityType: 'folder' | 'document'; entityId: string }> = [
+      ...ancestorFolderIds.map((id) => ({ entityType: 'folder' as const, entityId: id })),
+      { entityType: 'document' as const, entityId: documentId },
+    ]
+    const batch = tagRepo.getBatchEntityTagsAndValues(entities)
+
+    const folderChain = ancestorFolderIds.map((fid) => {
+      const folder = folderRepo?.getFolder(fid)
+      return {
+        source: { entityType: 'folder' as const, entityId: fid, label: folder?.name || fid },
+        bindings: batch.tagsByKey[`folder:${fid}`] || [],
+        values: batch.valuesByKey[`folder:${fid}`] || [],
+      }
+    })
+
+    const fInherited = resolveAncestorChainEffectiveTags(folderChain, tagPropsMap)
+    const dInherited = resolveEffectiveTags(
+      fInherited,
+      batch.tagsByKey[`document:${documentId}`] || [],
+      batch.valuesByKey[`document:${documentId}`] || [],
+      { entityType: 'document', entityId: documentId, label: doc?.title || documentTitle },
+      tagPropsMap
+    )
+
+    return { folderInheritedTags: fInherited, docInheritedTags: dInherited }
+  }, [
+    tagRepo,
+    docRepo,
+    folderRepo,
+    documentId,
+    documentTitle,
+    tagPropsMap,
+    tagVersion,
+    externalTagVersion,
+    schemaVersion,
+  ])
 
   const allTagsRef = useRef<Tag[]>(allTags)
   const presetsRef = useRef<TagPreset[]>(presets)
   const blockValuesMapRef = useRef<Record<string, BlockTagValue[]>>(blockValuesMap)
-  const tagPropsMapRef = useRef<Record<string, TagProperty[]>>(tagPropsMap)
+  const tagPropsMapRef = useRef<Record<string, EffectiveTagProperty[]>>(tagPropsMap)
   allTagsRef.current = allTags
   presetsRef.current = presets
   blockValuesMapRef.current = blockValuesMap
@@ -177,7 +282,7 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
       valMap[b.id] = tagRepo.getBlockTagValues(b.id)
     }
     setBlockValuesMap(valMap)
-  }, [blockRepo, tagRepo, documentId, tagVersion])
+  }, [blockRepo, tagRepo, documentId, tagVersion, externalTagVersion])
 
   const initialContent = useMemo(() => {
     if (blockRepo && tagRepo && documentId) {
@@ -340,7 +445,7 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
           clearTimeout(saveTimeoutRef.current)
         }
         saveTimeoutRef.current = setTimeout(() => {
-          saveBoxDocToSqlite(documentId, e, blockRepo, tagRepo)
+          saveBoxDocToSqlite(documentId, e, blockRepo, tagRepo, assetRepo)
           setSaveStatus('saved')
         }, 300)
       }
@@ -368,10 +473,10 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
     return () => {
       if (saveTimeoutRef.current && blockRepo && tagRepo && documentId && editor) {
         clearTimeout(saveTimeoutRef.current)
-        saveBoxDocToSqlite(documentId, editor, blockRepo, tagRepo)
+        saveBoxDocToSqlite(documentId, editor, blockRepo, tagRepo, assetRepo)
       }
     }
-  }, [blockRepo, tagRepo, documentId, editor])
+  }, [blockRepo, tagRepo, assetRepo, documentId, editor])
 
   const applyTagToBlock = useCallback(
     (tag: Tag, targetBlockId: string) => {
@@ -391,7 +496,9 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
           })
 
           if (!hasIdentical) {
-            const nextBindings = [...bindings, { instanceId: generateTagInstanceId(), tagId: tag.id }]
+            const hasPrimary = bindings.some((b) => b.tagId === tag.id && b.instanceId === '')
+            const nextInstanceId = hasPrimary ? generateTagInstanceId() : ''
+            const nextBindings = [...bindings, { instanceId: nextInstanceId, tagId: tag.id }]
             const tr = editor.state.tr
             tr.setNodeMarkup(pos, undefined, {
               ...node.attrs,
@@ -476,6 +583,41 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
       }
     },
     [editor, tagRepo]
+  )
+
+  const handleOverrideInheritedTag = useCallback(
+    (targetBlockId: string, item: EffectiveTagInstance) => {
+      if (!editor || !targetBlockId) return
+      editor.state.doc.descendants((node, pos) => {
+        if (node.type.name === 'boxBlock' && node.attrs.blockId === targetBlockId) {
+          const bindings = getBoxTagBindings(node.attrs)
+          const exists = bindings.some(
+            (b) => b.tagId === item.tagId && b.instanceId === item.instanceId
+          )
+          if (!exists) {
+            const nextBindings = [
+              ...bindings,
+              {
+                instanceId: item.instanceId,
+                tagId: item.tagId,
+                ...(item.presetId ? { presetId: item.presetId } : {}),
+              },
+            ]
+            const tr = editor.state.tr
+            tr.setNodeMarkup(pos, undefined, {
+              ...node.attrs,
+              tagInstances: nextBindings,
+              tags: getTagIdsFromBindings(nextBindings),
+              updatedAt: Date.now(),
+            })
+            editor.view.dispatch(tr)
+          }
+          return false
+        }
+        return true
+      })
+    },
+    [editor]
   )
 
   onSelectTagRef.current = applyTagToBlock
@@ -795,12 +937,14 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
         tagDefinitions,
         tagProperties: tagPropsMap,
         blockValuesMap,
+        docInheritedTags,
         presets,
         allTags,
         onNavigateToTag: onTagClick,
         onOpenTagPicker: (bId, anchor) => setActivePicker({ blockId: bId, anchor }),
         onRemoveTag: handleRemoveTag,
         onUpdatePropertyValue: handleUpdatePropertyValue,
+        onOverrideInheritedTag: handleOverrideInheritedTag,
         onEditDateDivider: (pos) => setEditingDividerPos(pos),
       }}
     >
@@ -912,6 +1056,30 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
             }
           />
         </div>
+
+        {/* Document-Level Tag Bar (when showTags is enabled) */}
+        {tagRepo && showTags && (
+          <div
+            data-testid="document-tag-bar-container"
+            className="flex items-center gap-2 px-3 py-2 rounded-lg bg-card/70 border border-border/70 text-xs"
+          >
+            <span className="text-[11px] font-medium text-muted-foreground shrink-0">文档标签:</span>
+            <EntityTagBar
+              entityType="document"
+              entityId={documentId}
+              entityLabel={documentTitle}
+              tagRepo={tagRepo}
+              allTags={allTags}
+              presets={presets}
+              tagPropertiesMap={tagPropsMap}
+              parentEffectiveTags={folderInheritedTags}
+              showInherited={showInheritedTags}
+              onChanged={() => setTagVersion((v) => v + 1)}
+              onNavigateToTag={onTagClick}
+              compact
+            />
+          </div>
+        )}
 
         {/* Box Editor Surface */}
         <div

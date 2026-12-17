@@ -3,14 +3,17 @@ import { Link2, Plus, Edit2, Unlink, Trash2, Check, X } from 'lucide-react'
 import { Badge, Button, Input, Select } from '@/components/ui'
 import type { Tag, TagProperty, Property, TagPreset, PropertyType, PropertyOptionsConfig } from '../../types/domain'
 import { parseOptionsConfig } from '../../types/domain'
+import type { EffectiveTagProperty } from '../../services/tag-schema-cache'
 import { PropertyOptionsEditor } from '../../components/schema/PropertyOptionsEditor'
 
 export interface TagPropertiesSectionProps {
   tagId: string
   properties: TagProperty[]
+  inheritedProperties?: EffectiveTagProperty[]
   allProperties: Property[]
   tags: Tag[]
   allPresets: TagPreset[]
+  onSelectTag?: (tagId: string) => void
   onAttachProperty: (propertyId: string) => void
   onDetachProperty: (propertyId: string) => void
   onDeleteUnattachedProperty: (propertyId: string) => void
@@ -22,9 +25,11 @@ export interface TagPropertiesSectionProps {
 export const TagPropertiesSection: React.FC<TagPropertiesSectionProps> = ({
   tagId,
   properties,
+  inheritedProperties = [],
   allProperties,
   tags,
   allPresets,
+  onSelectTag,
   onAttachProperty,
   onDetachProperty,
   onDeleteUnattachedProperty,
@@ -94,7 +99,11 @@ export const TagPropertiesSection: React.FC<TagPropertiesSectionProps> = ({
         <div>
           <h3 className="text-sm font-semibold text-foreground flex items-center gap-2">
             <span>属性模板 (Supertag Schema)</span>
-            <span className="text-xs font-normal text-muted-foreground">({properties.length})</span>
+            <span className="text-xs font-normal text-muted-foreground">
+              {inheritedProperties.length > 0
+                ? `(${properties.length} 自有 + ${inheritedProperties.length} 继承)`
+                : `(${properties.length})`}
+            </span>
           </h3>
           <p className="text-[11px] text-muted-foreground mt-0.5">
             属性在全局库中定义并可跨标签复用，修改定义将全局同步。
@@ -349,6 +358,68 @@ export const TagPropertiesSection: React.FC<TagPropertiesSectionProps> = ({
             })
           )}
         </div>
+
+        {/* 4. Inherited properties from ancestor tags (read-only) */}
+        {inheritedProperties.length > 0 && (
+          <div className="space-y-1.5 pt-2 border-t border-border/60" data-testid="inherited-properties-section">
+            <div className="text-xs font-medium text-muted-foreground pb-0.5">
+              从父级标签继承的属性 ({inheritedProperties.length}):
+            </div>
+            {inheritedProperties.map((p) => {
+              const isOptionsType = p.type === 'select' || p.type === 'multi_select'
+              const parsedConfig = isOptionsType ? parseOptionsConfig(p.options_json) : null
+              const sourceTagName = p.inheritedFromTagName || p.inheritedFromTagId || ''
+
+              return (
+                <div
+                  key={`inherited-${p.id}`}
+                  data-testid={`inherited-prop-${p.id}`}
+                  className="flex items-center justify-between px-3 py-2 bg-muted/25 border border-dashed border-border rounded-lg text-xs"
+                >
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-medium text-foreground/90">{p.name}</span>
+                    <Badge variant="muted" size="sm" className="font-mono">
+                      {p.type}
+                    </Badge>
+                    {parsedConfig && parsedConfig.options.length > 0 && (
+                      <div className="flex items-center gap-1 flex-wrap">
+                        {parsedConfig.options.slice(0, 4).map((opt) => (
+                          <span
+                            key={opt.id}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[10px] border opacity-85"
+                            style={{
+                              borderColor: `${opt.color || '#3b82f6'}40`,
+                              backgroundColor: `${opt.color || '#3b82f6'}15`,
+                              color: opt.color || '#3b82f6',
+                            }}
+                          >
+                            {opt.type === 'tag' ? `#${opt.value}` : opt.value}
+                          </span>
+                        ))}
+                        {parsedConfig.options.length > 4 && (
+                          <span className="text-[10px] text-muted-foreground">
+                            +{parsedConfig.options.length - 4}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {p.inheritedFromTagId && (
+                    <button
+                      type="button"
+                      onClick={() => onSelectTag?.(p.inheritedFromTagId!)}
+                      className="px-2 py-0.5 rounded bg-muted hover:bg-accent text-[10px] text-muted-foreground hover:text-foreground transition-colors shrink-0"
+                      title={`点击跳转到父标签 #${sourceTagName} 编辑此属性`}
+                    >
+                      继承自 #{sourceTagName}
+                    </button>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        )}
       </div>
     </div>
   )

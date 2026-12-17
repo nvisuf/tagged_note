@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { Editor } from '@tiptap/core'
 import { TextSelection } from '@tiptap/pm/state'
 import StarterKit from '@tiptap/starter-kit'
-import { BlockMetadata } from '../../editor/tiptap/block-metadata'
+import { BlockMetadata } from './block-metadata'
 import { createSqliteAdapter } from '../../db/sqlite-adapter'
 import { DocumentRepository } from '../../db/repositories/document-repo'
 import { BlockRepository } from '../../db/repositories/block-repo'
@@ -19,8 +19,8 @@ import {
   computeHiddenPositions,
   getSectionStats,
 } from './DateDivider'
-import { extractOutlineItems } from './EditorOutline'
-import { loadBoxDocFromSqlite, saveBoxDocToSqlite } from './box-sqlite-sync'
+import { extractOutlineItems } from '../components/EditorOutline'
+import { loadBoxDocFromSqlite, saveBoxDocToSqlite } from '../box-sqlite-sync'
 
 function createTimelineEditor(content: any) {
   return new Editor({

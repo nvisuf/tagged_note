@@ -1,6 +1,5 @@
 import { Extension } from '@tiptap/core'
 import Suggestion from '@tiptap/suggestion'
-import { findNearestBlockContainer } from './commands'
 import type { Tag, TagPreset } from '../../types/domain'
 
 export type SuggestionItem =
@@ -66,14 +65,12 @@ export const TagSuggestion = Extension.create<TagSuggestionOptions>({
           editor.chain().focus().deleteRange(range).run()
 
           const { $from } = editor.state.selection
-          let nearestNode = findNearestBlockContainer($from)?.node ?? null
-          if (!nearestNode) {
-            for (let d = $from.depth; d >= 1; d--) {
-              const candidate = $from.node(d)
-              if (candidate.type.name === 'boxBlock') {
-                nearestNode = candidate
-                break
-              }
+          let nearestNode = null
+          for (let d = $from.depth; d >= 1; d--) {
+            const candidate = $from.node(d)
+            if (candidate.type.name === 'boxBlock') {
+              nearestNode = candidate
+              break
             }
           }
           if (nearestNode) {

@@ -8,7 +8,7 @@ import {
   DATE_LEVEL_RANK,
   getDividerDisplayLabel,
   normalizeDividerLevel,
-} from './DateDivider'
+} from '../extensions/DateDivider'
 
 export type OutlineItem =
   | {

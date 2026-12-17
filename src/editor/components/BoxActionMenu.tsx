@@ -13,7 +13,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { ChevronDown, ChevronRight, Image as ImageIcon, Sigma, Tag as TagIcon, Trash2 } from 'lucide-react'
-import { SNAP_WIDTHS } from './BoxBlock'
+import { SNAP_WIDTHS } from '../extensions/BoxBlock'
 import { uploadImageFile } from '../../services/asset-storage'
 
 const DRAG_THRESHOLD_PX = 5

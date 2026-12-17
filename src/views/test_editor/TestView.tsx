@@ -7,9 +7,9 @@ import { ListKit } from '@tiptap/extension-list'
 import { TaskItem, TaskList } from '@tiptap/extension-list'
 import DragHandle from '@tiptap/extension-drag-handle-react'
 import { useEditor, EditorContent } from '@tiptap/react'
-import { Toolbar } from './EditorToolBar'
-import { BlockActionMenu } from './BlockActionMenu'
-import { RawHtmlBlock } from './RawHtmlBlock'
+import { Toolbar } from '../../editor/components/EditorToolBar'
+import { BlockActionMenu } from '../../editor/components/BlockActionMenu'
+import { RawHtmlBlock } from '../../editor/extensions/RawHtmlBlock'
 import { useState } from 'react'
 
 const DRAG_HANDLE_POSITION = {

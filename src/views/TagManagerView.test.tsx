@@ -3,6 +3,7 @@ import { describe, it, expect, beforeEach } from 'vitest'
 import { TagManagerView } from './TagManagerView'
 import { createSqliteAdapter } from '../db/sqlite-adapter'
 import { TagRepository } from '../db/repositories/tag-repo'
+import { TagSchemaCache } from '../services/tag-schema-cache'
 
 describe('TagManagerView Integration', () => {
   let tagRepo: TagRepository
@@ -601,6 +602,66 @@ describe('TagManagerView Integration', () => {
     } finally {
       window.confirm = originalConfirm
     }
+  })
+
+  it('displays inherited properties from ancestor tags in TagPropertiesSection', async () => {
+    const db = await createSqliteAdapter({ inMemory: true })
+    const repo = new TagRepository(db)
+    const cache = new TagSchemaCache(db)
+    repo.setOnSchemaChange(() => cache.reload())
+
+    repo.createTag({ id: 't_char', name: '人物' })
+    repo.createTag({ id: 't_boss', name: 'Boss' })
+    repo.addParentTag('t_boss', 't_char')
+
+    repo.addTagProperty({ id: 'p_hp', tag_id: 't_char', name: '生命值', type: 'number' })
+    repo.addTagProperty({ id: 'p_phase', tag_id: 't_boss', name: '阶段', type: 'text' })
+
+    render(<TagManagerView tagRepo={repo} tagSchemaCache={cache} />)
+
+    fireEvent.click(screen.getAllByText('Boss')[0])
+
+    const inheritedSection = await screen.findByTestId('inherited-properties-section')
+    expect(inheritedSection).toBeDefined()
+    expect(within(inheritedSection).getByTestId('inherited-prop-p_hp')).toBeDefined()
+    expect(within(inheritedSection).getByText('生命值')).toBeDefined()
+    expect(within(inheritedSection).getByText('继承自 #人物')).toBeDefined()
+  })
+
+  it('supports reordering select options via up/down buttons and drag-and-drop when editing a property', async () => {
+    const prop = tagRepo.addTagProperty({
+      id: 'prop_rank',
+      tag_id: 'tag_vergil',
+      name: '评价',
+      type: 'select',
+      options_json: JSON.stringify({
+        options: [
+          { id: 'opt_1', type: 'text', value: 'S' },
+          { id: 'opt_2', type: 'text', value: 'A' },
+          { id: 'opt_3', type: 'text', value: 'B' },
+        ],
+      }),
+    })
+
+    render(<TagManagerView tagRepo={tagRepo} />)
+    fireEvent.click(screen.getAllByText('维吉尔')[0])
+    fireEvent.click(screen.getByTestId(`edit-prop-${prop.id}`))
+
+    // Move opt_2 up to index 0 using button
+    fireEvent.click(screen.getByTestId('move-option-up-opt_2'))
+    // Only the left drag handle should be draggable, not the whole option row
+    expect(screen.getByTestId('option-item-opt_3').getAttribute('draggable')).toBeNull()
+    expect(screen.getByTestId('drag-option-handle-opt_3').getAttribute('draggable')).toBe('true')
+    // Drag opt_3 via handle onto index 0 (opt_2)
+    fireEvent.dragStart(screen.getByTestId('drag-option-handle-opt_3'))
+    fireEvent.dragOver(screen.getByTestId('option-item-opt_2'))
+    fireEvent.drop(screen.getByTestId('option-item-opt_2'))
+
+    fireEvent.click(screen.getByTestId(`save-prop-${prop.id}`))
+
+    const updated = tagRepo.getProperty(prop.id)!
+    const parsed = JSON.parse(updated.options_json!)
+    expect(parsed.options.map((o: any) => o.value)).toEqual(['B', 'A', 'S'])
   })
 })
 

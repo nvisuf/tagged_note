@@ -11,7 +11,7 @@ import {
     Image as ImageIcon,
     Sigma,
 } from 'lucide-react';
-import { pasteHtmlBlockFromClipboard } from './RawHtmlBlock';
+import { pasteHtmlBlockFromClipboard } from '../extensions/RawHtmlBlock';
 import { uploadImageFile } from '../../services/asset-storage';
 
 interface EditorToolbarProps {

@@ -1,4 +1,4 @@
-import type { BlockTagValue, TagPreset, TagProperty } from '../types/domain'
+import type { BlockTagValue, EntityTagValue, TagPreset, TagProperty } from '../types/domain'
 import { parseOptionsConfig } from '../types/domain'
 
 export interface BoxTagBinding {
@@ -80,19 +80,21 @@ function normalizePropertyValue(val: unknown): unknown {
   return val
 }
 
-function isBlockTagValueArray(
-  input: BlockTagValue[] | Record<string, unknown>
-): input is BlockTagValue[] {
+type TagValueLike = BlockTagValue | EntityTagValue
+
+function isTagValueArray(
+  input: TagValueLike[] | Record<string, unknown>
+): input is TagValueLike[] {
   return Array.isArray(input)
 }
 
 export function buildNormalizedPropertyMap(
-  input: BlockTagValue[] | Record<string, unknown>,
+  input: TagValueLike[] | Record<string, unknown>,
   properties?: TagProperty[]
 ): Record<string, unknown> {
   const rawMap: Record<string, unknown> = {}
 
-  if (isBlockTagValueArray(input)) {
+  if (isTagValueArray(input)) {
     for (const item of input) {
       let parsed: unknown
       try {
@@ -136,8 +138,8 @@ export function buildNormalizedPropertyMap(
 }
 
 export function areTagPropertiesEqual(
-  a: BlockTagValue[] | Record<string, unknown>,
-  b: BlockTagValue[] | Record<string, unknown>,
+  a: TagValueLike[] | Record<string, unknown>,
+  b: TagValueLike[] | Record<string, unknown>,
   properties?: TagProperty[]
 ): boolean {
   const mapA = buildNormalizedPropertyMap(a, properties)
@@ -146,7 +148,7 @@ export function areTagPropertiesEqual(
 }
 
 export function doesValuesMatchPreset(
-  values: BlockTagValue[],
+  values: TagValueLike[],
   preset: TagPreset,
   properties: TagProperty[]
 ): boolean {

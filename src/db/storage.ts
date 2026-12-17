@@ -111,3 +111,41 @@ export async function clearDatabaseFromIndexedDB(): Promise<void> {
     req.onerror = () => reject(req.error)
   })
 }
+
+export async function saveDatabaseBackupToIndexedDB(
+  data: Uint8Array,
+  fromVersion: number
+): Promise<string | null> {
+  if (typeof indexedDB === 'undefined') return null
+  try {
+    const db = await openDb()
+    const key = `tagged_note_db_backup_v${fromVersion}_${Date.now()}`
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite')
+      const store = tx.objectStore(STORE_NAME)
+      const req = store.put(data, key)
+      req.onsuccess = () => resolve()
+      req.onerror = () => reject(req.error)
+    })
+    return key
+  } catch {
+    return null
+  }
+}
+
+export async function saveDatabaseBackupToLocalFile(
+  data: Uint8Array,
+  fromVersion: number
+): Promise<boolean> {
+  if (typeof fetch === 'undefined') return false
+  try {
+    const res = await fetch(`/api/db/backup?fromVersion=${encodeURIComponent(String(fromVersion))}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: new Uint8Array(data),
+    })
+    return res.ok
+  } catch {
+    return false
+  }
+}

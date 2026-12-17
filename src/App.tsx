@@ -12,7 +12,6 @@ import { GalleryView } from './views/GalleryView'
 import { CalendarView } from './views/calendar_view/CalendarView'
 import { DatabaseView } from './views/DatabaseView'
 import { TestView } from './views/test_editor/TestView'
-import { BoxTestView } from './views/box_test_editor/BoxTestView'
 import { useAppStore } from './store/useAppStore'
 import { getDatabaseService, type AppRepositories } from './db/database-service'
 
@@ -24,6 +23,7 @@ export default function App() {
     setActiveDocumentId,
     documents,
     setDocuments,
+    setFolders,
     setTags,
     theme,
   } = useAppStore()
@@ -32,6 +32,7 @@ export default function App() {
   const [initError, setInitError] = useState<string | null>(null)
   const [isSaving] = useState(false)
   const [repos, setRepos] = useState<AppRepositories | null>(null)
+  const [entityTagVersion, setEntityTagVersion] = useState(0)
 
   // Initialize DB singleton and seed default document if empty
   useEffect(() => {
@@ -43,6 +44,7 @@ export default function App() {
         setRepos(services)
         const docs = services.docRepo.listDocuments()
         setDocuments(docs)
+        setFolders(services.folderRepo.listFolders())
         setTags(services.tagRepo.listTags())
         const currentActiveId = useAppStore.getState().activeDocumentId
         const hasValidActiveDoc = currentActiveId !== null && docs.some((d) => d.id === currentActiveId)
@@ -80,14 +82,51 @@ export default function App() {
     }
   }, [theme])
 
-  const handleCreateDocument = () => {
+  const handleCreateDocument = (folderId?: string | null) => {
     if (!repos) return
     const newDoc = repos.docRepo.createDocument({
       id: `doc_${Date.now()}`,
       title: '新文档',
+      folder_id: folderId ?? null,
     })
     setDocuments(repos.docRepo.listDocuments())
     setActiveDocumentId(newDoc.id)
+  }
+
+  const handleCreateFolder = (parentId?: string | null) => {
+    if (!repos) return
+    const name = window.prompt('请输入文件夹名称', '新建文件夹')
+    if (!name || !name.trim()) return
+    repos.folderRepo.createFolder({
+      name: name.trim(),
+      parent_id: parentId ?? null,
+    })
+    setFolders(repos.folderRepo.listFolders())
+  }
+
+  const handleDeleteFolder = (id: string) => {
+    if (!repos) return
+    repos.folderRepo.trashFolder(id)
+    setFolders(repos.folderRepo.listFolders())
+    setEntityTagVersion((v) => v + 1)
+  }
+
+  const handleMoveDocumentToFolder = (docId: string, folderId: string | null) => {
+    if (!repos) return
+    repos.docRepo.moveDocumentToFolder(docId, folderId)
+    setDocuments(repos.docRepo.listDocuments())
+    setEntityTagVersion((v) => v + 1)
+  }
+
+  const handleMoveFolder = (folderId: string, newParentId: string | null) => {
+    if (!repos) return
+    try {
+      repos.folderRepo.moveFolder(folderId, newParentId)
+      setFolders(repos.folderRepo.listFolders())
+      setEntityTagVersion((v) => v + 1)
+    } catch (err: any) {
+      console.warn('Folder move rejected:', err?.message || err)
+    }
   }
 
   const handleDeleteDocument = (id: string) => {
@@ -134,6 +173,14 @@ export default function App() {
       <Sidebar
         onCreateDocument={handleCreateDocument}
         onDeleteDocument={handleDeleteDocument}
+        onCreateFolder={handleCreateFolder}
+        onDeleteFolder={handleDeleteFolder}
+        onMoveDocumentToFolder={handleMoveDocumentToFolder}
+        onMoveFolder={handleMoveFolder}
+        tagRepo={repos?.tagRepo}
+        folderRepo={repos?.folderRepo}
+        tagSchemaCache={repos?.tagSchemaCache}
+        onEntityTagsChanged={() => setEntityTagVersion((v) => v + 1)}
       />
 
       {/* Main Workspace */}
@@ -158,8 +205,13 @@ export default function App() {
               <TiptapEditorView
                 documentId={activeDocumentId || (documents[0]?.id ?? 'doc_default')}
                 documentTitle={activeDoc?.title || (documents[0]?.title ?? 'TipTap 编辑器测试')}
+                docRepo={repos?.docRepo}
+                folderRepo={repos?.folderRepo}
+                assetRepo={repos?.assetRepo}
                 blockRepo={repos?.blockRepo}
                 tagRepo={repos?.tagRepo}
+                tagSchemaCache={repos?.tagSchemaCache}
+                externalTagVersion={entityTagVersion}
                 onNavigateToDocument={(id) => setActiveDocumentId(id)}
                 onTagClick={(tagId) => {
                   useAppStore.getState().setSelectedTagId(tagId)
@@ -187,20 +239,19 @@ export default function App() {
             </div>
           )}
 
-          {activeView === 'box-test' && (
-            <div data-testid="view-box-test" className="max-w-[86rem] mx-auto py-8 px-6">
-              <BoxTestView />
-            </div>
-          )}
-
           {activeView === 'editor' && activeDocumentId && repos && (
             <div data-testid="view-editor" className="max-w-[86rem] mx-auto py-8 px-6">
               <TiptapEditorView
                 key={activeDocumentId}
                 documentId={activeDocumentId}
                 documentTitle={activeDoc?.title}
+                docRepo={repos.docRepo}
+                folderRepo={repos.folderRepo}
+                assetRepo={repos.assetRepo}
                 blockRepo={repos.blockRepo}
                 tagRepo={repos.tagRepo}
+                tagSchemaCache={repos.tagSchemaCache}
+                externalTagVersion={entityTagVersion}
                 onNavigateToDocument={(id) => setActiveDocumentId(id)}
                 onTagClick={(tagId) => {
                   useAppStore.getState().setSelectedTagId(tagId)
@@ -215,7 +266,7 @@ export default function App() {
               <FileText className="w-10 h-10 opacity-30" />
               <p className="text-sm font-medium">暂无打开的文档</p>
               <p className="text-xs text-muted-foreground/80">可在左侧新建文档，或在回收站中恢复已删除的文档</p>
-              <Button size="sm" onClick={handleCreateDocument} className="gap-1.5 text-xs">
+              <Button size="sm" onClick={() => handleCreateDocument(null)} className="gap-1.5 text-xs">
                 <Plus className="w-3.5 h-3.5" />
                 新建文档
               </Button>
@@ -226,6 +277,7 @@ export default function App() {
             <div data-testid="view-tags" className="max-w-[86rem] mx-auto py-8 px-6">
               <TagManagerView
                 tagRepo={repos.tagRepo}
+                tagSchemaCache={repos.tagSchemaCache}
                 onSelectTagForQuery={() => setActiveView('search')}
               />
             </div>
@@ -236,6 +288,7 @@ export default function App() {
               <QuerySearchView
                 queryRepo={repos.queryRepo}
                 tagRepo={repos.tagRepo}
+                tagSchemaCache={repos.tagSchemaCache}
                 onNavigateToDocument={(docId) => setActiveDocumentId(docId)}
               />
             </div>

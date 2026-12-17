@@ -68,7 +68,38 @@ function localSqliteDbPlugin(): Plugin {
     name: 'local-sqlite-db',
     configureServer(server) {
       server.middlewares.use('/api/db', (req, res, next) => {
-        if (req.method === 'GET') {
+        const rawUrl = req.url || '/'
+        const [reqPath, rawQuery = ''] = rawUrl.split('?')
+
+        if (req.method === 'POST' && reqPath === '/backup') {
+          const chunks: Buffer[] = []
+          req.on('data', (chunk: Buffer) => chunks.push(chunk))
+          req.on('end', () => {
+            try {
+              const buffer = Buffer.concat(chunks)
+              const params = new URLSearchParams(rawQuery)
+              const rawVer = (params.get('fromVersion') || '0').replace(/[^0-9]/g, '') || '0'
+              const backupsDir = path.join(dbDir, 'backups')
+              if (!fs.existsSync(backupsDir)) {
+                fs.mkdirSync(backupsDir, { recursive: true })
+              }
+              const filename = `tagged_note_backup_v${rawVer}_${Date.now()}.db`
+              const backupPath = path.join(backupsDir, filename)
+              const backupTmpPath = path.join(backupsDir, `${filename}.tmp`)
+              fs.writeFileSync(backupTmpPath, buffer)
+              fs.renameSync(backupTmpPath, backupPath)
+              res.statusCode = 200
+              res.setHeader('Content-Type', 'application/json')
+              res.end(JSON.stringify({ ok: true, filename, bytes: buffer.byteLength }))
+            } catch (err: any) {
+              res.statusCode = 500
+              res.end(err?.message || 'Failed to write local db backup')
+            }
+          })
+          return
+        }
+
+        if (req.method === 'GET' && (reqPath === '/' || reqPath === '')) {
           if (!fs.existsSync(dbPath)) {
             res.statusCode = 204
             res.end()
@@ -81,7 +112,7 @@ function localSqliteDbPlugin(): Plugin {
           return
         }
 
-        if (req.method === 'POST') {
+        if (req.method === 'POST' && (reqPath === '/' || reqPath === '')) {
           const chunks: Buffer[] = []
           req.on('data', (chunk: Buffer) => chunks.push(chunk))
           req.on('end', () => {

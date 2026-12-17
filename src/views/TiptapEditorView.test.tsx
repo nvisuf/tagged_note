@@ -6,6 +6,8 @@ import { createSqliteAdapter, type DatabaseAdapter } from '../db/sqlite-adapter'
 import { DocumentRepository } from '../db/repositories/document-repo'
 import { BlockRepository } from '../db/repositories/block-repo'
 import { TagRepository } from '../db/repositories/tag-repo'
+import { FolderRepository } from '../db/repositories/folder-repo'
+import { TagSchemaCache } from '../services/tag-schema-cache'
 
 describe('TiptapEditorView Component Integration', () => {
   let db: DatabaseAdapter
@@ -640,5 +642,95 @@ describe('TiptapEditorView Component Integration', () => {
     expect(instancesAfterEdit.some((i) => i.preset_id === 'preset_valued_ui')).toBe(false)
 
     unmount2()
+  })
+
+  it('inherits folder and document tags into boxes and clears block overrides when confirmed at document level', async () => {
+    const folderRepo = new FolderRepository(db)
+    const schemaCache = new TagSchemaCache(db)
+    tagRepo.setOnSchemaChange(() => schemaCache.reload())
+
+    const folder = folderRepo.createFolder({ id: 'f_dmc', name: 'DMC资料库' })
+    docRepo.createDocument({ id: 'doc_spatial', title: '维吉尔档案', folder_id: folder.id })
+
+    const tChar = tagRepo.createTag({ id: 't_char', name: '角色' })
+    const pWeapon = tagRepo.createProperty({ id: 'p_weapon', name: '武器', type: 'text' })
+    tagRepo.attachPropertyToTag(tChar.id, pWeapon.id)
+
+    tagRepo.setEntityTags('folder', folder.id, [tChar.id])
+    tagRepo.setEntityTagValue({
+      entity_type: 'folder',
+      entity_id: folder.id,
+      tag_id: tChar.id,
+      instance_id: '',
+      property_id: pWeapon.id,
+      val_json: JSON.stringify('力之刃'),
+    })
+
+    blockRepo.createBlock({
+      id: 'b_spatial_1',
+      document_id: 'doc_spatial',
+      type: 'boxBlock',
+      content_json: JSON.stringify({
+        type: 'boxBlock',
+        attrs: { width: 100, collapsed: false },
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: '继承测试段落' }] }],
+      }),
+      content_text: '继承测试段落',
+      sort_order: 'a0',
+    })
+
+    // Block has primary #角色 overriding weapon = '贝奥武夫'
+    tagRepo.setBlockTagInstances('b_spatial_1', [{ instance_id: '', tag_id: tChar.id }])
+    tagRepo.setBlockTagValue({
+      block_id: 'b_spatial_1',
+      tag_id: tChar.id,
+      instance_id: '',
+      property_id: pWeapon.id,
+      val_json: JSON.stringify('贝奥武夫'),
+    })
+
+    render(
+      <TiptapEditorView
+        documentId="doc_spatial"
+        documentTitle="维吉尔档案"
+        docRepo={docRepo}
+        folderRepo={folderRepo}
+        blockRepo={blockRepo}
+        tagRepo={tagRepo}
+        tagSchemaCache={schemaCache}
+      />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('继承测试段落')).toBeInTheDocument()
+    })
+
+    // Enable tag & inherited tag display
+    fireEvent.click(screen.getByTitle('切换正文中显示标签'))
+    fireEvent.click(screen.getByTitle('切换显示从父盒继承的标签'))
+
+    const docBar = await screen.findByTestId('entity-tag-bar-document-doc_spatial')
+    expect(docBar.querySelector(`[data-testid="inherited-tag-badge-${tChar.id}"]`)?.textContent).toContain('力之刃')
+
+    const boxEl = document.querySelector('[data-block-id="b_spatial_1"]') as HTMLElement
+    expect(boxEl.querySelector(`[data-testid="tag-badge-${tChar.id}"]`)?.textContent).toContain('贝奥武夫')
+
+    // Add primary #角色 to document & set weapon = '阎魔刀' -> triggers override confirm dialog
+    fireEvent.click(screen.getByTestId('add-entity-tag-btn-document-doc_spatial'))
+    fireEvent.click(screen.getByTestId(`select-tag-${tChar.id}`))
+
+    const docOwnBadge = docBar.querySelector(`[data-testid="tag-badge-${tChar.id}"]`) as HTMLElement
+    fireEvent.click(docOwnBadge)
+
+    const input = await screen.findByPlaceholderText('输入属性值...')
+    fireEvent.change(input, { target: { value: '阎魔刀' } })
+
+    const confirmOverrideBtn = await screen.findByTestId('confirm-clear-descendant-overrides-btn')
+    expect(confirmOverrideBtn.textContent).toContain('覆盖下属 1 项')
+    fireEvent.click(confirmOverrideBtn)
+
+    await waitFor(() => {
+      expect(boxEl.querySelector(`[data-testid="tag-badge-${tChar.id}"]`)?.textContent).toContain('阎魔刀')
+    })
   })
 })

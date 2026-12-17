@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react'
-import { Plus, Minus, GripVertical, Check, AlertCircle, Tag as TagIcon, Zap } from 'lucide-react'
+import { Plus, Minus, GripVertical, Check, AlertCircle, Tag as TagIcon, Zap, ArrowUp, ArrowDown } from 'lucide-react'
 import { Badge, Button, Input, Label, Select } from '@/components/ui'
 import type { PropertyOptionsConfig, PropertySelectOption, Tag, TagPreset } from '../../types/domain'
 
@@ -31,6 +31,8 @@ export const PropertyOptionsEditor: React.FC<PropertyOptionsEditorProps> = ({
   const [showTagSuggestions, setShowTagSuggestions] = useState(false)
   const [activeColorOptionId, setActiveColorOptionId] = useState<string | null>(null)
   const [validationError, setValidationError] = useState<string | null>(null)
+  const [draggedIdx, setDraggedIdx] = useState<number | null>(null)
+  const [dragOverIdx, setDragOverIdx] = useState<number | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const suggestionRef = useRef<HTMLDivElement>(null)
 
@@ -247,6 +249,19 @@ export const PropertyOptionsEditor: React.FC<PropertyOptionsEditorProps> = ({
     })
   }
 
+  const handleMoveOption = (fromIdx: number, toIdx: number) => {
+    if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= options.length || toIdx >= options.length) {
+      return
+    }
+    const next = [...options]
+    const [moved] = next.splice(fromIdx, 1)
+    next.splice(toIdx, 0, moved)
+    onChange({
+      ...config,
+      options: next,
+    })
+  }
+
   return (
     <div className="bg-popover/90 text-popover-foreground border border-border/80 rounded-xl p-3.5 space-y-3.5 shadow-md text-xs">
       {/* 1. Header & Add option */}
@@ -380,18 +395,70 @@ export const PropertyOptionsEditor: React.FC<PropertyOptionsEditorProps> = ({
             暂无选项，请在上方输入添加选项
           </div>
         ) : (
-          options.map((opt) => {
+          options.map((opt, idx) => {
             const isTag = opt.type === 'tag'
             const isColorOpen = activeColorOptionId === opt.id
+            const isDragged = draggedIdx === idx
+            const isDragOver = dragOverIdx === idx && draggedIdx !== idx
 
             return (
               <div
                 key={opt.id}
-                className="group relative flex items-center gap-1.5 p-1.5 bg-background border border-border rounded-lg hover:border-muted-foreground/30 transition-all"
+                onDragOver={(e) => {
+                  e.preventDefault()
+                  if (dragOverIdx !== idx) {
+                    setDragOverIdx(idx)
+                  }
+                }}
+                onDrop={(e) => {
+                  e.preventDefault()
+                  const rawFrom = e.dataTransfer?.getData('text/plain')
+                  const fromIdx =
+                    draggedIdx !== null
+                      ? draggedIdx
+                      : rawFrom !== undefined && rawFrom !== '' && !Number.isNaN(Number(rawFrom))
+                      ? Number(rawFrom)
+                      : -1
+                  if (fromIdx >= 0) {
+                    handleMoveOption(fromIdx, idx)
+                  }
+                  setDraggedIdx(null)
+                  setDragOverIdx(null)
+                }}
+                className={`group relative flex items-center gap-1.5 p-1.5 bg-background border rounded-lg transition-all ${
+                  isDragOver
+                    ? 'border-primary ring-1 ring-primary/40 bg-primary/5'
+                    : 'border-border hover:border-muted-foreground/30'
+                } ${isDragged ? 'opacity-50' : ''}`}
                 data-testid={`option-item-${opt.id}`}
               >
-                {/* Drag handle icon */}
-                <GripVertical className="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
+                {/* Drag handle icon (only this handle initiates dragging) */}
+                <span
+                  draggable
+                  data-testid={`drag-option-handle-${opt.id}`}
+                  onDragStart={(e) => {
+                    e.stopPropagation()
+                    setDraggedIdx(idx)
+                    if (e.dataTransfer) {
+                      e.dataTransfer.effectAllowed = 'move'
+                      try {
+                        e.dataTransfer.setData('text/plain', String(idx))
+                      } catch {}
+                      const rowEl = e.currentTarget.closest(`[data-testid="option-item-${opt.id}"]`)
+                      if (rowEl && typeof e.dataTransfer.setDragImage === 'function') {
+                        e.dataTransfer.setDragImage(rowEl, 12, 16)
+                      }
+                    }
+                  }}
+                  onDragEnd={() => {
+                    setDraggedIdx(null)
+                    setDragOverIdx(null)
+                  }}
+                  title="拖动调整选项顺序"
+                  className="cursor-grab active:cursor-grabbing flex items-center p-0.5 rounded hover:bg-muted"
+                >
+                  <GripVertical className="w-3.5 h-3.5 text-muted-foreground/60 shrink-0" />
+                </span>
 
                 {/* Color Dot Button */}
                 <button
@@ -433,16 +500,38 @@ export const PropertyOptionsEditor: React.FC<PropertyOptionsEditorProps> = ({
                   />
                 )}
 
-                {/* Delete option button */}
-                <button
-                  type="button"
-                  onClick={() => handleRemoveOption(opt.id)}
-                  className="p-1 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded transition-colors"
-                  title="删除选项"
-                  data-testid={`remove-option-${opt.id}`}
-                >
-                  <Minus className="w-3.5 h-3.5" />
-                </button>
+                {/* Reorder Up/Down + Delete option buttons */}
+                <div className="flex items-center gap-0.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={idx === 0}
+                    onClick={() => handleMoveOption(idx, idx - 1)}
+                    className="p-1 text-muted-foreground hover:text-foreground hover:bg-muted rounded transition-colors disabled:opacity-30 disabled:pointer-events-none"
+                    title="上移选项"
+                    data-testid={`move-option-up-${opt.id}`}
+                  >
+                    <ArrowUp className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={idx === options.length - 1}
+                    onClick={() => handleMoveOption(idx, idx + 1)}
+                    className="p-1 text-muted-foreground hover:text-foreground hover:bg-muted rounded transition-colors disabled:opacity-30 disabled:pointer-events-none"
+                    title="下移选项"
+                    data-testid={`move-option-down-${opt.id}`}
+                  >
+                    <ArrowDown className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveOption(opt.id)}
+                    className="p-1 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded transition-colors"
+                    title="删除选项"
+                    data-testid={`remove-option-${opt.id}`}
+                  >
+                    <Minus className="w-3.5 h-3.5" />
+                  </button>
+                </div>
 
                 {/* Color picker popup */}
                 {isColorOpen && (

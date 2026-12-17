@@ -1,5 +1,6 @@
 import type { DatabaseAdapter } from '../adapter'
-import type { Block, TagPreset } from '../../types/domain'
+import type { Asset, Block, Document, EntityType, Folder, TagPreset } from '../../types/domain'
+import type { TagSchemaCache } from '../../services/tag-schema-cache'
 
 export interface QueryPropertyParams {
   tag_id?: string
@@ -11,13 +12,47 @@ export interface QueryPropertyParams {
   exact_val?: string
 }
 
+export type QueryMatchType = 'direct' | 'inherited'
+
+export interface QueryEntitiesParams {
+  tagId?: string
+  includeTagDescendants?: boolean
+  propertyId?: string
+  numMin?: number
+  numMax?: number
+  textMatch?: string
+  exactVal?: string
+  entityTypes?: EntityType[]
+  includeInherited?: boolean
+}
+
+export interface EntityQueryResult {
+  entityType: EntityType
+  entityId: string
+  matchType: QueryMatchType
+  title: string
+  subtitle?: string
+  documentId?: string
+  folderId?: string | null
+  updatedAt: number
+  block?: Block
+  document?: Document
+  folder?: Folder
+  asset?: Asset
+}
+
 export class QueryRepository {
-  constructor(private db: DatabaseAdapter) {}
+  constructor(private db: DatabaseAdapter, private schemaCache?: TagSchemaCache) {}
 
   /**
    * Traverse descendant tags recursively (children, grandchildren, etc.)
+   * Uses TagSchemaCache when available.
    */
   getDescendantTagIds(tagId: string): string[] {
+    if (this.schemaCache) {
+      return this.schemaCache.getDescendantTagIds(tagId)
+    }
+
     const visited = new Set<string>()
     const queue = [tagId]
 
@@ -41,6 +76,348 @@ export class QueryRepository {
     return Array.from(visited)
   }
 
+  /**
+   * Polymorphic entity query supporting `entityTypes` (`folder | document | block | asset`),
+   * Tag taxonomy expansion (`TagSchemaCache`), and spatial inheritance (`WITH RECURSIVE` CTEs).
+   */
+  queryEntities(params: QueryEntitiesParams): EntityQueryResult[] {
+    const requestedTypes: EntityType[] =
+      params.entityTypes && params.entityTypes.length > 0
+        ? Array.from(new Set(params.entityTypes))
+        : ['block']
+
+    const includeTagDescendants = params.includeTagDescendants ?? true
+    const includeInherited = params.includeInherited ?? false
+
+    let targetTagIds: string[] | null = null
+    if (params.tagId) {
+      targetTagIds = [
+        params.tagId,
+        ...(includeTagDescendants ? this.getDescendantTagIds(params.tagId) : []),
+      ]
+    }
+
+    if (!targetTagIds && !params.propertyId) {
+      return []
+    }
+
+    const typePlaceholders = requestedTypes.map(() => '?').join(',')
+
+    const ctes = `
+      WITH RECURSIVE
+      folder_ancestors(folder_id, ancestor_id, depth, path) AS (
+        SELECT id, id, 0, ',' || id || ','
+        FROM folders
+        WHERE deleted_at IS NULL
+        UNION ALL
+        SELECT fa.folder_id, p.id, fa.depth + 1, fa.path || p.id || ','
+        FROM folder_ancestors fa
+        JOIN folders cur ON fa.ancestor_id = cur.id
+        JOIN folders p ON cur.parent_id = p.id
+        WHERE p.deleted_at IS NULL
+          AND fa.depth < 32
+          AND instr(fa.path, ',' || p.id || ',') = 0
+      ),
+      block_ancestors(block_id, document_id, ancestor_block_id, depth, path) AS (
+        SELECT b.id, b.document_id, b.id, 0, ',' || b.id || ','
+        FROM blocks b
+        JOIN documents d ON b.document_id = d.id
+        WHERE d.deleted_at IS NULL
+        UNION ALL
+        SELECT ba.block_id, ba.document_id, p.id, ba.depth + 1, ba.path || p.id || ','
+        FROM block_ancestors ba
+        JOIN blocks cur ON ba.ancestor_block_id = cur.id
+        JOIN blocks p ON cur.parent_block_id = p.id
+        WHERE ba.depth < 32
+          AND instr(ba.path, ',' || p.id || ',') = 0
+      ),
+      target_entities(target_type, target_id, updated_at) AS (
+        SELECT 'folder', id, updated_at FROM folders WHERE deleted_at IS NULL
+        UNION ALL
+        SELECT 'document', id, updated_at FROM documents WHERE deleted_at IS NULL
+        UNION ALL
+        SELECT 'block', b.id, b.updated_at FROM blocks b JOIN documents d ON b.document_id = d.id WHERE d.deleted_at IS NULL
+        UNION ALL
+        SELECT 'asset', id, updated_at FROM assets WHERE deleted_at IS NULL
+      ),
+      entity_sources(target_type, target_id, source_type, source_id, depth_rank) AS (
+        SELECT target_type, target_id, target_type, target_id, 0
+        FROM target_entities
+        ${
+          includeInherited
+            ? `
+        UNION ALL
+        SELECT 'folder', fa.folder_id, 'folder', fa.ancestor_id, fa.depth
+        FROM folder_ancestors fa
+        WHERE fa.depth > 0
+        UNION ALL
+        SELECT 'document', d.id, 'folder', fa.ancestor_id, fa.depth + 1
+        FROM documents d
+        JOIN folder_ancestors fa ON d.folder_id = fa.folder_id
+        WHERE d.deleted_at IS NULL
+        UNION ALL
+        SELECT 'asset', a.id, 'folder', fa.ancestor_id, fa.depth + 1
+        FROM assets a
+        JOIN folder_ancestors fa ON a.folder_id = fa.folder_id
+        WHERE a.deleted_at IS NULL
+        UNION ALL
+        SELECT 'block', ba.block_id, 'block', ba.ancestor_block_id, ba.depth
+        FROM block_ancestors ba
+        WHERE ba.depth > 0
+        UNION ALL
+        SELECT 'block', ba.block_id, 'document', ba.document_id, ba.depth + 100
+        FROM block_ancestors ba
+        WHERE ba.depth = 0
+        UNION ALL
+        SELECT 'block', ba.block_id, 'folder', fa.ancestor_id, fa.depth + 101
+        FROM block_ancestors ba
+        JOIN documents d ON ba.document_id = d.id
+        JOIN folder_ancestors fa ON d.folder_id = fa.folder_id
+        WHERE ba.depth = 0 AND d.deleted_at IS NULL
+        `
+            : ''
+        }
+      )
+    `
+
+    let matchedRows: Array<{ entity_type: EntityType; entity_id: string; min_rank: number }> = []
+
+    if (params.propertyId) {
+      const tagFilterSql = targetTagIds
+        ? `AND etv.tag_id IN (${targetTagIds.map(() => '?').join(',')})`
+        : ''
+      const tagFilterArgs = targetTagIds ? [...targetTagIds] : []
+
+      const valueConditions: string[] = []
+      const valueArgs: any[] = []
+
+      if (params.numMin !== undefined && params.numMax !== undefined) {
+        valueConditions.push(`eff.val_num_min <= ? AND eff.val_num_max >= ?`)
+        valueArgs.push(params.numMax, params.numMin)
+      } else if (params.numMin !== undefined) {
+        valueConditions.push(`eff.val_num_max >= ?`)
+        valueArgs.push(params.numMin)
+      } else if (params.numMax !== undefined) {
+        valueConditions.push(`eff.val_num_min <= ?`)
+        valueArgs.push(params.numMax)
+      }
+
+      if (params.exactVal !== undefined && params.exactVal !== '') {
+        const exactStr = JSON.stringify(params.exactVal)
+        const rawStr = String(params.exactVal)
+        valueConditions.push(`(
+          eff.val_json = ? OR
+          eff.val_json = ? OR
+          eff.val_json LIKE ? OR
+          eff.val_json LIKE ?
+        )`)
+        valueArgs.push(exactStr, rawStr, `%"${rawStr}"%`, `%"value":"${rawStr}"%`)
+      }
+
+      if (params.textMatch) {
+        valueConditions.push(`eff.val_json LIKE ?`)
+        valueArgs.push(`%${params.textMatch}%`)
+      }
+
+      const valueWhereSql = valueConditions.length > 0 ? `AND ${valueConditions.join(' AND ')}` : ''
+
+      const sql = `
+        ${ctes},
+        effective_prop_values AS (
+          SELECT
+            es.target_type AS entity_type,
+            es.target_id AS entity_id,
+            es.depth_rank,
+            etv.val_json,
+            etv.val_num_min,
+            etv.val_num_max,
+            ROW_NUMBER() OVER (
+              PARTITION BY es.target_type, es.target_id, etv.tag_id, etv.instance_id, etv.property_id
+              ORDER BY es.depth_rank ASC
+            ) AS rn
+          FROM entity_sources es
+          JOIN entity_tag_values etv
+            ON etv.entity_type = es.source_type AND etv.entity_id = es.source_id
+          JOIN properties p ON etv.property_id = p.id
+          LEFT JOIN tags t ON etv.tag_id = t.id
+          WHERE es.target_type IN (${typePlaceholders})
+            AND etv.property_id = ?
+            AND p.deleted_at IS NULL
+            AND (t.deleted_at IS NULL OR etv.tag_id IS NULL)
+            ${tagFilterSql}
+        )
+        SELECT
+          eff.entity_type,
+          eff.entity_id,
+          MIN(eff.depth_rank) AS min_rank
+        FROM effective_prop_values eff
+        JOIN target_entities te ON te.target_type = eff.entity_type AND te.target_id = eff.entity_id
+        WHERE eff.rn = 1
+          ${valueWhereSql}
+        GROUP BY eff.entity_type, eff.entity_id
+        ORDER BY MAX(te.updated_at) DESC
+      `
+
+      matchedRows = this.db.query<{ entity_type: EntityType; entity_id: string; min_rank: number }>(sql, [
+        ...requestedTypes,
+        params.propertyId,
+        ...tagFilterArgs,
+        ...valueArgs,
+      ])
+    } else if (targetTagIds) {
+      const tagPlaceholders = targetTagIds.map(() => '?').join(',')
+      const sql = `
+        ${ctes}
+        SELECT
+          es.target_type AS entity_type,
+          es.target_id AS entity_id,
+          MIN(es.depth_rank) AS min_rank
+        FROM entity_sources es
+        JOIN target_entities te ON te.target_type = es.target_type AND te.target_id = es.target_id
+        JOIN entity_tags et ON et.entity_type = es.source_type AND et.entity_id = es.source_id
+        JOIN tags t ON et.tag_id = t.id
+        WHERE es.target_type IN (${typePlaceholders})
+          AND et.tag_id IN (${tagPlaceholders})
+          AND t.deleted_at IS NULL
+        GROUP BY es.target_type, es.target_id
+        ORDER BY MAX(te.updated_at) DESC
+      `
+      matchedRows = this.db.query<{ entity_type: EntityType; entity_id: string; min_rank: number }>(sql, [
+        ...requestedTypes,
+        ...targetTagIds,
+      ])
+    }
+
+    if (matchedRows.length === 0) return []
+
+    const idsByType: Record<EntityType, string[]> = {
+      folder: [],
+      document: [],
+      block: [],
+      asset: [],
+    }
+    for (const r of matchedRows) {
+      idsByType[r.entity_type].push(r.entity_id)
+    }
+
+    const folderMap = new Map<string, Folder>()
+    if (idsByType.folder.length > 0) {
+      const ph = idsByType.folder.map(() => '?').join(',')
+      for (const f of this.db.query<Folder>(
+        `SELECT * FROM folders WHERE id IN (${ph}) AND deleted_at IS NULL`,
+        idsByType.folder
+      )) {
+        folderMap.set(f.id, f)
+      }
+    }
+
+    const docMap = new Map<string, Document>()
+    if (idsByType.document.length > 0) {
+      const ph = idsByType.document.map(() => '?').join(',')
+      for (const d of this.db.query<Document>(
+        `SELECT id, title, folder_id, sort_order, created_at, updated_at, deleted_at FROM documents WHERE id IN (${ph}) AND deleted_at IS NULL`,
+        idsByType.document
+      )) {
+        docMap.set(d.id, d)
+      }
+    }
+
+    const blockMap = new Map<string, Block>()
+    if (idsByType.block.length > 0) {
+      const ph = idsByType.block.map(() => '?').join(',')
+      for (const b of this.db.query<Block>(
+        `SELECT id, document_id, parent_block_id, type, content_json, content_text, sort_order, created_at, updated_at
+         FROM blocks WHERE id IN (${ph})`,
+        idsByType.block
+      )) {
+        blockMap.set(b.id, b)
+      }
+    }
+
+    const assetMap = new Map<string, Asset>()
+    if (idsByType.asset.length > 0) {
+      const ph = idsByType.asset.map(() => '?').join(',')
+      for (const a of this.db.query<Asset>(
+        `SELECT * FROM assets WHERE id IN (${ph}) AND deleted_at IS NULL`,
+        idsByType.asset
+      )) {
+        assetMap.set(a.id, a)
+      }
+    }
+
+    const trimmedText = !params.propertyId && params.textMatch ? params.textMatch.trim().toLowerCase() : ''
+    const results: EntityQueryResult[] = []
+
+    for (const row of matchedRows) {
+      const matchType: QueryMatchType = row.min_rank === 0 ? 'direct' : 'inherited'
+
+      if (row.entity_type === 'folder') {
+        const folder = folderMap.get(row.entity_id)
+        if (!folder) continue
+        if (trimmedText && !folder.name.toLowerCase().includes(trimmedText)) continue
+        results.push({
+          entityType: 'folder',
+          entityId: folder.id,
+          matchType,
+          title: folder.name,
+          subtitle: folder.relative_path ?? undefined,
+          folderId: folder.parent_id ?? null,
+          updatedAt: folder.updated_at,
+          folder,
+        })
+      } else if (row.entity_type === 'document') {
+        const doc = docMap.get(row.entity_id)
+        if (!doc) continue
+        if (trimmedText && !doc.title.toLowerCase().includes(trimmedText)) continue
+        results.push({
+          entityType: 'document',
+          entityId: doc.id,
+          matchType,
+          title: doc.title,
+          documentId: doc.id,
+          folderId: doc.folder_id ?? null,
+          updatedAt: doc.updated_at,
+          document: doc,
+        })
+      } else if (row.entity_type === 'block') {
+        const block = blockMap.get(row.entity_id)
+        if (!block) continue
+        if (trimmedText && !block.content_text.toLowerCase().includes(trimmedText)) continue
+        results.push({
+          entityType: 'block',
+          entityId: block.id,
+          matchType,
+          title: block.content_text || '(空内容块)',
+          documentId: block.document_id,
+          updatedAt: block.updated_at,
+          block,
+        })
+      } else if (row.entity_type === 'asset') {
+        const asset = assetMap.get(row.entity_id)
+        if (!asset) continue
+        if (
+          trimmedText &&
+          !asset.original_name.toLowerCase().includes(trimmedText) &&
+          !asset.annotation.toLowerCase().includes(trimmedText)
+        ) {
+          continue
+        }
+        results.push({
+          entityType: 'asset',
+          entityId: asset.id,
+          matchType,
+          title: asset.original_name,
+          subtitle: asset.relative_path,
+          folderId: asset.folder_id ?? null,
+          updatedAt: asset.updated_at,
+          asset,
+        })
+      }
+    }
+
+    return results
+  }
+
   queryBlocksByTag(tagId: string, textMatch?: string, includeDescendants: boolean = true): Block[] {
     const targetTagIds = [tagId]
     if (includeDescendants) {
@@ -52,9 +429,9 @@ export class QueryRepository {
       SELECT DISTINCT b.id, b.document_id, b.parent_block_id, b.type, b.content_json, b.content_text, b.sort_order, b.created_at, b.updated_at
       FROM blocks b
       JOIN documents d ON b.document_id = d.id
-      JOIN block_tags bt ON b.id = bt.block_id
-      JOIN tags t ON bt.tag_id = t.id
-      WHERE bt.tag_id IN (${placeholders}) AND d.deleted_at IS NULL AND t.deleted_at IS NULL
+      JOIN entity_tags et ON et.entity_type = 'block' AND b.id = et.entity_id
+      JOIN tags t ON et.tag_id = t.id
+      WHERE et.tag_id IN (${placeholders}) AND d.deleted_at IS NULL AND t.deleted_at IS NULL
     `
     const args: any[] = [...targetTagIds]
     if (textMatch) {
@@ -73,9 +450,9 @@ export class QueryRepository {
       SELECT DISTINCT b.id, b.document_id, b.parent_block_id, b.type, b.content_json, b.content_text, b.sort_order, b.created_at, b.updated_at
       FROM blocks b
       JOIN documents d ON b.document_id = d.id
-      JOIN block_tags bt ON b.id = bt.block_id
-      JOIN tags t ON bt.tag_id = t.id
-      WHERE bt.tag_id = ? AND d.deleted_at IS NULL AND t.deleted_at IS NULL
+      JOIN entity_tags et ON et.entity_type = 'block' AND b.id = et.entity_id
+      JOIN tags t ON et.tag_id = t.id
+      WHERE et.tag_id = ? AND d.deleted_at IS NULL AND t.deleted_at IS NULL
     `
     const args: any[] = [preset.tag_id]
 
@@ -84,7 +461,7 @@ export class QueryRepository {
     )
 
     if (activeEntries.length === 0) {
-      sql += ` AND bt.preset_id = ?`
+      sql += ` AND et.preset_id = ?`
       args.push(preset.id)
     } else {
       const attrConditions: string[] = []
@@ -93,44 +470,45 @@ export class QueryRepository {
         const valStr = JSON.stringify(val)
         const rawStr = String(val)
         attrConditions.push(`EXISTS (
-          SELECT 1 FROM block_tag_values btv
-          WHERE btv.block_id = b.id AND btv.tag_id = ? AND btv.instance_id = bt.instance_id AND btv.property_id = ?
-          AND (btv.val_json = ? OR btv.val_json LIKE ?)
+          SELECT 1 FROM entity_tag_values etv
+          WHERE etv.entity_type = 'block' AND etv.entity_id = b.id
+            AND etv.tag_id = ? AND etv.instance_id = et.instance_id AND etv.property_id = ?
+            AND (etv.val_json = ? OR etv.val_json LIKE ?)
         )`)
         attrArgs.push(preset.tag_id, propId, valStr, `%${rawStr}%`)
       }
-      sql += ` AND (bt.preset_id = ? OR (${attrConditions.join(' AND ')}))`
+      sql += ` AND (et.preset_id = ? OR (${attrConditions.join(' AND ')}))`
       args.push(preset.id, ...attrArgs)
     }
 
     if (extraParams?.property_id) {
       sql += ` AND EXISTS (
-        SELECT 1 FROM block_tag_values btv_extra
-        WHERE btv_extra.block_id = b.id AND btv_extra.property_id = ?
+        SELECT 1 FROM entity_tag_values etv_extra
+        WHERE etv_extra.entity_type = 'block' AND etv_extra.entity_id = b.id AND etv_extra.property_id = ?
       `
       args.push(extraParams.property_id)
       if (extraParams.num_min !== undefined && extraParams.num_max !== undefined) {
-        sql += ` AND btv_extra.val_num_min <= ? AND btv_extra.val_num_max >= ?`
+        sql += ` AND etv_extra.val_num_min <= ? AND etv_extra.val_num_max >= ?`
         args.push(extraParams.num_max, extraParams.num_min)
       } else if (extraParams.num_min !== undefined) {
-        sql += ` AND btv_extra.val_num_max >= ?`
+        sql += ` AND etv_extra.val_num_max >= ?`
         args.push(extraParams.num_min)
       } else if (extraParams.num_max !== undefined) {
-        sql += ` AND btv_extra.val_num_min <= ?`
+        sql += ` AND etv_extra.val_num_min <= ?`
         args.push(extraParams.num_max)
       }
       if (extraParams.text_match) {
-        sql += ` AND btv_extra.val_json LIKE ?`
+        sql += ` AND etv_extra.val_json LIKE ?`
         args.push(`%${extraParams.text_match}%`)
       }
       if (extraParams.exact_val !== undefined && extraParams.exact_val !== '') {
         const exactStr = JSON.stringify(extraParams.exact_val)
         const rawStr = String(extraParams.exact_val)
         sql += ` AND (
-          btv_extra.val_json = ? OR
-          btv_extra.val_json = ? OR
-          btv_extra.val_json LIKE ? OR
-          btv_extra.val_json LIKE ?
+          etv_extra.val_json = ? OR
+          etv_extra.val_json = ? OR
+          etv_extra.val_json LIKE ? OR
+          etv_extra.val_json LIKE ?
         )`
         args.push(exactStr, rawStr, `%"${rawStr}"%`, `%"value":"${rawStr}"%`)
       }
@@ -146,10 +524,10 @@ export class QueryRepository {
       SELECT DISTINCT b.id, b.document_id, b.parent_block_id, b.type, b.content_json, b.content_text, b.sort_order, b.created_at, b.updated_at
       FROM blocks b
       JOIN documents d ON b.document_id = d.id
-      JOIN block_tag_values btv ON b.id = btv.block_id
-      JOIN properties p ON btv.property_id = p.id
-      LEFT JOIN tags t ON btv.tag_id = t.id
-      WHERE btv.property_id = ? AND d.deleted_at IS NULL AND (t.deleted_at IS NULL OR btv.tag_id IS NULL)
+      JOIN entity_tag_values etv ON etv.entity_type = 'block' AND b.id = etv.entity_id
+      JOIN properties p ON etv.property_id = p.id
+      LEFT JOIN tags t ON etv.tag_id = t.id
+      WHERE etv.property_id = ? AND d.deleted_at IS NULL AND (t.deleted_at IS NULL OR etv.tag_id IS NULL)
     `
     const args: any[] = [params.property_id]
     if (params.tag_id) {
@@ -158,19 +536,18 @@ export class QueryRepository {
         targetTagIds.push(...this.getDescendantTagIds(params.tag_id))
       }
       const placeholders = targetTagIds.map(() => '?').join(',')
-      sql += ` AND btv.tag_id IN (${placeholders})`
+      sql += ` AND etv.tag_id IN (${placeholders})`
       args.push(...targetTagIds)
     }
 
     if (params.num_min !== undefined && params.num_max !== undefined) {
-      // Overlapping range logic:
-      sql += ` AND btv.val_num_min <= ? AND btv.val_num_max >= ?`
+      sql += ` AND etv.val_num_min <= ? AND etv.val_num_max >= ?`
       args.push(params.num_max, params.num_min)
     } else if (params.num_min !== undefined) {
-      sql += ` AND btv.val_num_max >= ?`
+      sql += ` AND etv.val_num_max >= ?`
       args.push(params.num_min)
     } else if (params.num_max !== undefined) {
-      sql += ` AND btv.val_num_min <= ?`
+      sql += ` AND etv.val_num_min <= ?`
       args.push(params.num_max)
     }
 
@@ -178,16 +555,16 @@ export class QueryRepository {
       const exactStr = JSON.stringify(params.exact_val)
       const rawStr = String(params.exact_val)
       sql += ` AND (
-        btv.val_json = ? OR
-        btv.val_json = ? OR
-        btv.val_json LIKE ? OR
-        btv.val_json LIKE ?
+        etv.val_json = ? OR
+        etv.val_json = ? OR
+        etv.val_json LIKE ? OR
+        etv.val_json LIKE ?
       )`
       args.push(exactStr, rawStr, `%"${rawStr}"%`, `%"value":"${rawStr}"%`)
     }
 
     if (params.text_match) {
-      sql += ` AND btv.val_json LIKE ?`
+      sql += ` AND etv.val_json LIKE ?`
       args.push(`%${params.text_match}%`)
     }
 
@@ -199,7 +576,6 @@ export class QueryRepository {
     const trimmed = keyword.trim()
     if (!trimmed) return []
 
-    // Search across content_text of non-deleted documents
     return this.db.query<Block>(
       `SELECT b.id, b.document_id, b.parent_block_id, b.type, b.content_json, b.content_text, b.sort_order, b.created_at, b.updated_at
        FROM blocks b
@@ -231,19 +607,19 @@ export class QueryRepository {
       SELECT DISTINCT b.id, b.document_id, b.parent_block_id, b.type, b.content_json, b.content_text, b.sort_order, b.created_at, b.updated_at,
              p.name as refPropertyName,
              t.name as refTagName,
-             btv.val_json
+             etv.val_json
       FROM blocks b
       JOIN documents d ON b.document_id = d.id
-      JOIN block_tag_values btv ON b.id = btv.block_id
-      JOIN properties p ON btv.property_id = p.id
-      LEFT JOIN tags t ON btv.tag_id = t.id
+      JOIN entity_tag_values etv ON etv.entity_type = 'block' AND b.id = etv.entity_id
+      JOIN properties p ON etv.property_id = p.id
+      LEFT JOIN tags t ON etv.tag_id = t.id
       WHERE d.deleted_at IS NULL
         AND (
-          btv.val_json = ? OR
-          btv.val_json = ? OR
-          btv.val_json LIKE ? OR
-          btv.val_json LIKE ? OR
-          (? != '' AND (btv.val_json = ? OR btv.val_json = ? OR btv.val_json LIKE ?))
+          etv.val_json = ? OR
+          etv.val_json = ? OR
+          etv.val_json LIKE ? OR
+          etv.val_json LIKE ? OR
+          (? != '' AND (etv.val_json = ? OR etv.val_json = ? OR etv.val_json LIKE ?))
         )
       ORDER BY b.updated_at DESC
     `
@@ -310,19 +686,19 @@ export class QueryRepository {
       SELECT DISTINCT b.id, b.document_id, b.parent_block_id, b.type, b.content_json, b.content_text, b.sort_order, b.created_at, b.updated_at,
              p.name as refPropertyName,
              t.name as refTagName,
-             btv.val_json
+             etv.val_json
       FROM blocks b
       JOIN documents d ON b.document_id = d.id
-      JOIN block_tag_values btv ON b.id = btv.block_id
-      JOIN properties p ON btv.property_id = p.id
-      LEFT JOIN tags t ON btv.tag_id = t.id
+      JOIN entity_tag_values etv ON etv.entity_type = 'block' AND b.id = etv.entity_id
+      JOIN properties p ON etv.property_id = p.id
+      LEFT JOIN tags t ON etv.tag_id = t.id
       WHERE d.deleted_at IS NULL
         AND (
-          btv.val_json LIKE ? OR
-          btv.val_json LIKE ? OR
-          btv.val_json = ? OR
-          btv.val_json = ? OR
-          (? != '' AND (btv.val_json LIKE ? OR btv.val_json LIKE ? OR btv.val_json = ? OR btv.val_json = ?))
+          etv.val_json LIKE ? OR
+          etv.val_json LIKE ? OR
+          etv.val_json = ? OR
+          etv.val_json = ? OR
+          (? != '' AND (etv.val_json LIKE ? OR etv.val_json LIKE ? OR etv.val_json = ? OR etv.val_json = ?))
         )
       ORDER BY b.updated_at DESC
     `
@@ -380,7 +756,6 @@ export class QueryRepository {
     const trimmed = targetKey.trim()
     if (!trimmed && !tagId && !presetId) return []
 
-    // 1. Text wikilinks: [[targetKey]]
     const wikilinkBlocks = trimmed
       ? this.db.query<Block>(
           `SELECT b.id, b.document_id, b.parent_block_id, b.type, b.content_json, b.content_text, b.sort_order, b.created_at, b.updated_at
@@ -392,14 +767,11 @@ export class QueryRepository {
         ).map((b) => ({ ...b, refType: 'wikilink' as const }))
       : []
 
-    // 2. Preset references
     const presetRefBlocks = presetId ? this.findPresetReferences(presetId, trimmed) : []
 
-    // 3. Property-level tag references
     const effectiveTagId = tagId || trimmed
     const tagRefBlocks = this.findTagReferences(effectiveTagId, trimmed)
 
-    // Deduplicate blocks
     const seenIds = new Set<string>()
     const combined: (Block & {
       refType?: 'wikilink' | 'tag_ref' | 'preset_ref'

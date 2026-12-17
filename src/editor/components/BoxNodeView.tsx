@@ -1,14 +1,19 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { NodeViewContent, NodeViewWrapper, type NodeViewProps } from '@tiptap/react'
 import { TextSelection } from '@tiptap/pm/state'
 import { ChevronDown, ChevronRight, Plus } from 'lucide-react'
 import { TagBadge } from '../../components/tags/TagBadge'
-import type { BlockTagValue, Tag } from '../../types/domain'
+import type { Tag } from '../../types/domain'
 import { formatBoxTimestampDisplay, type TimestampSource } from '../../utils/box-timestamp'
-import { getBoxSummaryText, snapBoxWidth } from './BoxBlock'
+import { getBoxSummaryText, snapBoxWidth } from '../extensions/BoxBlock'
 import { BoxActionMenu } from './BoxActionMenu'
 import { useBoxEditorContext } from './BoxEditorContext'
-import { areTagPropertiesEqual, getBoxTagBindings } from '../../utils/tag-instance'
+import { getBoxTagBindings } from '../../utils/tag-instance'
+import {
+  formatSpatialSourceLabel,
+  resolveEffectiveTags,
+  type EffectiveTagInstance,
+} from '../../services/tag-inheritance'
 
 export const BoxNodeView: React.FC<NodeViewProps> = ({
   editor,
@@ -51,58 +56,55 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
   const hasMetaBar = ctx.showTags || ctx.showTimestamps || ctx.showUid
   const blockValues = ctx.blockValuesMap[blockId] || []
 
-  const inheritedTags: Array<{
-    key: string
-    tagId: string
-    presetId?: string
-    values: BlockTagValue[]
-  }> = []
-  if (ctx.showTags && ctx.showInheritedTags) {
+  const effectiveTags: EffectiveTagInstance[] = useMemo(() => {
+    if (!ctx.showTags) return []
     const pos = getPos()
+    let ancestorEffective = ctx.docInheritedTags || []
+
     if (typeof pos === 'number') {
       const $pos = editor.state.doc.resolve(pos)
-      const collected: Array<{ tagId: string; presetId?: string; values: BlockTagValue[] }> = tagBindings.map(
-        ({ instanceId, tagId, presetId }) => ({
-          tagId,
-          presetId,
-          values: blockValues.filter(
-            (v) => v.tag_id === tagId && (v.instance_id ?? '') === instanceId
-          ),
-        })
-      )
-
-      for (let d = $pos.depth; d >= 1; d--) {
+      for (let d = 1; d <= $pos.depth; d++) {
         const ancestor = $pos.node(d)
         if (ancestor.type.name === 'boxBlock') {
           const ancestorBlockId = (ancestor.attrs.blockId as string) || ''
           const ancestorBindings = getBoxTagBindings(ancestor.attrs)
           const ancestorBlockValues = ancestorBlockId ? ctx.blockValuesMap[ancestorBlockId] || [] : []
-
-          for (const { instanceId, tagId, presetId } of ancestorBindings) {
-            const instValues = ancestorBlockValues.filter(
-              (v) => v.tag_id === tagId && (v.instance_id ?? '') === instanceId
-            )
-            const props = ctx.tagProperties[tagId] || []
-            const isDuplicate = collected.some(
-              (item) =>
-                item.tagId === tagId &&
-                (item.presetId ?? '') === (presetId ?? '') &&
-                areTagPropertiesEqual(item.values, instValues, props)
-            )
-            if (!isDuplicate) {
-              collected.push({ tagId, presetId, values: instValues })
-              inheritedTags.push({
-                key: `inherited-${ancestorBlockId || d}-${tagId}::${instanceId}`,
-                tagId,
-                presetId,
-                values: instValues,
-              })
-            }
-          }
+          ancestorEffective = resolveEffectiveTags(
+            ancestorEffective,
+            ancestorBindings,
+            ancestorBlockValues,
+            { entityType: 'block', entityId: ancestorBlockId || `depth_${d}` },
+            ctx.tagProperties
+          )
         }
       }
     }
-  }
+
+    return resolveEffectiveTags(
+      ancestorEffective,
+      tagBindings,
+      blockValues,
+      { entityType: 'block', entityId: blockId },
+      ctx.tagProperties
+    )
+  }, [
+    ctx.showTags,
+    ctx.docInheritedTags,
+    ctx.blockValuesMap,
+    ctx.tagProperties,
+    editor.state.doc,
+    getPos,
+    tagBindings,
+    blockValues,
+    blockId,
+  ])
+
+  const ownOrMergedTags = effectiveTags.filter(
+    (item) => item.origin === 'own' || item.origin === 'merged'
+  )
+  const inheritedOnlyTags = ctx.showInheritedTags
+    ? effectiveTags.filter((item) => item.origin === 'inherited')
+    : []
 
   useLayoutEffect(() => {
     const wrapper = wrapperRef.current
@@ -303,44 +305,7 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
 
             {ctx.showTags && (
               <div className="flex flex-wrap items-center gap-1">
-                {tagBindings.map(({ instanceId, tagId, presetId }) => {
-                  const tagDef: Tag = ctx.tagDefinitions[tagId] || {
-                    id: tagId,
-                    name: tagId,
-                    color: '#8b5cf6',
-                    created_at: 0,
-                    updated_at: 0,
-                    deleted_at: null,
-                  }
-                  return (
-                    <TagBadge
-                      key={`${tagId}::${instanceId}`}
-                      tag={tagDef}
-                      presetId={presetId}
-                      properties={ctx.tagProperties[tagId] || []}
-                      values={blockValues.filter(
-                        (v) => v.tag_id === tagId && (v.instance_id ?? '') === instanceId
-                      )}
-                      presets={ctx.presets}
-                      allTags={ctx.allTags}
-                      onNavigateToTag={ctx.onNavigateToTag}
-                      onUpdateValue={(propId, rawVal, numMin, numMax) =>
-                        ctx.onUpdatePropertyValue(
-                          blockId,
-                          tagId,
-                          propId,
-                          rawVal,
-                          numMin,
-                          numMax,
-                          instanceId
-                        )
-                      }
-                      onRemove={() => ctx.onRemoveTag(blockId, tagId, instanceId)}
-                    />
-                  )
-                })}
-
-                {inheritedTags.map((item) => {
+                {ownOrMergedTags.map((item) => {
                   const tagDef: Tag = ctx.tagDefinitions[item.tagId] || {
                     id: item.tagId,
                     name: item.tagId,
@@ -351,7 +316,43 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
                   }
                   return (
                     <TagBadge
-                      key={item.key}
+                      key={`${item.tagId}::${item.instanceId}`}
+                      tag={tagDef}
+                      presetId={item.presetId}
+                      properties={ctx.tagProperties[item.tagId] || []}
+                      values={item.values}
+                      propertySources={item.propertySources}
+                      presets={ctx.presets}
+                      allTags={ctx.allTags}
+                      onNavigateToTag={ctx.onNavigateToTag}
+                      onUpdateValue={(propId, rawVal, numMin, numMax) =>
+                        ctx.onUpdatePropertyValue(
+                          blockId,
+                          item.tagId,
+                          propId,
+                          rawVal,
+                          numMin,
+                          numMax,
+                          item.instanceId
+                        )
+                      }
+                      onRemove={() => ctx.onRemoveTag(blockId, item.tagId, item.instanceId)}
+                    />
+                  )
+                })}
+
+                {inheritedOnlyTags.map((item) => {
+                  const tagDef: Tag = ctx.tagDefinitions[item.tagId] || {
+                    id: item.tagId,
+                    name: item.tagId,
+                    color: '#8b5cf6',
+                    created_at: 0,
+                    updated_at: 0,
+                    deleted_at: null,
+                  }
+                  return (
+                    <TagBadge
+                      key={`inherited-${item.source.entityType}-${item.source.entityId}-${item.tagId}::${item.instanceId}`}
                       tag={tagDef}
                       presetId={item.presetId}
                       properties={ctx.tagProperties[item.tagId] || []}
@@ -359,6 +360,12 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
                       presets={ctx.presets}
                       allTags={ctx.allTags}
                       inherited
+                      inheritedSourceLabel={formatSpatialSourceLabel(item.inheritedFrom ?? item.source)}
+                      onOverride={
+                        item.instanceId !== '' && ctx.onOverrideInheritedTag && blockId
+                          ? () => ctx.onOverrideInheritedTag!(blockId, item)
+                          : undefined
+                      }
                     />
                   )
                 })}

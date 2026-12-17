@@ -1,15 +1,21 @@
 import { createSqliteAdapter } from './sqlite-adapter'
 import { migrateBase64ImagesInDatabase } from './migrate-base64-images'
+import { backfillBlockAssetsInDatabase } from './backfill-assets'
 import {
   saveDatabaseToIndexedDB,
   loadDatabaseFromIndexedDB,
   saveDatabaseToLocalFile,
   loadDatabaseFromLocalFile,
+  saveDatabaseBackupToIndexedDB,
+  saveDatabaseBackupToLocalFile,
 } from './storage'
 import { DocumentRepository } from './repositories/document-repo'
 import { BlockRepository } from './repositories/block-repo'
 import { TagRepository } from './repositories/tag-repo'
 import { QueryRepository } from './repositories/query-repo'
+import { FolderRepository } from './repositories/folder-repo'
+import { AssetRepository } from './repositories/asset-repo'
+import { TagSchemaCache } from '../services/tag-schema-cache'
 import type { DatabaseAdapter } from './adapter'
 
 export interface AppRepositories {
@@ -18,6 +24,9 @@ export interface AppRepositories {
   blockRepo: BlockRepository
   tagRepo: TagRepository
   queryRepo: QueryRepository
+  folderRepo: FolderRepository
+  assetRepo: AssetRepository
+  tagSchemaCache: TagSchemaCache
 }
 
 let instancePromise: Promise<AppRepositories> | null = null
@@ -52,6 +61,13 @@ export async function getDatabaseService(): Promise<AppRepositories> {
 
     const adapter = await createSqliteAdapter({
       initialData,
+      onBeforeMigrate: async (backupData, fromVersion) => {
+        if (isNode) return
+        await Promise.allSettled([
+          saveDatabaseBackupToLocalFile(backupData, fromVersion),
+          saveDatabaseBackupToIndexedDB(backupData, fromVersion),
+        ])
+      },
       onPersist: async (data) => {
         const savedLocal = await saveDatabaseToLocalFile(data)
         if (!savedLocal) {
@@ -72,20 +88,27 @@ export async function getDatabaseService(): Promise<AppRepositories> {
     const docRepo = new DocumentRepository(adapter)
     const blockRepo = new BlockRepository(adapter)
     const tagRepo = new TagRepository(adapter)
-    const queryRepo = new QueryRepository(adapter)
+    const tagSchemaCache = new TagSchemaCache(adapter)
+    tagRepo.setOnSchemaChange(() => tagSchemaCache.reload())
+    const queryRepo = new QueryRepository(adapter, tagSchemaCache)
+    const folderRepo = new FolderRepository(adapter)
+    const assetRepo = new AssetRepository(adapter)
 
-    let docs = docRepo.listDocuments()
+    const backfill = backfillBlockAssetsInDatabase(adapter, assetRepo)
+    if (backfill.createdAssets > 0 || backfill.linkedBlockAssets > 0) {
+      adapter.persistNow?.()
+    }
+
+    const docs = docRepo.listDocuments()
     const trashedDocs = docRepo.listTrashedDocuments()
     const totalDocsCount = docs.length + trashedDocs.length
 
     if (totalDocsCount === 0) {
-      // Create demo document only when there are truly zero documents in the database
       const welcomeDoc = docRepo.createDocument({
         id: 'doc_welcome',
         title: '欢迎使用 Tagged Note',
       })
 
-      // Create sample tags
       tagRepo.createTag({
         id: 'tag_vergil',
         name: '维吉尔',
@@ -115,7 +138,6 @@ export async function getDatabaseService(): Promise<AppRepositories> {
         is_bidirectional: false,
       })
 
-      // Create initial sample blocks
       blockRepo.createBlock({
         id: 'b_1',
         document_id: welcomeDoc.id,
@@ -137,9 +159,8 @@ export async function getDatabaseService(): Promise<AppRepositories> {
       tagRepo.setBlockTags(b2.id, ['tag_vergil'])
     }
 
-    return { adapter, docRepo, blockRepo, tagRepo, queryRepo }
+    return { adapter, docRepo, blockRepo, tagRepo, queryRepo, folderRepo, assetRepo, tagSchemaCache }
   })().catch((err) => {
-    // Reset instancePromise on failure so future attempts can retry
     instancePromise = null
     throw err
   })

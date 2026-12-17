@@ -1,25 +1,45 @@
 import React, { useState, useEffect, useRef } from 'react'
-import { Search, Layers, FileText, ArrowRight, Tag as TagIcon, Bookmark, X } from 'lucide-react'
+import {
+  Search,
+  Layers,
+  FileText,
+  Folder as FolderIcon,
+  Image as ImageIcon,
+  ArrowRight,
+  Tag as TagIcon,
+  Bookmark,
+  X,
+} from 'lucide-react'
 import { Badge, Button, Card, Input, Label, Select } from '@/components/ui'
 import { DynamicPropertyFilterInput } from '../components/query/DynamicPropertyFilterInput'
-import type { Block, Tag, TagProperty, TagPreset } from '../types/domain'
-import type { QueryRepository } from '../db/repositories/query-repo'
+import type { EntityType, Tag, TagProperty, TagPreset } from '../types/domain'
+import type { EntityQueryResult, QueryRepository } from '../db/repositories/query-repo'
 import type { TagRepository } from '../db/repositories/tag-repo'
+import type { TagSchemaCache } from '../services/tag-schema-cache'
 
 interface QuerySearchViewProps {
   queryRepo: QueryRepository
   tagRepo: TagRepository
+  tagSchemaCache?: TagSchemaCache
   onNavigateToDocument: (documentId: string, blockId?: string) => void
 }
+
+const ENTITY_TYPE_OPTIONS: Array<{ type: EntityType; label: string }> = [
+  { type: 'block', label: '内容块' },
+  { type: 'document', label: '文档' },
+  { type: 'folder', label: '文件夹' },
+  { type: 'asset', label: '素材' },
+]
 
 export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
   queryRepo,
   tagRepo,
+  tagSchemaCache,
   onNavigateToDocument,
 }) => {
   const [activeTab, setActiveTab] = useState<'fts' | 'property'>('fts')
   const [keyword, setKeyword] = useState('')
-  const [results, setResults] = useState<Block[]>([])
+  const [results, setResults] = useState<EntityQueryResult[]>([])
 
   // Property filter states
   const [tags, setTags] = useState<Tag[]>([])
@@ -40,6 +60,8 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
   const [selectedOptionVal, setSelectedOptionVal] = useState<string>('')
   const [selectedRefTagId, setSelectedRefTagId] = useState<string>('')
   const [includeDescendants, setIncludeDescendants] = useState(true)
+  const [entityTypes, setEntityTypes] = useState<EntityType[]>(['block'])
+  const [includeInherited, setIncludeInherited] = useState(false)
 
   const handlePropChange = (propId: string) => {
     setSelectedPropId(propId)
@@ -51,7 +73,16 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
     setSelectedRefTagId('')
   }
 
-  // Load tags and presets
+  const toggleEntityType = (t: EntityType) => {
+    setEntityTypes((prev) => {
+      if (prev.includes(t)) {
+        const next = prev.filter((item) => item !== t)
+        return next.length > 0 ? next : prev
+      }
+      return [...prev, t]
+    })
+  }
+
   const loadTagsAndPresets = () => {
     const list = tagRepo.listTags()
     setTags(list)
@@ -64,7 +95,6 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
     loadTagsAndPresets()
   }, [tagRepo])
 
-  // Handle click outside to close dropdown
   useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
       if (targetDropdownRef.current && !targetDropdownRef.current.contains(e.target as Node)) {
@@ -79,16 +109,16 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
     }
   }, [isTargetDropdownOpen])
 
-  // When tag selection changes, update available properties list
   useEffect(() => {
     if (selectedTagId) {
-      const props = tagRepo.getTagProperties(selectedTagId)
+      const props = tagSchemaCache
+        ? tagSchemaCache.getEffectiveProperties(selectedTagId)
+        : tagRepo.getTagProperties(selectedTagId)
       setProperties(props)
     } else {
       const allProps = tagRepo.listAllProperties()
       setProperties(allProps as any)
     }
-    // 默认选用全部属性（不强制绑定首个属性）
     setSelectedPropId('')
     setNumMin('')
     setNumMax('')
@@ -96,7 +126,7 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
     setTextMatch('')
     setSelectedOptionVal('')
     setSelectedRefTagId('')
-  }, [selectedTagId, tagRepo])
+  }, [selectedTagId, tagRepo, tagSchemaCache])
 
   const getTagName = (tagId: string) => {
     const tag = tags.find((t) => t.id === tagId)
@@ -135,7 +165,6 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
     setIsTargetDropdownOpen(false)
   }
 
-  // Filter candidates for target search box
   const queryLower = targetSearchQuery.trim().toLowerCase()
   const filteredTags = queryLower
     ? tags.filter(
@@ -159,19 +188,27 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
       })
     : presets
 
-  // Execute FTS search
   const handleFtsSearch = () => {
     if (!keyword.trim()) {
       setResults([])
       return
     }
-    const res = queryRepo.searchFTS(keyword)
-    setResults(res)
+    const blocks = queryRepo.searchFTS(keyword)
+    setResults(
+      blocks.map((b) => ({
+        entityType: 'block' as const,
+        entityId: b.id,
+        matchType: 'direct' as const,
+        title: b.content_text,
+        documentId: b.document_id,
+        updatedAt: b.updated_at,
+        block: b,
+      }))
+    )
   }
 
   const selectedProp = properties.find((p) => p.id === selectedPropId) || null
 
-  // Execute Property query
   const handlePropertyQuery = () => {
     let min: number | undefined
     let max: number | undefined
@@ -200,48 +237,45 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
         ? selectedRefTagId || undefined
         : undefined
 
-    // 1. If a shortcut Preset is selected:
     if (selectedPreset) {
-      const res = queryRepo.queryBlocksByPreset(selectedPreset, {
+      const blocks = queryRepo.queryBlocksByPreset(selectedPreset, {
         property_id: selectedPropId || undefined,
         num_min: min,
         num_max: max,
         text_match: textMatch || undefined,
         exact_val: exactVal,
       })
-      setResults(res)
+      setResults(
+        blocks.map((b) => ({
+          entityType: 'block' as const,
+          entityId: b.id,
+          matchType: 'direct' as const,
+          title: b.content_text,
+          documentId: b.document_id,
+          updatedAt: b.updated_at,
+          block: b,
+        }))
+      )
       return
     }
 
-    // 2. If tag is selected but no property filter:
-    if (selectedTagId && !selectedPropId) {
-      const res = queryRepo.queryBlocksByTag(selectedTagId, textMatch || undefined, includeDescendants)
-      setResults(res)
-      return
-    }
-
-    // 3. Filter by tag & property (or cross-tag property):
-    if (selectedPropId) {
-      const res = queryRepo.queryBlocksByTagAndProperty({
-        tag_id: selectedTagId || undefined,
-        include_descendants: includeDescendants,
-        property_id: selectedPropId,
-        num_min: min,
-        num_max: max,
-        text_match: textMatch || undefined,
-        exact_val: exactVal,
+    if (selectedTagId || selectedPropId) {
+      const res = queryRepo.queryEntities({
+        tagId: selectedTagId || undefined,
+        includeTagDescendants: includeDescendants,
+        propertyId: selectedPropId || undefined,
+        numMin: min,
+        numMax: max,
+        textMatch: textMatch || undefined,
+        exactVal,
+        entityTypes,
+        includeInherited,
       })
       setResults(res)
       return
     }
 
-    // 4. Default: fallback to tag query or clear
-    if (selectedTagId) {
-      const res = queryRepo.queryBlocksByTag(selectedTagId, textMatch || undefined, includeDescendants)
-      setResults(res)
-    } else {
-      setResults([])
-    }
+    setResults([])
   }
 
   return (
@@ -305,6 +339,41 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
         {/* Tab 2: Property Range Query */}
         {activeTab === 'property' && (
           <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-1 text-xs">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-muted-foreground">检索范围:</span>
+                {ENTITY_TYPE_OPTIONS.map(({ type, label }) => {
+                  const active = entityTypes.includes(type)
+                  return (
+                    <button
+                      key={type}
+                      type="button"
+                      onClick={() => toggleEntityType(type)}
+                      data-testid={`entity-type-toggle-${type}`}
+                      className={`px-2 py-0.5 rounded-md border text-[11px] transition-colors ${
+                        active
+                          ? 'bg-primary/15 text-primary border-primary/40 font-medium'
+                          : 'bg-muted/40 text-muted-foreground border-border hover:text-foreground'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  )
+                })}
+              </div>
+
+              <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground cursor-pointer select-none hover:text-foreground">
+                <input
+                  type="checkbox"
+                  checked={includeInherited}
+                  onChange={(e) => setIncludeInherited(e.target.checked)}
+                  className="rounded border-border text-primary w-3.5 h-3.5 cursor-pointer"
+                  data-testid="include-inherited-checkbox"
+                />
+                <span>包含空间继承 (文件夹 / 文档 / 父盒)</span>
+              </label>
+            </div>
+
             <div className="grid grid-cols-1 md:grid-cols-4 gap-2.5">
               {/* Target Tag / Preset Search Box */}
               <div className="relative" ref={targetDropdownRef}>
@@ -350,7 +419,6 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
                   )}
                 </div>
 
-                {/* Selected Indicator Pill */}
                 {selectedPreset ? (
                   <div className="mt-1 flex items-center gap-1 text-[11px] text-purple-600 dark:text-purple-400 bg-purple-500/10 px-2 py-0.5 rounded border border-purple-500/20">
                     <Bookmark className="w-3 h-3 shrink-0" />
@@ -379,13 +447,11 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
                   </div>
                 ) : null}
 
-                {/* Autocomplete Dropdown List */}
                 {isTargetDropdownOpen && (
                   <div
                     className="absolute left-0 right-0 top-full mt-1 z-50 bg-popover text-popover-foreground border border-border rounded-lg shadow-xl max-h-64 overflow-y-auto p-1 text-xs space-y-1 animate-in fade-in zoom-in-95 duration-100"
                     data-testid="target-autocomplete-dropdown"
                   >
-                    {/* Option: All tags */}
                     <button
                       type="button"
                       onClick={() => handleSelectTag(null)}
@@ -400,7 +466,6 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
                       </span>
                     </button>
 
-                    {/* Tags Section */}
                     {filteredTags.length > 0 && (
                       <div>
                         <div className="px-2 py-1 text-[10px] font-semibold text-muted-foreground uppercase tracking-wider flex items-center gap-1">
@@ -431,7 +496,6 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
                       </div>
                     )}
 
-                    {/* Presets Section */}
                     {filteredPresets.length > 0 && (
                       <div>
                         <div className="px-2 py-1 text-[10px] font-semibold text-muted-foreground uppercase tracking-wider flex items-center gap-1">
@@ -547,33 +611,66 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
           </Card>
         ) : (
           <div className="space-y-2">
-            {results.map((b) => {
-              const blockTags = tagRepo.getBlockTags(b.id)
+            {results.map((item) => {
+              const entityTags = tagRepo.getEntityTags(item.entityType, item.entityId)
+              const canNavigate = item.entityType === 'block' || item.entityType === 'document'
+              const testId =
+                item.entityType === 'block'
+                  ? `search-result-block-${item.entityId}`
+                  : `search-result-${item.entityType}-${item.entityId}`
 
               return (
                 <Card
-                  key={b.id}
-                  variant="interactive"
-                  onClick={() => onNavigateToDocument(b.document_id, b.id)}
+                  key={`${item.entityType}:${item.entityId}`}
+                  variant={canNavigate ? 'interactive' : 'default'}
+                  onClick={() => {
+                    if (item.entityType === 'block' && item.documentId) {
+                      onNavigateToDocument(item.documentId, item.entityId)
+                    } else if (item.entityType === 'document') {
+                      onNavigateToDocument(item.entityId)
+                    }
+                  }}
                   className="p-4 hover:border-primary/50 hover:shadow-md hover:bg-card group"
-                  data-testid={`search-result-block-${b.id}`}
+                  data-testid={testId}
                 >
                   <div className="flex items-center justify-between mb-2 text-xs text-muted-foreground">
                     <div className="flex items-center gap-1.5 font-medium">
-                      <FileText className="w-3.5 h-3.5 text-blue-500" />
-                      <span>文档 ID: {b.document_id}</span>
+                      {item.entityType === 'folder' ? (
+                        <FolderIcon className="w-3.5 h-3.5 text-amber-500" />
+                      ) : item.entityType === 'asset' ? (
+                        <ImageIcon className="w-3.5 h-3.5 text-pink-500" />
+                      ) : (
+                        <FileText className="w-3.5 h-3.5 text-blue-500" />
+                      )}
+                      <span>
+                        {item.entityType === 'block'
+                          ? `文档 ID: ${item.documentId}`
+                          : item.entityType === 'document'
+                          ? '文档'
+                          : item.entityType === 'folder'
+                          ? '文件夹'
+                          : '素材'}
+                      </span>
+                      <Badge
+                        variant={item.matchType === 'inherited' ? 'warning' : 'muted'}
+                        size="sm"
+                        className="text-[10px]"
+                      >
+                        {item.matchType === 'inherited' ? '继承命中' : '直接命中'}
+                      </Badge>
                     </div>
-                    <span className="text-[11px] font-mono opacity-60">Block ID: {b.id}</span>
+                    <span className="text-[11px] font-mono opacity-60">
+                      {item.entityType === 'block' ? `Block ID: ${item.entityId}` : `ID: ${item.entityId}`}
+                    </span>
                   </div>
 
                   <p className="text-sm text-foreground leading-relaxed font-normal">
-                    {b.content_text}
+                    {item.title}
                   </p>
 
-                  {/* Attached Tags on this block */}
-                  {blockTags.length > 0 && (
+                  {entityTags.length > 0 && (
                     <div className="flex flex-wrap gap-1 mt-2.5">
-                      {blockTags.map((tagId) => {
+                      {entityTags.map((tagId) => {
                         const tag = tags.find((t) => t.id === tagId)
                         return (
                           <Badge
@@ -592,12 +689,14 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
 
                   <div className="mt-3 pt-2 border-t border-border/50 flex items-center justify-between text-[11px] text-muted-foreground">
                     <Badge variant="muted" size="sm" className="capitalize font-normal">
-                      类型: {b.type}
+                      类型: {item.block ? item.block.type : item.entityType}
                     </Badge>
-                    <div className="flex items-center gap-1 text-primary opacity-0 group-hover:opacity-100 transition-opacity font-medium">
-                      <span>打开此段落</span>
-                      <ArrowRight className="w-3 h-3" />
-                    </div>
+                    {canNavigate && (
+                      <div className="flex items-center gap-1 text-primary opacity-0 group-hover:opacity-100 transition-opacity font-medium">
+                        <span>{item.entityType === 'document' ? '打开此文档' : '打开此段落'}</span>
+                        <ArrowRight className="w-3 h-3" />
+                      </div>
+                    )}
                   </div>
                 </Card>
               )

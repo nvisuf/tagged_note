@@ -3,6 +3,7 @@ import { useAppStore } from '../store/useAppStore'
 import { Card } from '@/components/ui'
 import type { Tag, TagProperty, Property, TagRelation, TagPreset, PropertyType, PropertyOptionsConfig } from '../types/domain'
 import type { TagRepository } from '../db/repositories/tag-repo'
+import type { EffectiveTagProperty, TagSchemaCache } from '../services/tag-schema-cache'
 import {
   TagSidebarList,
   TagDetailHeader,
@@ -15,14 +16,16 @@ import {
 
 interface TagManagerViewProps {
   tagRepo: TagRepository
+  tagSchemaCache?: TagSchemaCache
   onSelectTagForQuery?: (tagId: string) => void
 }
 
-export const TagManagerView: React.FC<TagManagerViewProps> = ({ tagRepo, onSelectTagForQuery }) => {
+export const TagManagerView: React.FC<TagManagerViewProps> = ({ tagRepo, tagSchemaCache, onSelectTagForQuery }) => {
   const storeSelectedTagId = useAppStore((s) => s.selectedTagId)
   const [tags, setTags] = useState<Tag[]>([])
   const [selectedTagId, setSelectedTagId] = useState<string | null>(storeSelectedTagId || null)
   const [properties, setProperties] = useState<TagProperty[]>([])
+  const [inheritedProperties, setInheritedProperties] = useState<EffectiveTagProperty[]>([])
   const [allProperties, setAllProperties] = useState<Property[]>([])
   const [relations, setRelations] = useState<TagRelation[]>([])
   const [parentTags, setParentTags] = useState<Tag[]>([])
@@ -53,8 +56,34 @@ export const TagManagerView: React.FC<TagManagerViewProps> = ({ tagRepo, onSelec
     setAllPresets(tagRepo.listAllPresets())
   }
 
+  const computeInheritedProperties = (tagId: string, ownProps: TagProperty[]): EffectiveTagProperty[] => {
+    if (tagSchemaCache) {
+      return tagSchemaCache.getEffectiveProperties(tagId).filter((p) => p.inheritedFromTagId !== null)
+    }
+    const seenIds = new Set(ownProps.map((p) => p.id))
+    const currentTags = tagRepo.listTags()
+    const tagNameMap = new Map(currentTags.map((t) => [t.id, t.name]))
+    const result: EffectiveTagProperty[] = []
+    for (const ancId of tagRepo.getAncestorTagIds(tagId)) {
+      for (const prop of tagRepo.getTagProperties(ancId)) {
+        if (!seenIds.has(prop.id)) {
+          seenIds.add(prop.id)
+          result.push({
+            ...prop,
+            tag_id: tagId,
+            inheritedFromTagId: ancId,
+            inheritedFromTagName: tagNameMap.get(ancId) ?? ancId,
+          })
+        }
+      }
+    }
+    return result
+  }
+
   const reloadSelectedTagDetails = (tagId: string) => {
-    setProperties(tagRepo.getTagProperties(tagId))
+    const ownProps = tagRepo.getTagProperties(tagId)
+    setProperties(ownProps)
+    setInheritedProperties(computeInheritedProperties(tagId, ownProps))
     setRelations(tagRepo.getTagRelations(tagId))
     setPresets(tagRepo.getTagPresets(tagId))
     setAllPresets(tagRepo.listAllPresets())
@@ -313,9 +342,11 @@ export const TagManagerView: React.FC<TagManagerViewProps> = ({ tagRepo, onSelec
             <TagPropertiesSection
               tagId={selectedTag.id}
               properties={properties}
+              inheritedProperties={inheritedProperties}
               allProperties={allProperties}
               tags={tags}
               allPresets={allPresets}
+              onSelectTag={setSelectedTagId}
               onAttachProperty={handleAttachProperty}
               onDetachProperty={handleDetachProperty}
               onDeleteUnattachedProperty={handleDeleteUnattachedProperty}

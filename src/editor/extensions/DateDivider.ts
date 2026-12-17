@@ -4,7 +4,7 @@ import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import { ReactNodeViewRenderer } from '@tiptap/react'
-import { generateBlockId } from '../../editor/block-operations'
+import { generateBlockId } from '../block-operations'
 import {
   applyDateToTimestamp,
   formatDateParts,
@@ -12,7 +12,7 @@ import {
   type DateDividerLevel,
   type DateParts,
 } from '../../utils/box-timestamp'
-import { DateDividerNodeView } from './DateDividerNodeView'
+import { DateDividerNodeView } from '../components/DateDividerNodeView'
 
 export const DATE_LEVEL_RANK: Record<DateDividerLevel, number> = {
   year: 1,

@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
-import type { Document, Tag } from '../types/domain'
+import type { Document, Folder, Tag } from '../types/domain'
 
 export type ActiveView =
   | 'home'
@@ -11,7 +11,6 @@ export type ActiveView =
   | 'search'
   | 'database'
   | 'test'
-  | 'box-test'
   | 'trash'
   | 'editor'
 export type ThemeMode = 'light' | 'dark'
@@ -41,6 +40,7 @@ interface AppState {
   activeDocumentId: string | null
   theme: ThemeMode
   documents: Document[]
+  folders: Folder[]
   tags: Tag[]
   selectedTagId: string | null
   selectedBlockIds: string[]
@@ -55,6 +55,7 @@ interface AppState {
   toggleSidebar: () => void
   setSidebarCollapsed: (collapsed: boolean) => void
   setDocuments: (docs: Document[]) => void
+  setFolders: (folders: Folder[]) => void
   addDocument: (doc: Document) => void
   removeDocument: (id: string) => void
   setTags: (tags: Tag[]) => void
@@ -69,6 +70,7 @@ export const useAppStore = create<AppState>()(
       activeDocumentId: null,
       theme: 'dark', // default to dark mode as requested in plan
       documents: [],
+      folders: [],
       tags: [],
       selectedTagId: null,
       selectedBlockIds: [],
@@ -102,6 +104,7 @@ export const useAppStore = create<AppState>()(
       toggleSidebar: () => set((state) => ({ isSidebarCollapsed: !state.isSidebarCollapsed })),
       setSidebarCollapsed: (isSidebarCollapsed) => set({ isSidebarCollapsed }),
       setDocuments: (documents) => set({ documents }),
+      setFolders: (folders) => set({ folders }),
       addDocument: (doc) => set((state) => ({ documents: [doc, ...state.documents] })),
       removeDocument: (id) => set((state) => ({
         documents: state.documents.filter((d) => d.id !== id),

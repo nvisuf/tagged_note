@@ -5,7 +5,7 @@ import {
   getDividerDisplayLabel,
   getSectionStats,
   normalizeDividerLevel,
-} from './DateDivider'
+} from '../extensions/DateDivider'
 import { useBoxEditorContext } from './BoxEditorContext'
 
 export const DateDividerNodeView: React.FC<NodeViewProps> = ({

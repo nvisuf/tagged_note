@@ -1,14 +1,21 @@
 import React, { useRef, useEffect, useState } from 'react'
 import { X, ExternalLink, Zap, Tag as TagIcon, Trash2 } from 'lucide-react'
-import type { Tag, TagProperty, BlockTagValue, TagPreset } from '../../types/domain'
+import type { Tag, TagProperty, BlockTagValue, EntityTagValue, TagPreset } from '../../types/domain'
 import { parseOptionsConfig } from '../../types/domain'
 import { useAppStore } from '../../store/useAppStore'
 import { Badge, Input, Select } from '@/components/ui'
+import type { EffectivePropertySource } from '../../services/tag-inheritance'
+
+export type PopoverProperty = TagProperty & {
+  inheritedFromTagId?: string | null
+  inheritedFromTagName?: string
+}
 
 interface TagPropertyPopoverProps {
   tag: Tag
-  properties: TagProperty[]
-  values: BlockTagValue[]
+  properties: PopoverProperty[]
+  values: Array<BlockTagValue | EntityTagValue>
+  propertySources?: Record<string, EffectivePropertySource>
   onUpdateValue: (propertyId: string, val: any, numMin?: number, numMax?: number) => void
   onClose: () => void
   onRemoveTag?: () => void
@@ -176,6 +183,7 @@ export const TagPropertyPopover: React.FC<TagPropertyPopoverProps> = ({
   tag,
   properties,
   values,
+  propertySources,
   onUpdateValue,
   onClose,
   onRemoveTag,
@@ -197,7 +205,7 @@ export const TagPropertyPopover: React.FC<TagPropertyPopoverProps> = ({
     }
   }, [onClose])
 
-  const getValueForProp = (propId: string): BlockTagValue | undefined => {
+  const getValueForProp = (propId: string): BlockTagValue | EntityTagValue | undefined => {
     return values.find((v) => v.property_id === propId)
   }
 
@@ -266,6 +274,8 @@ export const TagPropertyPopover: React.FC<TagPropertyPopoverProps> = ({
           properties.map((prop) => {
             const currentVal = getValueForProp(prop.id)
             const parsed = parseValJson(currentVal?.val_json)
+            const propSource = propertySources?.[prop.id]
+            const isValueInherited = Boolean(propSource?.isInherited)
             const hasValue =
               parsed !== null &&
               parsed !== undefined &&
@@ -274,10 +284,28 @@ export const TagPropertyPopover: React.FC<TagPropertyPopoverProps> = ({
 
             return (
               <div key={prop.id} className="space-y-1">
-                <div className="flex items-center justify-between text-muted-foreground text-[11px]">
-                  <span>{prop.name}</span>
-                  <div className="flex items-center gap-1.5">
-                    {hasValue && (
+                <div className="flex items-center justify-between text-muted-foreground text-[11px] gap-1">
+                  <div className="flex items-center gap-1 min-w-0">
+                    <span className="truncate">{prop.name}</span>
+                    {prop.inheritedFromTagId && (
+                      <span
+                        className="px-1 py-0 rounded bg-muted text-[9px] text-muted-foreground shrink-0"
+                        title={`属性结构继承自 #${prop.inheritedFromTagName || prop.inheritedFromTagId}`}
+                      >
+                        继承自 #{prop.inheritedFromTagName || prop.inheritedFromTagId}
+                      </span>
+                    )}
+                    {isValueInherited && (
+                      <span
+                        className="px-1 py-0 rounded bg-amber-500/10 text-amber-500 text-[9px] shrink-0"
+                        title="当前值继承自上层实体，修改将在当前层覆盖"
+                      >
+                        继承
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {hasValue && !isValueInherited && (
                       <button
                         type="button"
                         onClick={() => onUpdateValue(prop.id, null)}

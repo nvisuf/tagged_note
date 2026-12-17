@@ -1,9 +1,31 @@
 import type { DatabaseAdapter } from '../adapter'
-import type { Tag, TagProperty, Property, BlockTagInstance, BlockTagValue, TagRelation, TagPreset, PropertyType } from '../../types/domain'
+import type {
+  Tag,
+  TagProperty,
+  Property,
+  BlockTagInstance,
+  BlockTagValue,
+  EntityType,
+  EntityTagInstance,
+  EntityTagValue,
+  TagRelation,
+  TagPreset,
+  PropertyType,
+} from '../../types/domain'
 import { parseOptionsConfig } from '../../types/domain'
 
 export class TagRepository {
+  private onSchemaChange?: () => void
+
   constructor(private db: DatabaseAdapter) {}
+
+  setOnSchemaChange(cb?: () => void): void {
+    this.onSchemaChange = cb
+  }
+
+  private notifySchemaChange(): void {
+    this.onSchemaChange?.()
+  }
 
   private mapTagRow(row: any): Tag {
     let aliases: string[] | undefined
@@ -51,6 +73,7 @@ export class TagRepository {
       ]
     )
 
+    this.notifySchemaChange()
     return tag
   }
 
@@ -78,10 +101,12 @@ export class TagRepository {
 
   trashTag(id: string): void {
     this.db.execute(`UPDATE tags SET deleted_at = ? WHERE id = ?`, [Date.now(), id])
+    this.notifySchemaChange()
   }
 
   restoreTag(id: string): void {
     this.db.execute(`UPDATE tags SET deleted_at = NULL WHERE id = ?`, [id])
+    this.notifySchemaChange()
   }
 
   updateTag(id: string, updates: Partial<Pick<Tag, 'name' | 'icon' | 'color' | 'aliases'>>): Tag | null {
@@ -99,6 +124,7 @@ export class TagRepository {
       [newName, newIcon ?? null, newColor ?? null, newAliases ? JSON.stringify(newAliases) : null, now, id]
     )
 
+    this.notifySchemaChange()
     return {
       ...existing,
       name: newName,
@@ -110,26 +136,28 @@ export class TagRepository {
   }
 
   deleteTag(id: string): void {
-    // 1. Delete associated block values and bindings
-    this.db.execute(`DELETE FROM block_tag_values WHERE tag_id = ?`, [id])
-    this.db.execute(`DELETE FROM block_tags WHERE tag_id = ?`, [id])
+    // 1. Delete associated entity values and bindings
+    this.db.execute(`DELETE FROM entity_tag_values WHERE tag_id = ?`, [id])
+    this.db.execute(`DELETE FROM entity_tags WHERE tag_id = ?`, [id])
     // 2. Delete relations involving this tag
     this.db.execute(`DELETE FROM tag_relations WHERE source_tag_id = ? OR target_tag_id = ?`, [id, id])
     // 3. Delete presets and preset values
     this.db.execute(`DELETE FROM tag_preset_values WHERE preset_id IN (SELECT id FROM tag_presets WHERE tag_id = ?)`, [id])
     this.db.execute(`DELETE FROM tag_presets WHERE tag_id = ?`, [id])
     // 4. Delete properties that exclusively belonged to this tag
-    this.db.execute(`
-      DELETE FROM properties 
-      WHERE id IN (
-        SELECT tp.property_id FROM tag_properties tp 
-        WHERE tp.tag_id = ? 
-        AND tp.property_id NOT IN (SELECT tp2.property_id FROM tag_properties tp2 WHERE tp2.tag_id != ?)
-      )
-    `, [id, id])
+    this.db.execute(
+      `DELETE FROM properties
+       WHERE id IN (
+         SELECT tp.property_id FROM tag_properties tp
+         WHERE tp.tag_id = ?
+         AND tp.property_id NOT IN (SELECT tp2.property_id FROM tag_properties tp2 WHERE tp2.tag_id != ?)
+       )`,
+      [id, id]
+    )
     this.db.execute(`DELETE FROM tag_properties WHERE tag_id = ?`, [id])
     // 5. Delete tag itself
     this.db.execute(`DELETE FROM tags WHERE id = ?`, [id])
+    this.notifySchemaChange()
   }
 
   clearTrashTags(): void {
@@ -165,10 +193,12 @@ export class TagRepository {
 
   trashProperty(id: string): void {
     this.db.execute(`UPDATE properties SET deleted_at = ? WHERE id = ?`, [Date.now(), id])
+    this.notifySchemaChange()
   }
 
   restoreProperty(id: string): void {
     this.db.execute(`UPDATE properties SET deleted_at = NULL WHERE id = ?`, [id])
+    this.notifySchemaChange()
   }
 
   clearTrashProperties(): void {
@@ -190,6 +220,7 @@ export class TagRepository {
          options_json = excluded.options_json`,
       [id, params.name, params.type, params.options_json ?? null, now]
     )
+    this.notifySchemaChange()
     return {
       id,
       name: params.name,
@@ -204,21 +235,22 @@ export class TagRepository {
       `INSERT OR IGNORE INTO tag_properties (tag_id, property_id, sort_order) VALUES (?, ?, ?)`,
       [tagId, propertyId, sortOrder]
     )
+    this.notifySchemaChange()
   }
 
   detachPropertyFromTag(tagId: string, propertyId: string): void {
     this.db.execute(`DELETE FROM tag_properties WHERE tag_id = ? AND property_id = ?`, [tagId, propertyId])
-    this.db.execute(`DELETE FROM block_tag_values WHERE tag_id = ? AND property_id = ?`, [tagId, propertyId])
+    this.db.execute(`DELETE FROM entity_tag_values WHERE tag_id = ? AND property_id = ?`, [tagId, propertyId])
     this.db.execute(
       `DELETE FROM tag_preset_values WHERE property_id = ? AND preset_id IN (SELECT id FROM tag_presets WHERE tag_id = ?)`,
       [propertyId, tagId]
     )
+    this.notifySchemaChange()
   }
 
   addTagProperty(params: { id?: string; tag_id: string; name: string; type: PropertyType; options_json?: string }): TagProperty {
     let propId = params.id
     if (!propId) {
-      // Check if property with same name already exists in global library
       const existing = this.db.queryOne<Property>(
         `SELECT id, name, type, options_json FROM properties WHERE name = ?`,
         [params.name]
@@ -281,8 +313,15 @@ export class TagRepository {
       const cfg = parseOptionsConfig(newOptions)
       if (cfg.options.length > 0) {
         const validValues = new Set(cfg.options.map((o) => o.value))
-        const rows = this.db.query<{ block_id: string; tag_id: string; property_id: string; val_json: string }>(
-          `SELECT block_id, tag_id, property_id, val_json FROM block_tag_values WHERE property_id = ?`,
+        const rows = this.db.query<{
+          entity_type: EntityType
+          entity_id: string
+          tag_id: string
+          instance_id: string
+          property_id: string
+          val_json: string
+        }>(
+          `SELECT entity_type, entity_id, tag_id, instance_id, property_id, val_json FROM entity_tag_values WHERE property_id = ?`,
           [id]
         )
         for (const row of rows) {
@@ -293,23 +332,24 @@ export class TagRepository {
               const filtered = actual.filter((v) => validValues.has(v))
               if (filtered.length !== actual.length) {
                 if (filtered.length === 0) {
-                  this.deleteBlockTagValue(row.block_id, row.tag_id, row.property_id)
+                  this.deleteEntityTagValue(row.entity_type, row.entity_id, row.tag_id, row.property_id, row.instance_id ?? '')
                 } else {
-                  this.setBlockTagValue({
-                    block_id: row.block_id,
+                  this.setEntityTagValue({
+                    entity_type: row.entity_type,
+                    entity_id: row.entity_id,
                     tag_id: row.tag_id,
+                    instance_id: row.instance_id ?? '',
                     property_id: row.property_id,
                     val_json: JSON.stringify(filtered),
                   })
                 }
               }
             } else if (!validValues.has(actual)) {
-              this.deleteBlockTagValue(row.block_id, row.tag_id, row.property_id)
+              this.deleteEntityTagValue(row.entity_type, row.entity_id, row.tag_id, row.property_id, row.instance_id ?? '')
             }
           } catch {}
         }
 
-        // Also clean up tag_preset_values
         const presetRows = this.db.query<{ preset_id: string; property_id: string; val_json: string }>(
           `SELECT preset_id, property_id, val_json FROM tag_preset_values WHERE property_id = ?`,
           [id]
@@ -329,100 +369,104 @@ export class TagRepository {
       }
     }
 
+    this.notifySchemaChange()
     return { id, tag_id: '', name: newName, type: newType, options_json: newOptions }
   }
 
   deleteTagProperty(id: string): void {
-    this.db.execute(`DELETE FROM block_tag_values WHERE property_id = ?`, [id])
+    this.db.execute(`DELETE FROM entity_tag_values WHERE property_id = ?`, [id])
     this.db.execute(`DELETE FROM tag_properties WHERE property_id = ?`, [id])
     this.db.execute(`DELETE FROM tag_preset_values WHERE property_id = ?`, [id])
     this.db.execute(`DELETE FROM properties WHERE id = ?`, [id])
+    this.notifySchemaChange()
   }
 
-  // Block Tag associations
-  setBlockTags(blockId: string, tagIds: string[]): void {
-    this.db.execute(`DELETE FROM block_tags WHERE block_id = ?`, [blockId])
-    const now = Date.now()
-    for (const tagId of tagIds) {
-      this.db.execute(
-        `INSERT OR IGNORE INTO block_tags (block_id, tag_id, instance_id, created_at) VALUES (?, ?, '', ?)`,
-        [blockId, tagId, now]
-      )
-    }
+  // --- Polymorphic Entity Tag Associations ---
+
+  setEntityTags(entityType: EntityType, entityId: string, tagIds: string[]): void {
+    this.setEntityTagInstances(
+      entityType,
+      entityId,
+      tagIds.map((tagId) => ({ instance_id: '', tag_id: tagId }))
+    )
   }
 
-  setBlockTagInstances(blockId: string, instances: BlockTagInstance[]): void {
-    this.db.execute(`DELETE FROM block_tags WHERE block_id = ?`, [blockId])
+  setEntityTagInstances(entityType: EntityType, entityId: string, instances: EntityTagInstance[]): void {
+    this.db.execute(`DELETE FROM entity_tags WHERE entity_type = ? AND entity_id = ?`, [entityType, entityId])
     const now = Date.now()
     for (let i = 0; i < instances.length; i++) {
       const inst = instances[i]
       this.db.execute(
-        `INSERT OR IGNORE INTO block_tags (block_id, tag_id, instance_id, preset_id, created_at) VALUES (?, ?, ?, ?, ?)`,
-        [blockId, inst.tag_id, inst.instance_id ?? '', inst.preset_id ?? null, inst.created_at ?? now + i]
+        `INSERT OR IGNORE INTO entity_tags (entity_type, entity_id, tag_id, instance_id, preset_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [entityType, entityId, inst.tag_id, inst.instance_id ?? '', inst.preset_id ?? null, inst.created_at ?? now + i]
       )
     }
 
-    // Prune block_tag_values for tag instances that are no longer on this block
     const existingVals = this.db.query<{ tag_id: string; instance_id: string }>(
-      `SELECT DISTINCT tag_id, instance_id FROM block_tag_values WHERE block_id = ?`,
-      [blockId]
+      `SELECT DISTINCT tag_id, instance_id FROM entity_tag_values WHERE entity_type = ? AND entity_id = ?`,
+      [entityType, entityId]
     )
     const activeKeys = new Set(instances.map((inst) => `${inst.tag_id}::${inst.instance_id ?? ''}`))
     for (const row of existingVals) {
       if (!activeKeys.has(`${row.tag_id}::${row.instance_id ?? ''}`)) {
         this.db.execute(
-          `DELETE FROM block_tag_values WHERE block_id = ? AND tag_id = ? AND instance_id = ?`,
-          [blockId, row.tag_id, row.instance_id ?? '']
+          `DELETE FROM entity_tag_values WHERE entity_type = ? AND entity_id = ? AND tag_id = ? AND instance_id = ?`,
+          [entityType, entityId, row.tag_id, row.instance_id ?? '']
         )
       }
     }
   }
 
-  updateBlockTagInstancePreset(
-    blockId: string,
+  updateEntityTagInstancePreset(
+    entityType: EntityType,
+    entityId: string,
     tagId: string,
     instanceId: string,
     presetId: string | null
   ): void {
     this.db.execute(
-      `UPDATE block_tags SET preset_id = ? WHERE block_id = ? AND tag_id = ? AND instance_id = ?`,
-      [presetId, blockId, tagId, instanceId]
+      `UPDATE entity_tags SET preset_id = ? WHERE entity_type = ? AND entity_id = ? AND tag_id = ? AND instance_id = ?`,
+      [presetId, entityType, entityId, tagId, instanceId]
     )
   }
 
-  getBlockTagInstances(blockId: string): BlockTagInstance[] {
-    return this.db.query<BlockTagInstance>(
-      `SELECT bt.instance_id, bt.tag_id, bt.preset_id, bt.created_at
-       FROM block_tags bt
-       JOIN tags t ON bt.tag_id = t.id
-       WHERE bt.block_id = ? AND t.deleted_at IS NULL
-       ORDER BY bt.created_at ASC, bt.rowid ASC`,
-      [blockId]
+  getEntityTagInstances(entityType: EntityType, entityId: string): EntityTagInstance[] {
+    return this.db.query<EntityTagInstance>(
+      `SELECT et.entity_type, et.entity_id, et.instance_id, et.tag_id, et.preset_id, et.created_at
+       FROM entity_tags et
+       JOIN tags t ON et.tag_id = t.id
+       WHERE et.entity_type = ? AND et.entity_id = ? AND t.deleted_at IS NULL
+       ORDER BY et.created_at ASC, et.rowid ASC`,
+      [entityType, entityId]
     )
   }
 
-  getBlockTags(blockId: string): string[] {
+  getEntityTags(entityType: EntityType, entityId: string): string[] {
     const rows = this.db.query<{ tag_id: string }>(
-      `SELECT DISTINCT bt.tag_id FROM block_tags bt
-       JOIN tags t ON bt.tag_id = t.id
-       WHERE bt.block_id = ? AND t.deleted_at IS NULL`,
-      [blockId]
+      `SELECT DISTINCT et.tag_id
+       FROM entity_tags et
+       JOIN tags t ON et.tag_id = t.id
+       WHERE et.entity_type = ? AND et.entity_id = ? AND t.deleted_at IS NULL`,
+      [entityType, entityId]
     )
     return rows.map((r) => r.tag_id)
   }
 
-  // Block Tag Property Values
-  setBlockTagValue(val: BlockTagValue): void {
+  // --- Polymorphic Entity Tag Property Values ---
+
+  setEntityTagValue(val: EntityTagValue): void {
     const instanceId = val.instance_id ?? ''
     this.db.execute(
-      `INSERT INTO block_tag_values (block_id, tag_id, instance_id, property_id, val_json, val_num_min, val_num_max)
-       VALUES (?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(block_id, tag_id, instance_id, property_id) DO UPDATE SET
+      `INSERT INTO entity_tag_values (entity_type, entity_id, tag_id, instance_id, property_id, val_json, val_num_min, val_num_max)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(entity_type, entity_id, tag_id, instance_id, property_id) DO UPDATE SET
          val_json = excluded.val_json,
          val_num_min = excluded.val_num_min,
          val_num_max = excluded.val_num_max`,
       [
-        val.block_id,
+        val.entity_type,
+        val.entity_id,
         val.tag_id,
         instanceId,
         val.property_id,
@@ -433,52 +477,336 @@ export class TagRepository {
     )
   }
 
-  deleteBlockTagValue(blockId: string, tagId: string, propertyId: string, instanceId: string = ''): void {
+  deleteEntityTagValue(
+    entityType: EntityType,
+    entityId: string,
+    tagId: string,
+    propertyId: string,
+    instanceId: string = ''
+  ): void {
     this.db.execute(
-      `DELETE FROM block_tag_values WHERE block_id = ? AND tag_id = ? AND instance_id = ? AND property_id = ?`,
-      [blockId, tagId, instanceId, propertyId]
+      `DELETE FROM entity_tag_values
+       WHERE entity_type = ? AND entity_id = ? AND tag_id = ? AND instance_id = ? AND property_id = ?`,
+      [entityType, entityId, tagId, instanceId, propertyId]
     )
   }
 
-  deleteBlockTagInstanceValues(blockId: string, tagId: string, instanceId: string = ''): void {
+  deleteEntityTagInstanceValues(
+    entityType: EntityType,
+    entityId: string,
+    tagId: string,
+    instanceId: string = ''
+  ): void {
     this.db.execute(
-      `DELETE FROM block_tag_values WHERE block_id = ? AND tag_id = ? AND instance_id = ?`,
-      [blockId, tagId, instanceId]
+      `DELETE FROM entity_tag_values
+       WHERE entity_type = ? AND entity_id = ? AND tag_id = ? AND instance_id = ?`,
+      [entityType, entityId, tagId, instanceId]
     )
   }
 
-  getBlockTagValues(blockId: string, tagId?: string, instanceId?: string): BlockTagValue[] {
+  /**
+   * Note: intentionally joins tags & properties (filtering deleted_at IS NULL) without requiring
+   * an exact row in tag_properties, so inherited-schema property values on child tags are preserved.
+   */
+  getEntityTagValues(
+    entityType: EntityType,
+    entityId: string,
+    tagId?: string,
+    instanceId?: string
+  ): EntityTagValue[] {
     if (tagId && instanceId !== undefined) {
-      return this.db.query<BlockTagValue>(
-        `SELECT btv.block_id, btv.tag_id, btv.instance_id, btv.property_id, btv.val_json, btv.val_num_min, btv.val_num_max
-         FROM block_tag_values btv
-         JOIN tags t ON btv.tag_id = t.id
-         JOIN properties p ON btv.property_id = p.id
-         JOIN tag_properties tp ON btv.tag_id = tp.tag_id AND btv.property_id = tp.property_id
-         WHERE btv.block_id = ? AND btv.tag_id = ? AND btv.instance_id = ? AND t.deleted_at IS NULL AND p.deleted_at IS NULL`,
-        [blockId, tagId, instanceId]
+      return this.db.query<EntityTagValue>(
+        `SELECT etv.entity_type, etv.entity_id, etv.tag_id, etv.instance_id, etv.property_id, etv.val_json, etv.val_num_min, etv.val_num_max
+         FROM entity_tag_values etv
+         JOIN tags t ON etv.tag_id = t.id
+         JOIN properties p ON etv.property_id = p.id
+         WHERE etv.entity_type = ? AND etv.entity_id = ? AND etv.tag_id = ? AND etv.instance_id = ?
+           AND t.deleted_at IS NULL AND p.deleted_at IS NULL`,
+        [entityType, entityId, tagId, instanceId]
       )
     }
     if (tagId) {
-      return this.db.query<BlockTagValue>(
-        `SELECT btv.block_id, btv.tag_id, btv.instance_id, btv.property_id, btv.val_json, btv.val_num_min, btv.val_num_max
-         FROM block_tag_values btv
-         JOIN tags t ON btv.tag_id = t.id
-         JOIN properties p ON btv.property_id = p.id
-         JOIN tag_properties tp ON btv.tag_id = tp.tag_id AND btv.property_id = tp.property_id
-         WHERE btv.block_id = ? AND btv.tag_id = ? AND t.deleted_at IS NULL AND p.deleted_at IS NULL`,
-        [blockId, tagId]
+      return this.db.query<EntityTagValue>(
+        `SELECT etv.entity_type, etv.entity_id, etv.tag_id, etv.instance_id, etv.property_id, etv.val_json, etv.val_num_min, etv.val_num_max
+         FROM entity_tag_values etv
+         JOIN tags t ON etv.tag_id = t.id
+         JOIN properties p ON etv.property_id = p.id
+         WHERE etv.entity_type = ? AND etv.entity_id = ? AND etv.tag_id = ?
+           AND t.deleted_at IS NULL AND p.deleted_at IS NULL`,
+        [entityType, entityId, tagId]
       )
     }
-    return this.db.query<BlockTagValue>(
-      `SELECT btv.block_id, btv.tag_id, btv.instance_id, btv.property_id, btv.val_json, btv.val_num_min, btv.val_num_max
-       FROM block_tag_values btv
-       JOIN tags t ON btv.tag_id = t.id
-       JOIN properties p ON btv.property_id = p.id
-       JOIN tag_properties tp ON btv.tag_id = tp.tag_id AND btv.property_id = tp.property_id
-       WHERE btv.block_id = ? AND t.deleted_at IS NULL AND p.deleted_at IS NULL`,
-      [blockId]
+    return this.db.query<EntityTagValue>(
+      `SELECT etv.entity_type, etv.entity_id, etv.tag_id, etv.instance_id, etv.property_id, etv.val_json, etv.val_num_min, etv.val_num_max
+       FROM entity_tag_values etv
+       JOIN tags t ON etv.tag_id = t.id
+       JOIN properties p ON etv.property_id = p.id
+       WHERE etv.entity_type = ? AND etv.entity_id = ?
+         AND t.deleted_at IS NULL AND p.deleted_at IS NULL`,
+      [entityType, entityId]
     )
+  }
+
+  getBatchEntityTagsAndValues(
+    entities: Array<{ entityType: EntityType; entityId: string }>
+  ): {
+    tagsByKey: Record<string, EntityTagInstance[]>
+    valuesByKey: Record<string, EntityTagValue[]>
+  } {
+    const tagsByKey: Record<string, EntityTagInstance[]> = {}
+    const valuesByKey: Record<string, EntityTagValue[]> = {}
+    if (entities.length === 0) {
+      return { tagsByKey, valuesByKey }
+    }
+
+    const idsByType = new Map<EntityType, string[]>()
+    for (const ent of entities) {
+      const key = `${ent.entityType}:${ent.entityId}`
+      if (!(key in tagsByKey)) tagsByKey[key] = []
+      if (!(key in valuesByKey)) valuesByKey[key] = []
+
+      const list = idsByType.get(ent.entityType) || []
+      if (!list.includes(ent.entityId)) {
+        list.push(ent.entityId)
+      }
+      idsByType.set(ent.entityType, list)
+    }
+
+    for (const [entityType, ids] of idsByType.entries()) {
+      if (ids.length === 0) continue
+      const placeholders = ids.map(() => '?').join(',')
+
+      const tagRows = this.db.query<EntityTagInstance>(
+        `SELECT et.entity_type, et.entity_id, et.instance_id, et.tag_id, et.preset_id, et.created_at
+         FROM entity_tags et
+         JOIN tags t ON et.tag_id = t.id
+         WHERE et.entity_type = ? AND et.entity_id IN (${placeholders}) AND t.deleted_at IS NULL
+         ORDER BY et.created_at ASC, et.rowid ASC`,
+        [entityType, ...ids]
+      )
+      for (const row of tagRows) {
+        const key = `${entityType}:${row.entity_id}`
+        if (!tagsByKey[key]) tagsByKey[key] = []
+        tagsByKey[key].push(row)
+      }
+
+      const valRows = this.db.query<EntityTagValue>(
+        `SELECT etv.entity_type, etv.entity_id, etv.tag_id, etv.instance_id, etv.property_id, etv.val_json, etv.val_num_min, etv.val_num_max
+         FROM entity_tag_values etv
+         JOIN tags t ON etv.tag_id = t.id
+         JOIN properties p ON etv.property_id = p.id
+         WHERE etv.entity_type = ? AND etv.entity_id IN (${placeholders})
+           AND t.deleted_at IS NULL AND p.deleted_at IS NULL`,
+        [entityType, ...ids]
+      )
+      for (const row of valRows) {
+        const key = `${entityType}:${row.entity_id}`
+        if (!valuesByKey[key]) valuesByKey[key] = []
+        valuesByKey[key].push(row)
+      }
+    }
+
+    return { tagsByKey, valuesByKey }
+  }
+
+  // --- Top-down Batch Override Helpers (Document / Folder -> Descendants) ---
+
+  private collectDescendantEntityTargets(
+    sourceType: 'document' | 'folder',
+    sourceId: string
+  ): Map<EntityType, string[]> {
+    const targets = new Map<EntityType, string[]>()
+
+    if (sourceType === 'document') {
+      const blocks = this.db.query<{ id: string }>(
+        `SELECT id FROM blocks WHERE document_id = ?`,
+        [sourceId]
+      )
+      if (blocks.length > 0) {
+        targets.set('block', blocks.map((b) => b.id))
+      }
+      return targets
+    }
+
+    // sourceType === 'folder'
+    const visitedFolders = new Set<string>([sourceId])
+    const descendantFolderIds: string[] = []
+    const queue = [sourceId]
+
+    while (queue.length > 0) {
+      const current = queue.shift()!
+      const children = this.db.query<{ id: string }>(
+        `SELECT id FROM folders WHERE parent_id = ? AND deleted_at IS NULL`,
+        [current]
+      )
+      for (const child of children) {
+        if (!visitedFolders.has(child.id)) {
+          visitedFolders.add(child.id)
+          descendantFolderIds.push(child.id)
+          queue.push(child.id)
+        }
+      }
+    }
+
+    if (descendantFolderIds.length > 0) {
+      targets.set('folder', descendantFolderIds)
+    }
+
+    const allFolderIds = [sourceId, ...descendantFolderIds]
+    const folderPlaceholders = allFolderIds.map(() => '?').join(',')
+
+    const docs = this.db.query<{ id: string }>(
+      `SELECT id FROM documents WHERE folder_id IN (${folderPlaceholders}) AND deleted_at IS NULL`,
+      allFolderIds
+    )
+    const docIds = docs.map((d) => d.id)
+    if (docIds.length > 0) {
+      targets.set('document', docIds)
+      const docPlaceholders = docIds.map(() => '?').join(',')
+      const blocks = this.db.query<{ id: string }>(
+        `SELECT id FROM blocks WHERE document_id IN (${docPlaceholders})`,
+        docIds
+      )
+      if (blocks.length > 0) {
+        targets.set('block', blocks.map((b) => b.id))
+      }
+    }
+
+    const assets = this.db.query<{ id: string }>(
+      `SELECT id FROM assets WHERE folder_id IN (${folderPlaceholders}) AND deleted_at IS NULL`,
+      allFolderIds
+    )
+    if (assets.length > 0) {
+      targets.set('asset', assets.map((a) => a.id))
+    }
+
+    return targets
+  }
+
+  countDescendantPropertyOverrides(
+    sourceType: 'document' | 'folder',
+    sourceId: string,
+    tagId: string,
+    propertyId: string
+  ): number {
+    const targets = this.collectDescendantEntityTargets(sourceType, sourceId)
+    let total = 0
+
+    for (const [entityType, ids] of targets.entries()) {
+      if (ids.length === 0) continue
+      const placeholders = ids.map(() => '?').join(',')
+      const row = this.db.queryOne<{ cnt: number }>(
+        `SELECT COUNT(*) as cnt
+         FROM entity_tag_values
+         WHERE entity_type = ? AND entity_id IN (${placeholders})
+           AND tag_id = ? AND instance_id = '' AND property_id = ?`,
+        [entityType, ...ids, tagId, propertyId]
+      )
+      total += row?.cnt ?? 0
+    }
+
+    return total
+  }
+
+  clearDescendantPropertyOverrides(
+    sourceType: 'document' | 'folder',
+    sourceId: string,
+    tagId: string,
+    propertyId: string
+  ): number {
+    const targets = this.collectDescendantEntityTargets(sourceType, sourceId)
+    let totalCleared = 0
+
+    for (const [entityType, ids] of targets.entries()) {
+      if (ids.length === 0) continue
+      const placeholders = ids.map(() => '?').join(',')
+      const countRow = this.db.queryOne<{ cnt: number }>(
+        `SELECT COUNT(*) as cnt
+         FROM entity_tag_values
+         WHERE entity_type = ? AND entity_id IN (${placeholders})
+           AND tag_id = ? AND instance_id = '' AND property_id = ?`,
+        [entityType, ...ids, tagId, propertyId]
+      )
+      const cnt = countRow?.cnt ?? 0
+      if (cnt > 0) {
+        this.db.execute(
+          `DELETE FROM entity_tag_values
+           WHERE entity_type = ? AND entity_id IN (${placeholders})
+             AND tag_id = ? AND instance_id = '' AND property_id = ?`,
+          [entityType, ...ids, tagId, propertyId]
+        )
+        totalCleared += cnt
+      }
+    }
+
+    return totalCleared
+  }
+
+  // --- Backward-Compatible Block Tag Associations ---
+
+  setBlockTags(blockId: string, tagIds: string[]): void {
+    this.setEntityTags('block', blockId, tagIds)
+  }
+
+  setBlockTagInstances(blockId: string, instances: BlockTagInstance[]): void {
+    this.setEntityTagInstances('block', blockId, instances)
+  }
+
+  updateBlockTagInstancePreset(
+    blockId: string,
+    tagId: string,
+    instanceId: string,
+    presetId: string | null
+  ): void {
+    this.updateEntityTagInstancePreset('block', blockId, tagId, instanceId, presetId)
+  }
+
+  getBlockTagInstances(blockId: string): BlockTagInstance[] {
+    return this.getEntityTagInstances('block', blockId).map((inst) => ({
+      instance_id: inst.instance_id,
+      tag_id: inst.tag_id,
+      preset_id: inst.preset_id,
+      created_at: inst.created_at,
+    }))
+  }
+
+  getBlockTags(blockId: string): string[] {
+    return this.getEntityTags('block', blockId)
+  }
+
+  // --- Backward-Compatible Block Tag Property Values ---
+
+  setBlockTagValue(val: BlockTagValue): void {
+    this.setEntityTagValue({
+      entity_type: 'block',
+      entity_id: val.block_id,
+      tag_id: val.tag_id,
+      instance_id: val.instance_id ?? '',
+      property_id: val.property_id,
+      val_json: val.val_json,
+      val_num_min: val.val_num_min,
+      val_num_max: val.val_num_max,
+    })
+  }
+
+  deleteBlockTagValue(blockId: string, tagId: string, propertyId: string, instanceId: string = ''): void {
+    this.deleteEntityTagValue('block', blockId, tagId, propertyId, instanceId)
+  }
+
+  deleteBlockTagInstanceValues(blockId: string, tagId: string, instanceId: string = ''): void {
+    this.deleteEntityTagInstanceValues('block', blockId, tagId, instanceId)
+  }
+
+  getBlockTagValues(blockId: string, tagId?: string, instanceId?: string): BlockTagValue[] {
+    return this.getEntityTagValues('block', blockId, tagId, instanceId).map((v) => ({
+      block_id: v.entity_id,
+      tag_id: v.tag_id,
+      instance_id: v.instance_id,
+      property_id: v.property_id,
+      val_json: v.val_json,
+      val_num_min: v.val_num_min,
+      val_num_max: v.val_num_max,
+    }))
   }
 
   // Tag Relations (Graph)
@@ -496,11 +824,11 @@ export class TagRepository {
         rel.notes ?? null,
       ]
     )
+    this.notifySchemaChange()
     return rel
   }
 
   getTagRelations(tagId: string): TagRelation[] {
-    // 1. Forward relations where tag is source, ensuring target tag is not deleted
     const forward = this.db.query<any>(
       `SELECT r.id, r.source_tag_id, r.relation_name, r.target_tag_id, r.inverse_name, r.is_bidirectional, r.notes
        FROM tag_relations r
@@ -517,7 +845,6 @@ export class TagRepository {
       notes: r.notes,
     }))
 
-    // 2. Reverse relations where tag is target and inverse_name is defined OR is_bidirectional is true, ensuring source tag is not deleted
     const reverse = this.db.query<any>(
       `SELECT r.id, r.source_tag_id, r.relation_name, r.target_tag_id, r.inverse_name, r.is_bidirectional, r.notes
        FROM tag_relations r
@@ -543,13 +870,11 @@ export class TagRepository {
 
   deleteTagRelation(id: string): void {
     this.db.execute(`DELETE FROM tag_relations WHERE id = ?`, [id])
+    this.notifySchemaChange()
   }
 
   // --- Tag-on-Tag Taxonomy (Category Hierarchy & DAG Topology) ---
 
-  /**
-   * Traverse descendant tags recursively (children, grandchildren, etc.)
-   */
   getDescendantTagIds(tagId: string): string[] {
     const visited = new Set<string>()
     const queue = [tagId]
@@ -574,9 +899,6 @@ export class TagRepository {
     return Array.from(visited)
   }
 
-  /**
-   * Traverse ancestor tags recursively (parents, grandparents, etc.)
-   */
   getAncestorTagIds(tagId: string): string[] {
     const visited = new Set<string>()
     const queue = [tagId]
@@ -601,18 +923,12 @@ export class TagRepository {
     return Array.from(visited)
   }
 
-  /**
-   * Check if setting candidateParentId as a parent of childTagId creates a circular dependency
-   */
   wouldCreateCycle(childTagId: string, candidateParentId: string): boolean {
     if (childTagId === candidateParentId) return true
     const descendants = this.getDescendantTagIds(childTagId)
     return descendants.includes(candidateParentId)
   }
 
-  /**
-   * Get direct parent tags of a child tag
-   */
   getParentTags(childTagId: string): Tag[] {
     return this.db.query<Tag>(
       `SELECT t.id, t.name, t.icon, t.color, t.created_at, t.updated_at, t.deleted_at
@@ -624,9 +940,6 @@ export class TagRepository {
     )
   }
 
-  /**
-   * Get direct child/sub tags of a parent tag
-   */
   getChildTags(parentTagId: string): Tag[] {
     return this.db.query<Tag>(
       `SELECT t.id, t.name, t.icon, t.color, t.created_at, t.updated_at, t.deleted_at
@@ -638,9 +951,6 @@ export class TagRepository {
     )
   }
 
-  /**
-   * Get valid candidates that can be added as a parent of childTagId (filtering self, existing parents, and descendants)
-   */
   getCandidateParentTags(childTagId: string): Tag[] {
     const allTags = this.listTags()
     const existingParentIds = new Set(this.getParentTags(childTagId).map((t) => t.id))
@@ -654,9 +964,6 @@ export class TagRepository {
     })
   }
 
-  /**
-   * Add a parent category tag to childTagId with cycle prevention
-   */
   addParentTag(childTagId: string, parentTagId: string): TagRelation {
     if (childTagId === parentTagId) {
       throw new Error('不能将标签自身设为父级标签')
@@ -685,12 +992,10 @@ export class TagRepository {
 
     this.createTagRelation(rel)
     this.db.execute(`UPDATE tags SET updated_at = ? WHERE id = ?`, [Date.now(), childTagId])
+    this.notifySchemaChange()
     return rel
   }
 
-  /**
-   * Remove a parent category tag from childTagId
-   */
   removeParentTag(childTagId: string, parentTagId: string): void {
     this.db.execute(
       `DELETE FROM tag_relations
@@ -698,6 +1003,7 @@ export class TagRepository {
       [parentTagId, childTagId]
     )
     this.db.execute(`UPDATE tags SET updated_at = ? WHERE id = ?`, [Date.now(), childTagId])
+    this.notifySchemaChange()
   }
 
   // Tag Presets (Shortcuts / Macro Tags)
@@ -874,17 +1180,23 @@ export class TagRepository {
         }
       }
 
-      // Sync bound block_tag_values for all instances linked to this preset_id
-      const boundInstances = this.db.query<{ block_id: string; tag_id: string; instance_id: string }>(
-        `SELECT block_id, tag_id, instance_id FROM block_tags WHERE preset_id = ?`,
+      // Sync bound entity_tag_values for all entity instances linked to this preset_id
+      const boundInstances = this.db.query<{
+        entity_type: EntityType
+        entity_id: string
+        tag_id: string
+        instance_id: string
+      }>(
+        `SELECT entity_type, entity_id, tag_id, instance_id FROM entity_tags WHERE preset_id = ?`,
         [id]
       )
       for (const inst of boundInstances) {
         const instId = inst.instance_id ?? ''
         for (const [propId, val] of Object.entries(newValues)) {
           if (val !== undefined && val !== null && val !== '') {
-            this.setBlockTagValue({
-              block_id: inst.block_id,
+            this.setEntityTagValue({
+              entity_type: inst.entity_type,
+              entity_id: inst.entity_id,
               tag_id: inst.tag_id,
               instance_id: instId,
               property_id: propId,
@@ -894,19 +1206,17 @@ export class TagRepository {
             })
           }
         }
-        // Remove properties that belonged to the old preset and were deleted/emptied,
-        // if the block still holds the exact old preset value
         for (const [oldPropId, oldVal] of Object.entries(existing.preset_values || {})) {
           const nextVal = newValues[oldPropId]
           const isRemoved = nextVal === undefined || nextVal === null || nextVal === ''
           if (isRemoved && oldVal !== undefined && oldVal !== null && oldVal !== '') {
             const curRow = this.db.queryOne<{ val_json: string }>(
-              `SELECT val_json FROM block_tag_values
-               WHERE block_id = ? AND tag_id = ? AND instance_id = ? AND property_id = ?`,
-              [inst.block_id, inst.tag_id, instId, oldPropId]
+              `SELECT val_json FROM entity_tag_values
+               WHERE entity_type = ? AND entity_id = ? AND tag_id = ? AND instance_id = ? AND property_id = ?`,
+              [inst.entity_type, inst.entity_id, inst.tag_id, instId, oldPropId]
             )
             if (curRow && curRow.val_json === JSON.stringify(oldVal)) {
-              this.deleteBlockTagValue(inst.block_id, inst.tag_id, oldPropId, instId)
+              this.deleteEntityTagValue(inst.entity_type, inst.entity_id, inst.tag_id, oldPropId, instId)
             }
           }
         }
@@ -924,24 +1234,13 @@ export class TagRepository {
   }
 
   deleteTagPreset(id: string): void {
-    this.db.execute(`UPDATE block_tags SET preset_id = NULL WHERE preset_id = ?`, [id])
+    this.db.execute(`UPDATE entity_tags SET preset_id = NULL WHERE preset_id = ?`, [id])
     this.db.execute(`DELETE FROM tag_preset_values WHERE preset_id = ?`, [id])
     this.db.execute(`DELETE FROM tag_presets WHERE id = ?`, [id])
   }
 
   // --- Tag & Preset Dynamic Evolution (Merge & Promote) ---
 
-  /**
-   * Scenario A: Tag -> Tag merge.
-   * Completely merges sourceTagId into targetTagId:
-   * 1. Copies all properties to targetTag if missing
-   * 2. Migrates block_tags (deduped)
-   * 3. Migrates block_tag_values
-   * 4. Re-binds tag_relations (deduped, self-loops removed)
-   * 5. Migrates tag_presets
-   * 6. Adds sourceTag.name to targetTag.aliases
-   * 7. Deletes sourceTag
-   */
   mergeTags(sourceTagId: string, targetTagId: string): void {
     if (sourceTagId === targetTagId) {
       throw new Error('无法合并相同标签')
@@ -960,55 +1259,47 @@ export class TagRepository {
       }
     }
 
-    // 2. Migrate block_tags:
-    // For blocks that already have targetTagId, delete sourceTagId entry
+    // 2. Migrate entity_tags (deduped per entity_type, entity_id, instance_id)
     this.db.execute(
-      `DELETE FROM block_tags
-       WHERE tag_id = ? AND block_id IN (
-         SELECT block_id FROM block_tags WHERE tag_id = ?
+      `DELETE FROM entity_tags
+       WHERE tag_id = ? AND (entity_type, entity_id, instance_id) IN (
+         SELECT entity_type, entity_id, instance_id FROM entity_tags WHERE tag_id = ?
        )`,
       [sourceTagId, targetTagId]
     )
-    // For remaining blocks, update sourceTagId -> targetTagId
     this.db.execute(
-      `UPDATE block_tags SET tag_id = ? WHERE tag_id = ?`,
+      `UPDATE entity_tags SET tag_id = ? WHERE tag_id = ?`,
       [targetTagId, sourceTagId]
     )
 
-    // 3. Migrate block_tag_values:
-    // If targetTagId already has a value for this (block_id, instance_id, property_id), delete the source one
+    // 3. Migrate entity_tag_values (deduped per entity_type, entity_id, instance_id, property_id)
     this.db.execute(
-      `DELETE FROM block_tag_values
-       WHERE tag_id = ? AND (block_id, instance_id, property_id) IN (
-         SELECT block_id, instance_id, property_id FROM block_tag_values WHERE tag_id = ?
+      `DELETE FROM entity_tag_values
+       WHERE tag_id = ? AND (entity_type, entity_id, instance_id, property_id) IN (
+         SELECT entity_type, entity_id, instance_id, property_id FROM entity_tag_values WHERE tag_id = ?
        )`,
       [sourceTagId, targetTagId]
     )
-    // Update remaining source block_tag_values to targetTagId
     this.db.execute(
-      `UPDATE block_tag_values SET tag_id = ? WHERE tag_id = ?`,
+      `UPDATE entity_tag_values SET tag_id = ? WHERE tag_id = ?`,
       [targetTagId, sourceTagId]
     )
 
-    // 4. Migrate tag_relations:
-    // Delete self-relations between sourceTagId and targetTagId
+    // 4. Migrate tag_relations
     this.db.execute(
       `DELETE FROM tag_relations
        WHERE (source_tag_id = ? AND target_tag_id = ?)
           OR (source_tag_id = ? AND target_tag_id = ?)`,
       [sourceTagId, targetTagId, targetTagId, sourceTagId]
     )
-    // Update source_tag_id where it was sourceTagId
     this.db.execute(
       `UPDATE tag_relations SET source_tag_id = ? WHERE source_tag_id = ?`,
       [targetTagId, sourceTagId]
     )
-    // Update target_tag_id where it was sourceTagId
     this.db.execute(
       `UPDATE tag_relations SET target_tag_id = ? WHERE target_tag_id = ?`,
       [targetTagId, sourceTagId]
     )
-    // Deduplicate any duplicate relations
     this.db.execute(
       `DELETE FROM tag_relations WHERE rowid NOT IN (
          SELECT MIN(rowid) FROM tag_relations
@@ -1016,7 +1307,7 @@ export class TagRepository {
        )`
     )
 
-    // 5. Migrate tag_presets:
+    // 5. Migrate tag_presets
     this.db.execute(
       `UPDATE tag_presets SET tag_id = ? WHERE tag_id = ?`,
       [targetTagId, sourceTagId]
@@ -1041,15 +1332,9 @@ export class TagRepository {
 
     // 7. Delete sourceTag completely
     this.db.execute(`DELETE FROM tags WHERE id = ?`, [sourceTagId])
+    this.notifySchemaChange()
   }
 
-  /**
-   * Scenario B: Tag -> Preset demotion.
-   * Demotes an independent tag into a shortcut preset under targetTagId:
-   * 1. Creates a preset under targetTagId
-   * 2. Replaces sourceTagId on blocks with targetTagId & writes preset values
-   * 3. Deletes sourceTagId
-   */
   demoteTagToPreset(
     sourceTagId: string,
     targetTagId: string,
@@ -1066,7 +1351,6 @@ export class TagRepository {
     const presetName = params?.preset_name?.trim() || sourceTag.name
     const presetValues = params?.preset_values || {}
 
-    // 1. Create Preset under targetTag
     const preset = this.createTagPreset({
       tag_id: targetTagId,
       name: presetName,
@@ -1075,42 +1359,46 @@ export class TagRepository {
       preset_values: presetValues,
     })
 
-    // 2. Find all tag instances on blocks tagged with sourceTag
-    const blockRows = this.db.query<{ block_id: string; instance_id: string }>(
-      `SELECT block_id, instance_id FROM block_tags WHERE tag_id = ?`,
+    const entityRows = this.db.query<{
+      entity_type: EntityType
+      entity_id: string
+      instance_id: string
+    }>(
+      `SELECT entity_type, entity_id, instance_id FROM entity_tags WHERE tag_id = ?`,
       [sourceTagId]
     )
 
-    // 3. Migrate each instance to targetTag with preset_id bound and apply preset values
-    for (const { block_id, instance_id } of blockRows) {
+    for (const { entity_type, entity_id, instance_id } of entityRows) {
       const srcInstId = instance_id ?? ''
       const hasCollision = this.db.queryOne<any>(
-        `SELECT 1 FROM block_tags WHERE block_id = ? AND tag_id = ? AND instance_id = ?`,
-        [block_id, targetTagId, srcInstId]
+        `SELECT 1 FROM entity_tags WHERE entity_type = ? AND entity_id = ? AND tag_id = ? AND instance_id = ?`,
+        [entity_type, entity_id, targetTagId, srcInstId]
       )
       let targetInstanceId = srcInstId
       if (hasCollision) {
         targetInstanceId = `ti_demote_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
         this.db.execute(
-          `INSERT INTO block_tags (block_id, tag_id, instance_id, preset_id, created_at) VALUES (?, ?, ?, ?, ?)`,
-          [block_id, targetTagId, targetInstanceId, preset.id, Date.now()]
+          `INSERT INTO entity_tags (entity_type, entity_id, tag_id, instance_id, preset_id, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          [entity_type, entity_id, targetTagId, targetInstanceId, preset.id, Date.now()]
         )
         this.db.execute(
-          `DELETE FROM block_tags WHERE block_id = ? AND tag_id = ? AND instance_id = ?`,
-          [block_id, sourceTagId, srcInstId]
+          `DELETE FROM entity_tags WHERE entity_type = ? AND entity_id = ? AND tag_id = ? AND instance_id = ?`,
+          [entity_type, entity_id, sourceTagId, srcInstId]
         )
       } else {
         this.db.execute(
-          `UPDATE block_tags SET tag_id = ?, preset_id = ? WHERE block_id = ? AND tag_id = ? AND instance_id = ?`,
-          [targetTagId, preset.id, block_id, sourceTagId, srcInstId]
+          `UPDATE entity_tags SET tag_id = ?, preset_id = ?
+           WHERE entity_type = ? AND entity_id = ? AND tag_id = ? AND instance_id = ?`,
+          [targetTagId, preset.id, entity_type, entity_id, sourceTagId, srcInstId]
         )
       }
 
-      // Write preset_values to block_tag_values for targetTag
       for (const [propId, val] of Object.entries(presetValues)) {
         if (val !== undefined && val !== null && val !== '') {
-          this.setBlockTagValue({
-            block_id,
+          this.setEntityTagValue({
+            entity_type,
+            entity_id,
             tag_id: targetTagId,
             instance_id: targetInstanceId,
             property_id: propId,
@@ -1121,48 +1409,42 @@ export class TagRepository {
         }
       }
 
-      // Also migrate any existing properties that were on sourceTag if not overridden by presetValues
       const existingSourceValues = this.db.query<any>(
-        `SELECT property_id, val_json, val_num_min, val_num_max FROM block_tag_values
-         WHERE block_id = ? AND tag_id = ? AND instance_id = ?`,
-        [block_id, sourceTagId, srcInstId]
+        `SELECT property_id, val_json, val_num_min, val_num_max FROM entity_tag_values
+         WHERE entity_type = ? AND entity_id = ? AND tag_id = ? AND instance_id = ?`,
+        [entity_type, entity_id, sourceTagId, srcInstId]
       )
       for (const sv of existingSourceValues) {
         if (!(sv.property_id in presetValues)) {
           this.db.execute(
-            `INSERT OR IGNORE INTO block_tag_values (block_id, tag_id, instance_id, property_id, val_json, val_num_min, val_num_max)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`,
-            [block_id, targetTagId, targetInstanceId, sv.property_id, sv.val_json, sv.val_num_min, sv.val_num_max]
+            `INSERT OR IGNORE INTO entity_tag_values
+               (entity_type, entity_id, tag_id, instance_id, property_id, val_json, val_num_min, val_num_max)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            [entity_type, entity_id, targetTagId, targetInstanceId, sv.property_id, sv.val_json, sv.val_num_min, sv.val_num_max]
           )
         }
       }
       this.db.execute(
-        `DELETE FROM block_tag_values WHERE block_id = ? AND tag_id = ? AND instance_id = ?`,
-        [block_id, sourceTagId, srcInstId]
+        `DELETE FROM entity_tag_values
+         WHERE entity_type = ? AND entity_id = ? AND tag_id = ? AND instance_id = ?`,
+        [entity_type, entity_id, sourceTagId, srcInstId]
       )
     }
 
-    // 4. Clean up sourceTag relations & presets
     this.db.execute(`DELETE FROM tag_relations WHERE source_tag_id = ? OR target_tag_id = ?`, [sourceTagId, sourceTagId])
-    this.db.execute(`UPDATE block_tags SET preset_id = NULL WHERE preset_id IN (SELECT id FROM tag_presets WHERE tag_id = ?)`, [sourceTagId])
+    this.db.execute(
+      `UPDATE entity_tags SET preset_id = NULL WHERE preset_id IN (SELECT id FROM tag_presets WHERE tag_id = ?)`,
+      [sourceTagId]
+    )
     this.db.execute(`DELETE FROM tag_presets WHERE tag_id = ?`, [sourceTagId])
 
-    // 5. Delete sourceTag
     this.db.execute(`DELETE FROM tags WHERE id = ?`, [sourceTagId])
     this.db.execute(`UPDATE tags SET updated_at = ? WHERE id = ?`, [Date.now(), targetTagId])
+    this.notifySchemaChange()
 
     return preset
   }
 
-  /**
-   * Scenario C: Preset -> Tag promotion.
-   * Promotes a preset into an independent first-class Tag:
-   * 1. Creates independent Tag C
-   * 2. Inherits parent tag's property configurations
-   * 3. Batch migrates blocks matching this preset's features to Tag C
-   * 4. Destroys the original preset
-   * 5. Establishes 【形态】 and taxonomy relation with parent tag
-   */
   promotePresetToTag(
     presetId: string,
     options?: { newTagName?: string; newTagIcon?: string; newTagColor?: string }
@@ -1177,7 +1459,6 @@ export class TagRepository {
     const newTagIcon = options?.newTagIcon || preset.icon || parentTag.icon || '🏷️'
     const newTagColor = options?.newTagColor || preset.color || parentTag.color || '#3b82f6'
 
-    // 1. Create independent Tag C
     const newTag = this.createTag({
       id: newTagId,
       name: newTagName,
@@ -1185,70 +1466,74 @@ export class TagRepository {
       color: newTagColor,
     })
 
-    // 2. Inherit parent tag's properties
     const parentProps = this.getTagProperties(parentTag.id)
     for (const prop of parentProps) {
       this.attachPropertyToTag(newTagId, prop.id)
     }
 
-    // 3. Find and upgrade blocks:
     const presetEntries = Object.entries(preset.preset_values || {})
 
-    // 3a. Explicitly bound instances via block_tags.preset_id
-    const boundRows = this.db.query<{ block_id: string; instance_id: string }>(
-      `SELECT block_id, instance_id FROM block_tags WHERE preset_id = ?`,
+    const boundRows = this.db.query<{
+      entity_type: EntityType
+      entity_id: string
+      instance_id: string
+    }>(
+      `SELECT entity_type, entity_id, instance_id FROM entity_tags WHERE preset_id = ?`,
       [presetId]
     )
-    const upgradedBlockIds = new Set<string>()
-    for (const { block_id, instance_id } of boundRows) {
+    const upgradedEntityKeys = new Set<string>()
+    for (const { entity_type, entity_id, instance_id } of boundRows) {
       const srcInstId = instance_id ?? ''
-      upgradedBlockIds.add(block_id)
+      upgradedEntityKeys.add(`${entity_type}:${entity_id}`)
 
       const hasCollision = this.db.queryOne<any>(
-        `SELECT 1 FROM block_tags WHERE block_id = ? AND tag_id = ? AND instance_id = ?`,
-        [block_id, newTagId, srcInstId]
+        `SELECT 1 FROM entity_tags WHERE entity_type = ? AND entity_id = ? AND tag_id = ? AND instance_id = ?`,
+        [entity_type, entity_id, newTagId, srcInstId]
       )
       let targetInstId = srcInstId
       if (hasCollision) {
         targetInstId = `ti_promote_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
         this.db.execute(
-          `INSERT INTO block_tags (block_id, tag_id, instance_id, preset_id, created_at) VALUES (?, ?, ?, NULL, ?)`,
-          [block_id, newTagId, targetInstId, Date.now()]
+          `INSERT INTO entity_tags (entity_type, entity_id, tag_id, instance_id, preset_id, created_at)
+           VALUES (?, ?, ?, ?, NULL, ?)`,
+          [entity_type, entity_id, newTagId, targetInstId, Date.now()]
         )
         this.db.execute(
-          `DELETE FROM block_tags WHERE block_id = ? AND tag_id = ? AND instance_id = ?`,
-          [block_id, parentTag.id, srcInstId]
+          `DELETE FROM entity_tags WHERE entity_type = ? AND entity_id = ? AND tag_id = ? AND instance_id = ?`,
+          [entity_type, entity_id, parentTag.id, srcInstId]
         )
       } else {
         this.db.execute(
-          `UPDATE block_tags SET tag_id = ?, preset_id = NULL WHERE block_id = ? AND tag_id = ? AND instance_id = ?`,
-          [newTagId, block_id, parentTag.id, srcInstId]
+          `UPDATE entity_tags SET tag_id = ?, preset_id = NULL
+           WHERE entity_type = ? AND entity_id = ? AND tag_id = ? AND instance_id = ?`,
+          [newTagId, entity_type, entity_id, parentTag.id, srcInstId]
         )
       }
 
-      // Migrate existing property values on this instance to newTagId
       const existingVals = this.db.query<any>(
-        `SELECT property_id, val_json, val_num_min, val_num_max FROM block_tag_values
-         WHERE block_id = ? AND tag_id = ? AND instance_id = ?`,
-        [block_id, parentTag.id, srcInstId]
+        `SELECT property_id, val_json, val_num_min, val_num_max FROM entity_tag_values
+         WHERE entity_type = ? AND entity_id = ? AND tag_id = ? AND instance_id = ?`,
+        [entity_type, entity_id, parentTag.id, srcInstId]
       )
       for (const ev of existingVals) {
         this.db.execute(
-          `INSERT OR IGNORE INTO block_tag_values (block_id, tag_id, instance_id, property_id, val_json, val_num_min, val_num_max)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          [block_id, newTagId, targetInstId, ev.property_id, ev.val_json, ev.val_num_min, ev.val_num_max]
+          `INSERT OR IGNORE INTO entity_tag_values
+             (entity_type, entity_id, tag_id, instance_id, property_id, val_json, val_num_min, val_num_max)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          [entity_type, entity_id, newTagId, targetInstId, ev.property_id, ev.val_json, ev.val_num_min, ev.val_num_max]
         )
       }
       this.db.execute(
-        `DELETE FROM block_tag_values WHERE block_id = ? AND tag_id = ? AND instance_id = ?`,
-        [block_id, parentTag.id, srcInstId]
+        `DELETE FROM entity_tag_values
+         WHERE entity_type = ? AND entity_id = ? AND tag_id = ? AND instance_id = ?`,
+        [entity_type, entity_id, parentTag.id, srcInstId]
       )
 
-      // Ensure presetEntries are written onto newTagId
       for (const [propId, val] of presetEntries) {
         if (val !== undefined && val !== null && val !== '') {
-          this.setBlockTagValue({
-            block_id,
+          this.setEntityTagValue({
+            entity_type,
+            entity_id,
             tag_id: newTagId,
             instance_id: targetInstId,
             property_id: propId,
@@ -1260,12 +1545,11 @@ export class TagRepository {
       }
     }
 
-    // 3b. Legacy fallback: find blocks matching preset attributes without explicit preset_id
-    let matchingBlockIds: string[] = []
+    let matchingEntities: Array<{ entity_type: EntityType; entity_id: string }> = []
     if (presetEntries.length > 0) {
       let sql = `
-        SELECT DISTINCT bt.block_id FROM block_tags bt
-        WHERE bt.tag_id = ?
+        SELECT DISTINCT et.entity_type, et.entity_id FROM entity_tags et
+        WHERE et.tag_id = ?
       `
       const args: any[] = [parentTag.id]
       for (const [propId, val] of presetEntries) {
@@ -1273,31 +1557,34 @@ export class TagRepository {
         const valStr = JSON.stringify(val)
         const rawStr = String(val)
         sql += ` AND EXISTS (
-          SELECT 1 FROM block_tag_values btv
-          WHERE btv.block_id = bt.block_id AND btv.tag_id = ? AND btv.property_id = ?
-          AND (btv.val_json = ? OR btv.val_json LIKE ?)
+          SELECT 1 FROM entity_tag_values etv
+          WHERE etv.entity_type = et.entity_type AND etv.entity_id = et.entity_id
+            AND etv.tag_id = ? AND etv.property_id = ?
+            AND (etv.val_json = ? OR etv.val_json LIKE ?)
         )`
         args.push(parentTag.id, propId, valStr, `%${rawStr}%`)
       }
-      matchingBlockIds = this.db.query<{ block_id: string }>(sql, args).map((r) => r.block_id)
+      matchingEntities = this.db.query<{ entity_type: EntityType; entity_id: string }>(sql, args)
     } else {
-      const refRows = this.db.query<{ block_id: string }>(
-        `SELECT DISTINCT block_id FROM block_tag_values WHERE val_json LIKE ?`,
+      matchingEntities = this.db.query<{ entity_type: EntityType; entity_id: string }>(
+        `SELECT DISTINCT entity_type, entity_id FROM entity_tag_values WHERE val_json LIKE ?`,
         [`%"preset_id":"${presetId}"%`]
       )
-      matchingBlockIds = refRows.map((r) => r.block_id)
     }
 
-    for (const blockId of matchingBlockIds) {
-      if (upgradedBlockIds.has(blockId)) continue
+    for (const ent of matchingEntities) {
+      const key = `${ent.entity_type}:${ent.entity_id}`
+      if (upgradedEntityKeys.has(key)) continue
       this.db.execute(
-        `INSERT OR IGNORE INTO block_tags (block_id, tag_id, created_at) VALUES (?, ?, ?)`,
-        [blockId, newTagId, Date.now()]
+        `INSERT OR IGNORE INTO entity_tags (entity_type, entity_id, tag_id, instance_id, created_at)
+         VALUES (?, ?, ?, '', ?)`,
+        [ent.entity_type, ent.entity_id, newTagId, Date.now()]
       )
       for (const [propId, val] of presetEntries) {
         if (val !== undefined && val !== null && val !== '') {
-          this.setBlockTagValue({
-            block_id: blockId,
+          this.setEntityTagValue({
+            entity_type: ent.entity_type,
+            entity_id: ent.entity_id,
             tag_id: newTagId,
             property_id: propId,
             val_json: JSON.stringify(val),
@@ -1306,11 +1593,8 @@ export class TagRepository {
       }
     }
 
-    // 4. Destroy the original preset
     this.deleteTagPreset(presetId)
 
-    // 5. Establish relations:
-    // (a) Graph relation: 形态 (branch/form)
     this.createTagRelation({
       id: `rel_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       source_tag_id: parentTag.id,
@@ -1319,10 +1603,10 @@ export class TagRepository {
       inverse_name: '母体',
       is_bidirectional: false,
     })
-    // (b) Taxonomy hierarchy: newTag belongs to parentTag
     this.addParentTag(newTagId, parentTag.id)
 
     this.db.execute(`UPDATE tags SET updated_at = ? WHERE id = ?`, [Date.now(), parentTag.id])
+    this.notifySchemaChange()
     return newTag
   }
 }

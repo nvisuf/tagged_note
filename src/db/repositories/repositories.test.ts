@@ -1193,8 +1193,12 @@ describe('SQLite Repositories Integration', () => {
     const migratedDb = await createSqliteAdapter({ initialData: rawDb.export() })
     rawDb.close()
 
-    const btCols = migratedDb.query<any>('PRAGMA table_info(block_tags);')
-    expect(btCols.some((c: any) => c.name === 'preset_id')).toBe(true)
+    const etCols = migratedDb.query<any>('PRAGMA table_info(entity_tags);')
+    expect(etCols.some((c: any) => c.name === 'preset_id')).toBe(true)
+    const legacyTable = migratedDb.queryOne<any>(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'block_tags';"
+    )
+    expect(legacyTable).toBeNull()
     const migratedTagRepo = new TagRepository(migratedDb)
     expect(migratedTagRepo.getBlockTagInstances('b1')[0].preset_id ?? null).toBeNull()
 

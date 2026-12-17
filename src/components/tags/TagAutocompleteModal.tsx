@@ -109,8 +109,9 @@ export const TagAutocompleteModal: React.FC<TagAutocompleteModalProps> = ({
       ref={panelRef}
       role="dialog"
       aria-label="选择或新建标签"
+      data-tag-popover-portal="true"
       style={{ left: `${left}px`, top: `${top}px`, width: `${MENU_WIDTH}px` }}
-      className="fixed z-50 rounded-lg border border-border bg-popover text-popover-foreground p-3 shadow-lg space-y-2.5"
+      className="fixed z-[70] rounded-lg border border-border bg-popover text-popover-foreground p-3 shadow-lg space-y-2.5"
       onMouseDown={(e) => e.stopPropagation()}
     >
       <div className="flex items-center justify-between border-b border-border pb-2 px-0.5">
