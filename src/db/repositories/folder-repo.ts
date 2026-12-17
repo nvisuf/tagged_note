@@ -69,6 +69,33 @@ export class FolderRepository {
     return this.db.queryOne<Folder>(sql, [id])
   }
 
+  getFolderByRootPath(rootId: string, relativePath: string, includeTrashed = false): Folder | null {
+    const sql = includeTrashed
+      ? `SELECT id, parent_id, root_id, relative_path, fs_file_id, name, icon, color, sort_order, created_at, updated_at, deleted_at
+         FROM folders WHERE root_id = ? AND relative_path = ?`
+      : `SELECT id, parent_id, root_id, relative_path, fs_file_id, name, icon, color, sort_order, created_at, updated_at, deleted_at
+         FROM folders WHERE root_id = ? AND relative_path = ? AND deleted_at IS NULL`
+    return this.db.queryOne<Folder>(sql, [rootId, relativePath])
+  }
+
+  getFolderByFsId(rootId: string, fsFileId: string, includeTrashed = false): Folder | null {
+    const sql = includeTrashed
+      ? `SELECT id, parent_id, root_id, relative_path, fs_file_id, name, icon, color, sort_order, created_at, updated_at, deleted_at
+         FROM folders WHERE root_id = ? AND fs_file_id = ?`
+      : `SELECT id, parent_id, root_id, relative_path, fs_file_id, name, icon, color, sort_order, created_at, updated_at, deleted_at
+         FROM folders WHERE root_id = ? AND fs_file_id = ? AND deleted_at IS NULL`
+    return this.db.queryOne<Folder>(sql, [rootId, fsFileId])
+  }
+
+  listFoldersByRoot(rootId: string, includeTrashed = false): Folder[] {
+    const sql = includeTrashed
+      ? `SELECT id, parent_id, root_id, relative_path, fs_file_id, name, icon, color, sort_order, created_at, updated_at, deleted_at
+         FROM folders WHERE root_id = ? ORDER BY sort_order ASC, name ASC`
+      : `SELECT id, parent_id, root_id, relative_path, fs_file_id, name, icon, color, sort_order, created_at, updated_at, deleted_at
+         FROM folders WHERE root_id = ? AND deleted_at IS NULL ORDER BY sort_order ASC, name ASC`
+    return this.db.query<Folder>(sql, [rootId])
+  }
+
   listFolders(includeTrashed = false): Folder[] {
     const sql = includeTrashed
       ? `SELECT id, parent_id, root_id, relative_path, fs_file_id, name, icon, color, sort_order, created_at, updated_at, deleted_at
@@ -136,33 +163,27 @@ export class FolderRepository {
   }
 
   getDescendantFolderIds(folderId: string): string[] {
-    const visited = new Set<string>([folderId])
-    const descendants: string[] = []
-    const queue: string[] = [folderId]
-
-    while (queue.length > 0) {
-      const current = queue.shift()!
-      const rows = this.db.query<{ id: string }>(
-        `SELECT id FROM folders WHERE parent_id = ? AND deleted_at IS NULL ORDER BY sort_order ASC, name ASC`,
-        [current]
-      )
-      for (const row of rows) {
-        if (!visited.has(row.id)) {
-          visited.add(row.id)
-          descendants.push(row.id)
-          queue.push(row.id)
-        }
-      }
-    }
-
-    return descendants
+    const rows = this.db.query<{ id: string }>(
+      `WITH RECURSIVE descendants(id) AS (
+         SELECT id FROM folders WHERE parent_id = ? AND deleted_at IS NULL
+         UNION
+         SELECT f.id FROM folders f
+         JOIN descendants d ON f.parent_id = d.id
+         WHERE f.deleted_at IS NULL
+       )
+       SELECT id FROM descendants`,
+      [folderId]
+    )
+    return rows.map((r) => r.id)
   }
 
   updateFolder(
     id: string,
-    updates: Partial<Pick<Folder, 'name' | 'icon' | 'color' | 'sort_order' | 'parent_id' | 'relative_path'>>
+    updates: Partial<
+      Pick<Folder, 'name' | 'icon' | 'color' | 'sort_order' | 'parent_id' | 'relative_path' | 'fs_file_id' | 'deleted_at'>
+    >
   ): Folder | null {
-    const existing = this.getFolder(id)
+    const existing = this.getFolder(id, true)
     if (!existing) return null
 
     if (updates.parent_id !== undefined && updates.parent_id !== null) {
@@ -184,11 +205,13 @@ export class FolderRepository {
       sort_order: updates.sort_order ?? existing.sort_order,
       parent_id: updates.parent_id !== undefined ? updates.parent_id : existing.parent_id,
       relative_path: updates.relative_path !== undefined ? updates.relative_path : existing.relative_path,
+      fs_file_id: updates.fs_file_id !== undefined ? updates.fs_file_id : existing.fs_file_id,
+      deleted_at: updates.deleted_at !== undefined ? updates.deleted_at : existing.deleted_at,
       updated_at: now,
     }
 
     this.db.execute(
-      `UPDATE folders SET name = ?, icon = ?, color = ?, sort_order = ?, parent_id = ?, relative_path = ?, updated_at = ?
+      `UPDATE folders SET name = ?, icon = ?, color = ?, sort_order = ?, parent_id = ?, relative_path = ?, fs_file_id = ?, deleted_at = ?, updated_at = ?
        WHERE id = ?`,
       [
         next.name,
@@ -197,6 +220,8 @@ export class FolderRepository {
         next.sort_order,
         next.parent_id ?? null,
         next.relative_path ?? null,
+        next.fs_file_id ?? null,
+        next.deleted_at ?? null,
         now,
         id,
       ]

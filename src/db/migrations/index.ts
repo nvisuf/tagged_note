@@ -1,4 +1,16 @@
-import type { Database } from 'sql.js'
+export interface MigrationStatementHandle {
+  bind(params?: any[]): boolean | void
+  step(): boolean
+  run(params?: any[]): void
+  free(): boolean | void
+}
+
+export interface MigrationSqliteHandle {
+  exec(sql: string): Array<{ columns: string[]; values: any[][] }>
+  run(sql: string): void
+  prepare(sql: string): MigrationStatementHandle
+  export?(): Uint8Array
+}
 
 export const LATEST_SCHEMA_VERSION = 1
 export const DEFAULT_STORAGE_ROOT_ID = 'root_local_managed'
@@ -15,20 +27,20 @@ export interface MigrationResult {
   migrated: boolean
 }
 
-function getUserVersion(db: Database): number {
+function getUserVersion(db: MigrationSqliteHandle): number {
   const res = db.exec('PRAGMA user_version;')
   if (res.length === 0 || res[0].values.length === 0) return 0
   return Number(res[0].values[0][0]) || 0
 }
 
-function hasAnyUserTables(db: Database): boolean {
+function hasAnyUserTables(db: MigrationSqliteHandle): boolean {
   const res = db.exec(
     "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' LIMIT 1;"
   )
   return res.length > 0 && res[0].values.length > 0
 }
 
-function tableExists(db: Database, tableName: string): boolean {
+function tableExists(db: MigrationSqliteHandle, tableName: string): boolean {
   const stmt = db.prepare(
     "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1;"
   )
@@ -40,21 +52,21 @@ function tableExists(db: Database, tableName: string): boolean {
   }
 }
 
-function getTableColumns(db: Database, tableName: string): Set<string> {
+function getTableColumns(db: MigrationSqliteHandle, tableName: string): Set<string> {
   if (!tableExists(db, tableName)) return new Set()
   const res = db.exec(`PRAGMA table_info(${tableName});`)
   if (res.length === 0) return new Set()
   return new Set(res[0].values.map((row: any[]) => String(row[1])))
 }
 
-function ensureColumn(db: Database, tableName: string, columnName: string, definitionSql: string): void {
+function ensureColumn(db: MigrationSqliteHandle, tableName: string, columnName: string, definitionSql: string): void {
   const cols = getTableColumns(db, tableName)
   if (!cols.has(columnName)) {
     db.run(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${definitionSql};`)
   }
 }
 
-function ensureDefaultStorageRoot(db: Database): void {
+function ensureDefaultStorageRoot(db: MigrationSqliteHandle): void {
   const now = Date.now()
   const stmt = db.prepare(
     `INSERT OR IGNORE INTO storage_roots (id, name, root_type, volume_marker, last_mount_path, is_online, last_seen_at)
@@ -67,7 +79,7 @@ function ensureDefaultStorageRoot(db: Database): void {
   }
 }
 
-function verifyForeignKeys(db: Database): void {
+function verifyForeignKeys(db: MigrationSqliteHandle): void {
   const fkCheck = db.exec('PRAGMA foreign_key_check;')
   if (fkCheck.length > 0 && fkCheck[0].values.length > 0) {
     const first = fkCheck[0].values[0]
@@ -82,7 +94,7 @@ function verifyForeignKeys(db: Database): void {
  * tag_presets with preset_values_json, missing deleted_at/aliases columns,
  * and partial test DBs missing base tables).
  */
-function normalizeLegacyV0Schema(db: Database): void {
+function normalizeLegacyV0Schema(db: MigrationSqliteHandle): void {
   // Ensure base tables exist for partial legacy DBs
   db.run(`
     CREATE TABLE IF NOT EXISTS documents (
@@ -284,7 +296,7 @@ function normalizeLegacyV0Schema(db: Database): void {
  * - Drops legacy block_tags & block_tag_values
  * - Seeds root_local_managed storage root
  */
-function migrateV0ToV1(db: Database): void {
+function migrateV0ToV1(db: MigrationSqliteHandle): void {
   normalizeLegacyV0Schema(db)
 
   // 1. Create v1 tables, indexes, and polymorphic cleanup triggers
@@ -492,7 +504,7 @@ function migrateV0ToV1(db: Database): void {
  * Runs PRAGMA user_version-based schema initialization or lossless sequential migrations.
  */
 export async function runDatabaseMigrations(
-  db: Database,
+  db: MigrationSqliteHandle,
   schemaSql: string,
   onBeforeMigrate?: BeforeMigrateCallback
 ): Promise<MigrationResult> {
@@ -544,8 +556,8 @@ export async function runDatabaseMigrations(
   }
 
   // Existing v0 database -> backup before migrating, then run atomic migration
-  const backupData = db.export()
-  if (onBeforeMigrate) {
+  if (onBeforeMigrate && db.export) {
+    const backupData = db.export()
     await onBeforeMigrate(backupData, currentVersion, LATEST_SCHEMA_VERSION)
   }
 

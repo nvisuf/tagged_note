@@ -3,7 +3,8 @@ import { useAppStore } from '../store/useAppStore'
 import { Card } from '@/components/ui'
 import type { Tag, TagProperty, Property, TagRelation, TagPreset, PropertyType, PropertyOptionsConfig } from '../types/domain'
 import type { TagRepository } from '../db/repositories/tag-repo'
-import type { EffectiveTagProperty, TagSchemaCache } from '../services/tag-schema-cache'
+import type { MaybeAsyncRepo } from '../db/rpc-client'
+import type { EffectiveTagProperty, TagSchemaCacheReader } from '../services/tag-schema-cache'
 import {
   TagSidebarList,
   TagDetailHeader,
@@ -15,8 +16,8 @@ import {
 } from './tag-manager'
 
 interface TagManagerViewProps {
-  tagRepo: TagRepository
-  tagSchemaCache?: TagSchemaCache
+  tagRepo: MaybeAsyncRepo<TagRepository>
+  tagSchemaCache?: TagSchemaCacheReader
   onSelectTagForQuery?: (tagId: string) => void
 }
 
@@ -38,12 +39,16 @@ export const TagManagerView: React.FC<TagManagerViewProps> = ({ tagRepo, tagSche
   const [isMergeModalOpen, setIsMergeModalOpen] = useState(false)
   const [isDemoteModalOpen, setIsDemoteModalOpen] = useState(false)
 
-  const reloadAllProperties = () => {
-    setAllProperties(tagRepo.listAllProperties())
+  const reloadAllProperties = async () => {
+    setAllProperties(await tagRepo.listAllProperties())
   }
 
-  const reloadTags = () => {
-    const list = tagRepo.listTags()
+  const reloadTags = async () => {
+    const [list, allProps, allPresetsList] = await Promise.all([
+      Promise.resolve(tagRepo.listTags()),
+      Promise.resolve(tagRepo.listAllProperties()),
+      Promise.resolve(tagRepo.listAllPresets()),
+    ])
     setTags(list)
     useAppStore.getState().setTags(list)
     const storeSelected = useAppStore.getState().selectedTagId
@@ -52,20 +57,29 @@ export const TagManagerView: React.FC<TagManagerViewProps> = ({ tagRepo, tagSche
     } else if (!selectedTagId && list.length > 0) {
       setSelectedTagId(list[0].id)
     }
-    reloadAllProperties()
-    setAllPresets(tagRepo.listAllPresets())
+    setAllProperties(allProps)
+    setAllPresets(allPresetsList)
   }
 
-  const computeInheritedProperties = (tagId: string, ownProps: TagProperty[]): EffectiveTagProperty[] => {
+  const computeInheritedProperties = async (
+    tagId: string,
+    ownProps: TagProperty[]
+  ): Promise<EffectiveTagProperty[]> => {
     if (tagSchemaCache) {
       return tagSchemaCache.getEffectiveProperties(tagId).filter((p) => p.inheritedFromTagId !== null)
     }
     const seenIds = new Set(ownProps.map((p) => p.id))
-    const currentTags = tagRepo.listTags()
+    const [currentTags, ancIds] = await Promise.all([
+      Promise.resolve(tagRepo.listTags()),
+      Promise.resolve(tagRepo.getAncestorTagIds(tagId)),
+    ])
     const tagNameMap = new Map(currentTags.map((t) => [t.id, t.name]))
+    const ancPropsList = await Promise.all(
+      ancIds.map((ancId) => Promise.resolve(tagRepo.getTagProperties(ancId)))
+    )
     const result: EffectiveTagProperty[] = []
-    for (const ancId of tagRepo.getAncestorTagIds(tagId)) {
-      for (const prop of tagRepo.getTagProperties(ancId)) {
+    ancIds.forEach((ancId, idx) => {
+      for (const prop of ancPropsList[idx]) {
         if (!seenIds.has(prop.id)) {
           seenIds.add(prop.id)
           result.push({
@@ -76,24 +90,31 @@ export const TagManagerView: React.FC<TagManagerViewProps> = ({ tagRepo, tagSche
           })
         }
       }
-    }
+    })
     return result
   }
 
-  const reloadSelectedTagDetails = (tagId: string) => {
-    const ownProps = tagRepo.getTagProperties(tagId)
+  const reloadSelectedTagDetails = async (tagId: string) => {
+    const [ownProps, rels, tagPresets, allPresetsList, pTags, cTags] = await Promise.all([
+      Promise.resolve(tagRepo.getTagProperties(tagId)),
+      Promise.resolve(tagRepo.getTagRelations(tagId)),
+      Promise.resolve(tagRepo.getTagPresets(tagId)),
+      Promise.resolve(tagRepo.listAllPresets()),
+      Promise.resolve(tagRepo.getParentTags(tagId)),
+      Promise.resolve(tagRepo.getChildTags(tagId)),
+    ])
     setProperties(ownProps)
-    setInheritedProperties(computeInheritedProperties(tagId, ownProps))
-    setRelations(tagRepo.getTagRelations(tagId))
-    setPresets(tagRepo.getTagPresets(tagId))
-    setAllPresets(tagRepo.listAllPresets())
-    setParentTags(tagRepo.getParentTags(tagId))
-    setChildTags(tagRepo.getChildTags(tagId))
-    reloadAllProperties()
+    setInheritedProperties(await computeInheritedProperties(tagId, ownProps))
+    setRelations(rels)
+    setPresets(tagPresets)
+    setAllPresets(allPresetsList)
+    setParentTags(pTags)
+    setChildTags(cTags)
+    await reloadAllProperties()
   }
 
   useEffect(() => {
-    reloadTags()
+    void reloadTags()
   }, [])
 
   useEffect(() => {
@@ -104,27 +125,27 @@ export const TagManagerView: React.FC<TagManagerViewProps> = ({ tagRepo, tagSche
 
   useEffect(() => {
     if (selectedTagId) {
-      reloadSelectedTagDetails(selectedTagId)
+      void reloadSelectedTagDetails(selectedTagId)
     }
   }, [selectedTagId])
 
   const selectedTag = tags.find((t) => t.id === selectedTagId)
 
   // Handlers: Tag Creation & Deletion
-  const handleCreateTag = (name: string, icon: string) => {
+  const handleCreateTag = async (name: string, icon: string) => {
     const id = `tag_${Date.now().toString(36)}`
-    tagRepo.createTag({
+    await tagRepo.createTag({
       id,
       name,
       icon,
     })
-    reloadTags()
+    await reloadTags()
     setSelectedTagId(id)
   }
 
-  const handleDeleteTag = (id: string) => {
-    tagRepo.trashTag(id)
-    const remaining = tagRepo.listTags()
+  const handleDeleteTag = async (id: string) => {
+    await tagRepo.trashTag(id)
+    const remaining = await tagRepo.listTags()
     setTags(remaining)
     useAppStore.getState().setTags(remaining)
     if (selectedTagId === id) {
@@ -133,58 +154,58 @@ export const TagManagerView: React.FC<TagManagerViewProps> = ({ tagRepo, tagSche
   }
 
   // Handlers: Hierarchy (Parent & Child tags)
-  const handleAddParentTag = (parentId: string) => {
+  const handleAddParentTag = async (parentId: string) => {
     if (!selectedTagId) return
     try {
-      tagRepo.addParentTag(selectedTagId, parentId)
-      reloadSelectedTagDetails(selectedTagId)
+      await tagRepo.addParentTag(selectedTagId, parentId)
+      await reloadSelectedTagDetails(selectedTagId)
     } catch (err: any) {
       alert(err.message || '添加父标签失败')
     }
   }
 
-  const handleRemoveParentTag = (parentId: string) => {
+  const handleRemoveParentTag = async (parentId: string) => {
     if (!selectedTagId) return
-    tagRepo.removeParentTag(selectedTagId, parentId)
-    reloadSelectedTagDetails(selectedTagId)
+    await tagRepo.removeParentTag(selectedTagId, parentId)
+    await reloadSelectedTagDetails(selectedTagId)
   }
 
   // Handlers: Dynamic Evolution (Merge & Demote & Promote)
-  const handleConfirmMerge = (targetTagId: string) => {
+  const handleConfirmMerge = async (targetTagId: string) => {
     if (!selectedTagId || !targetTagId) return
     try {
-      tagRepo.mergeTags(selectedTagId, targetTagId)
+      await tagRepo.mergeTags(selectedTagId, targetTagId)
       setIsMergeModalOpen(false)
-      reloadTags()
+      await reloadTags()
       setSelectedTagId(targetTagId)
     } catch (err: any) {
       alert(err.message || '合并标签失败')
     }
   }
 
-  const handleConfirmDemote = (parentTagId: string, presetName: string) => {
+  const handleConfirmDemote = async (parentTagId: string, presetName: string) => {
     if (!selectedTagId || !parentTagId) return
     try {
-      tagRepo.demoteTagToPreset(selectedTagId, parentTagId, {
+      await tagRepo.demoteTagToPreset(selectedTagId, parentTagId, {
         preset_name: presetName.trim() || undefined,
       })
       setIsDemoteModalOpen(false)
-      reloadTags()
+      await reloadTags()
       setSelectedTagId(parentTagId)
     } catch (err: any) {
       alert(err.message || '降级收编失败')
     }
   }
 
-  const handlePromotePreset = (presetId: string) => {
+  const handlePromotePreset = async (presetId: string) => {
     try {
       const p = presets.find((x) => x.id === presetId)
       const confirmed = window.confirm(
         `确定将快捷预设【${p?.name || presetId}】提拔为独立的顶级实体标签吗？\n\n提拔后将：\n1. 创建独立标签并继承当前属性配置；\n2. 批量将命中此预设特征的段落标签升级为新标签；\n3. 销毁当前预设并在两标签间建立【形态】关联网络。`
       )
       if (!confirmed) return
-      const newTag = tagRepo.promotePresetToTag(presetId)
-      reloadTags()
+      const newTag = await tagRepo.promotePresetToTag(presetId)
+      await reloadTags()
       setSelectedTagId(newTag.id)
     } catch (err: any) {
       alert(err.message || '提拔预设失败')
@@ -192,64 +213,64 @@ export const TagManagerView: React.FC<TagManagerViewProps> = ({ tagRepo, tagSche
   }
 
   // Handlers: Property Management
-  const handleAttachProperty = (propertyId: string) => {
+  const handleAttachProperty = async (propertyId: string) => {
     if (!selectedTagId || !propertyId) return
-    tagRepo.attachPropertyToTag(selectedTagId, propertyId)
-    reloadSelectedTagDetails(selectedTagId)
-    reloadAllProperties()
+    await tagRepo.attachPropertyToTag(selectedTagId, propertyId)
+    await reloadSelectedTagDetails(selectedTagId)
+    await reloadAllProperties()
   }
 
-  const handleDetachProperty = (propertyId: string) => {
+  const handleDetachProperty = async (propertyId: string) => {
     if (!selectedTagId) return
-    tagRepo.detachPropertyFromTag(selectedTagId, propertyId)
-    reloadSelectedTagDetails(selectedTagId)
-    reloadAllProperties()
+    await tagRepo.detachPropertyFromTag(selectedTagId, propertyId)
+    await reloadSelectedTagDetails(selectedTagId)
+    await reloadAllProperties()
   }
 
-  const handleDeleteUnattachedProperty = (propertyId: string) => {
+  const handleDeleteUnattachedProperty = async (propertyId: string) => {
     if (!propertyId) return
-    tagRepo.trashProperty(propertyId)
-    if (selectedTagId) reloadSelectedTagDetails(selectedTagId)
-    reloadAllProperties()
+    await tagRepo.trashProperty(propertyId)
+    if (selectedTagId) await reloadSelectedTagDetails(selectedTagId)
+    await reloadAllProperties()
   }
 
-  const handleAddProperty = (name: string, type: PropertyType, optionsConfig?: PropertyOptionsConfig) => {
+  const handleAddProperty = async (name: string, type: PropertyType, optionsConfig?: PropertyOptionsConfig) => {
     if (!selectedTagId) return
     const id = `prop_${Date.now().toString(36)}`
-    tagRepo.addTagProperty({
+    await tagRepo.addTagProperty({
       id,
       tag_id: selectedTagId,
       name,
       type,
       options_json: optionsConfig ? JSON.stringify(optionsConfig) : undefined,
     })
-    reloadSelectedTagDetails(selectedTagId)
-    reloadAllProperties()
+    await reloadSelectedTagDetails(selectedTagId)
+    await reloadAllProperties()
   }
 
-  const handleUpdateProperty = (
+  const handleUpdateProperty = async (
     propertyId: string,
     name: string,
     type: PropertyType,
     optionsConfig?: PropertyOptionsConfig
   ) => {
-    tagRepo.updateTagProperty(propertyId, {
+    await tagRepo.updateTagProperty(propertyId, {
       name,
       type,
       options_json: optionsConfig ? JSON.stringify(optionsConfig) : undefined,
     })
-    if (selectedTagId) reloadSelectedTagDetails(selectedTagId)
-    reloadAllProperties()
+    if (selectedTagId) await reloadSelectedTagDetails(selectedTagId)
+    await reloadAllProperties()
   }
 
-  const handleDeleteProperty = (propertyId: string) => {
-    tagRepo.trashProperty(propertyId)
-    if (selectedTagId) reloadSelectedTagDetails(selectedTagId)
-    reloadAllProperties()
+  const handleDeleteProperty = async (propertyId: string) => {
+    await tagRepo.trashProperty(propertyId)
+    if (selectedTagId) await reloadSelectedTagDetails(selectedTagId)
+    await reloadAllProperties()
   }
 
   // Handlers: Presets (Shortcuts)
-  const handleSavePreset = (data: {
+  const handleSavePreset = async (data: {
     id?: string
     name: string
     icon: string
@@ -258,14 +279,14 @@ export const TagManagerView: React.FC<TagManagerViewProps> = ({ tagRepo, tagSche
   }) => {
     if (!selectedTagId) return
     if (data.id) {
-      tagRepo.updateTagPreset(data.id, {
+      await tagRepo.updateTagPreset(data.id, {
         name: data.name,
         icon: data.icon,
         color: data.color,
         preset_values: data.preset_values,
       })
     } else {
-      tagRepo.createTagPreset({
+      await tagRepo.createTagPreset({
         tag_id: selectedTagId,
         name: data.name,
         icon: data.icon,
@@ -273,16 +294,16 @@ export const TagManagerView: React.FC<TagManagerViewProps> = ({ tagRepo, tagSche
         preset_values: data.preset_values,
       })
     }
-    reloadSelectedTagDetails(selectedTagId)
+    await reloadSelectedTagDetails(selectedTagId)
   }
 
-  const handleDeletePreset = (presetId: string) => {
-    tagRepo.trashTagPreset(presetId)
-    if (selectedTagId) reloadSelectedTagDetails(selectedTagId)
+  const handleDeletePreset = async (presetId: string) => {
+    await tagRepo.trashTagPreset(presetId)
+    if (selectedTagId) await reloadSelectedTagDetails(selectedTagId)
   }
 
   // Handlers: Relations
-  const handleAddRelation = (data: {
+  const handleAddRelation = async (data: {
     name: string
     inverseName?: string
     targetTagId: string
@@ -290,7 +311,7 @@ export const TagManagerView: React.FC<TagManagerViewProps> = ({ tagRepo, tagSche
   }) => {
     if (!selectedTagId) return
     const id = `rel_${Date.now().toString(36)}`
-    tagRepo.createTagRelation({
+    await tagRepo.createTagRelation({
       id,
       source_tag_id: selectedTagId,
       relation_name: data.name,
@@ -298,12 +319,12 @@ export const TagManagerView: React.FC<TagManagerViewProps> = ({ tagRepo, tagSche
       inverse_name: data.inverseName,
       is_bidirectional: data.isBidirectional,
     })
-    reloadSelectedTagDetails(selectedTagId)
+    await reloadSelectedTagDetails(selectedTagId)
   }
 
-  const handleDeleteRelation = (relationId: string) => {
-    tagRepo.deleteTagRelation(relationId)
-    if (selectedTagId) reloadSelectedTagDetails(selectedTagId)
+  const handleDeleteRelation = async (relationId: string) => {
+    await tagRepo.deleteTagRelation(relationId)
+    if (selectedTagId) await reloadSelectedTagDetails(selectedTagId)
   }
 
   return (

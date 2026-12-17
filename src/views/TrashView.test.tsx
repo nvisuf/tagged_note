@@ -1,4 +1,4 @@
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { TrashView } from './TrashView'
 import { createSqliteAdapter } from '../db/sqlite-adapter'
@@ -37,18 +37,19 @@ describe('TrashView Integration', () => {
     tagRepo.trashTagPreset('preset_trashed')
   })
 
-  it('renders trashed documents, tags, properties and presets list', () => {
+  it('renders trashed documents, tags, properties and presets list', async () => {
     render(<TrashView docRepo={docRepo} tagRepo={tagRepo} />)
 
-    expect(screen.getByText('被删除的备忘录')).toBeDefined()
+    expect(await screen.findByText('被删除的备忘录')).toBeDefined()
     expect(screen.getByText('被删除的标签')).toBeDefined()
     expect(screen.getByText('被删除的属性')).toBeDefined()
     expect(screen.getByText('被删除的快捷标签')).toBeDefined()
     expect(screen.getByText(/共 4 项/i)).toBeDefined()
   })
 
-  it('filters by tabs (documents / tags / properties / presets / all)', () => {
+  it('filters by tabs (documents / tags / properties / presets / all)', async () => {
     render(<TrashView docRepo={docRepo} tagRepo={tagRepo} />)
+    await screen.findByText('被删除的备忘录')
 
     // Switch to Documents tab
     fireEvent.click(screen.getByTestId('tab-documents'))
@@ -86,7 +87,7 @@ describe('TrashView Integration', () => {
     expect(screen.getByText('被删除的快捷标签')).toBeDefined()
   })
 
-  it('restores a trashed document and notifies callback', () => {
+  it('restores a trashed document and notifies callback', async () => {
     const onRestoreDoc = vi.fn()
     render(
       <TrashView
@@ -96,26 +97,30 @@ describe('TrashView Integration', () => {
       />
     )
 
-    const restoreBtn = screen.getByTestId('restore-doc-doc_trashed')
+    const restoreBtn = await screen.findByTestId('restore-doc-doc_trashed')
     fireEvent.click(restoreBtn)
 
-    expect(onRestoreDoc).toHaveBeenCalledWith('doc_trashed')
-    expect(docRepo.getDocument('doc_trashed')).toBeDefined()
-    expect(docRepo.listTrashedDocuments().length).toBe(0)
-    expect(screen.queryByText('被删除的备忘录')).toBeNull()
+    await waitFor(() => {
+      expect(onRestoreDoc).toHaveBeenCalledWith('doc_trashed')
+      expect(docRepo.getDocument('doc_trashed')).toBeDefined()
+      expect(docRepo.listTrashedDocuments().length).toBe(0)
+      expect(screen.queryByText('被删除的备忘录')).toBeNull()
+    })
   })
 
-  it('permanently deletes a trashed document', () => {
+  it('permanently deletes a trashed document', async () => {
     render(<TrashView docRepo={docRepo} tagRepo={tagRepo} />)
 
-    const permDeleteBtn = screen.getByTestId('perm-delete-doc-doc_trashed')
+    const permDeleteBtn = await screen.findByTestId('perm-delete-doc-doc_trashed')
     fireEvent.click(permDeleteBtn)
 
-    expect(docRepo.getDocument('doc_trashed', true)).toBeNull()
-    expect(screen.queryByText('被删除的备忘录')).toBeNull()
+    await waitFor(() => {
+      expect(docRepo.getDocument('doc_trashed', true)).toBeNull()
+      expect(screen.queryByText('被删除的备忘录')).toBeNull()
+    })
   })
 
-  it('restores a trashed tag and notifies callback', () => {
+  it('restores a trashed tag and notifies callback', async () => {
     const onRestoreTag = vi.fn()
     render(
       <TrashView
@@ -125,26 +130,30 @@ describe('TrashView Integration', () => {
       />
     )
 
-    const restoreBtn = screen.getByTestId('restore-tag-tag_trashed')
+    const restoreBtn = await screen.findByTestId('restore-tag-tag_trashed')
     fireEvent.click(restoreBtn)
 
-    expect(onRestoreTag).toHaveBeenCalledWith('tag_trashed')
-    expect(tagRepo.getTag('tag_trashed')).toBeDefined()
-    expect(tagRepo.listTrashedTags().length).toBe(0)
-    expect(screen.queryByText('被删除的标签')).toBeNull()
+    await waitFor(() => {
+      expect(onRestoreTag).toHaveBeenCalledWith('tag_trashed')
+      expect(tagRepo.getTag('tag_trashed')).toBeDefined()
+      expect(tagRepo.listTrashedTags().length).toBe(0)
+      expect(screen.queryByText('被删除的标签')).toBeNull()
+    })
   })
 
-  it('permanently deletes a trashed tag', () => {
+  it('permanently deletes a trashed tag', async () => {
     render(<TrashView docRepo={docRepo} tagRepo={tagRepo} />)
 
-    const permDeleteBtn = screen.getByTestId('perm-delete-tag-tag_trashed')
+    const permDeleteBtn = await screen.findByTestId('perm-delete-tag-tag_trashed')
     fireEvent.click(permDeleteBtn)
 
-    expect(tagRepo.getTag('tag_trashed', true)).toBeNull()
-    expect(screen.queryByText('被删除的标签')).toBeNull()
+    await waitFor(() => {
+      expect(tagRepo.getTag('tag_trashed', true)).toBeNull()
+      expect(screen.queryByText('被删除的标签')).toBeNull()
+    })
   })
 
-  it('restores a trashed property and notifies callback', () => {
+  it('restores a trashed property and notifies callback', async () => {
     const onRestoreProp = vi.fn()
     render(
       <TrashView
@@ -154,26 +163,30 @@ describe('TrashView Integration', () => {
       />
     )
 
-    const restoreBtn = screen.getByTestId('restore-prop-prop_trashed')
+    const restoreBtn = await screen.findByTestId('restore-prop-prop_trashed')
     fireEvent.click(restoreBtn)
 
-    expect(onRestoreProp).toHaveBeenCalledWith('prop_trashed')
-    expect(tagRepo.getProperty('prop_trashed')).toBeDefined()
-    expect(tagRepo.listTrashedProperties().length).toBe(0)
-    expect(screen.queryByText('被删除的属性')).toBeNull()
+    await waitFor(() => {
+      expect(onRestoreProp).toHaveBeenCalledWith('prop_trashed')
+      expect(tagRepo.getProperty('prop_trashed')).toBeDefined()
+      expect(tagRepo.listTrashedProperties().length).toBe(0)
+      expect(screen.queryByText('被删除的属性')).toBeNull()
+    })
   })
 
-  it('permanently deletes a trashed property', () => {
+  it('permanently deletes a trashed property', async () => {
     render(<TrashView docRepo={docRepo} tagRepo={tagRepo} />)
 
-    const permDeleteBtn = screen.getByTestId('perm-delete-prop-prop_trashed')
+    const permDeleteBtn = await screen.findByTestId('perm-delete-prop-prop_trashed')
     fireEvent.click(permDeleteBtn)
 
-    expect(tagRepo.getProperty('prop_trashed', true)).toBeNull()
-    expect(screen.queryByText('被删除的属性')).toBeNull()
+    await waitFor(() => {
+      expect(tagRepo.getProperty('prop_trashed', true)).toBeNull()
+      expect(screen.queryByText('被删除的属性')).toBeNull()
+    })
   })
 
-  it('restores a trashed preset and notifies callback', () => {
+  it('restores a trashed preset and notifies callback', async () => {
     const onRestorePreset = vi.fn()
     render(
       <TrashView
@@ -183,39 +196,45 @@ describe('TrashView Integration', () => {
       />
     )
 
-    const restoreBtn = screen.getByTestId('restore-preset-preset_trashed')
+    const restoreBtn = await screen.findByTestId('restore-preset-preset_trashed')
     fireEvent.click(restoreBtn)
 
-    expect(onRestorePreset).toHaveBeenCalledWith('preset_trashed')
-    expect(tagRepo.getPreset('preset_trashed')).toBeDefined()
-    expect(tagRepo.listTrashedPresets().length).toBe(0)
-    expect(screen.queryByText('被删除的快捷标签')).toBeNull()
+    await waitFor(() => {
+      expect(onRestorePreset).toHaveBeenCalledWith('preset_trashed')
+      expect(tagRepo.getPreset('preset_trashed')).toBeDefined()
+      expect(tagRepo.listTrashedPresets().length).toBe(0)
+      expect(screen.queryByText('被删除的快捷标签')).toBeNull()
+    })
   })
 
-  it('permanently deletes a trashed preset', () => {
+  it('permanently deletes a trashed preset', async () => {
     render(<TrashView docRepo={docRepo} tagRepo={tagRepo} />)
 
-    const permDeleteBtn = screen.getByTestId('perm-delete-preset-preset_trashed')
+    const permDeleteBtn = await screen.findByTestId('perm-delete-preset-preset_trashed')
     fireEvent.click(permDeleteBtn)
 
-    expect(tagRepo.getPreset('preset_trashed', true)).toBeNull()
-    expect(screen.queryByText('被删除的快捷标签')).toBeNull()
+    await waitFor(() => {
+      expect(tagRepo.getPreset('preset_trashed', true)).toBeNull()
+      expect(screen.queryByText('被删除的快捷标签')).toBeNull()
+    })
   })
 
-  it('clears all trash items permanently', () => {
+  it('clears all trash items permanently', async () => {
     render(<TrashView docRepo={docRepo} tagRepo={tagRepo} />)
 
-    const clearBtn = screen.getByTestId('clear-trash-btn')
+    const clearBtn = await screen.findByTestId('clear-trash-btn')
     fireEvent.click(clearBtn)
 
     const confirmBtn = screen.getByTestId('confirm-clear-trash-btn')
     fireEvent.click(confirmBtn)
 
-    expect(docRepo.listTrashedDocuments().length).toBe(0)
-    expect(tagRepo.listTrashedTags().length).toBe(0)
-    expect(tagRepo.listTrashedProperties().length).toBe(0)
-    expect(tagRepo.listTrashedPresets().length).toBe(0)
-    expect(screen.getByText('回收站是空的')).toBeDefined()
+    await waitFor(() => {
+      expect(docRepo.listTrashedDocuments().length).toBe(0)
+      expect(tagRepo.listTrashedTags().length).toBe(0)
+      expect(tagRepo.listTrashedProperties().length).toBe(0)
+      expect(tagRepo.listTrashedPresets().length).toBe(0)
+      expect(screen.getByText('回收站是空的')).toBeDefined()
+    })
   })
 
   it('reproduces page refresh after trashing and attempts to clear trash', async () => {
@@ -230,7 +249,7 @@ describe('TrashView Integration', () => {
     // 3. Render TrashView with reloaded repos
     render(<TrashView docRepo={newDocRepo} tagRepo={newTagRepo} />)
 
-    expect(screen.getByText('被删除的备忘录')).toBeDefined()
+    expect(await screen.findByText('被删除的备忘录')).toBeDefined()
     expect(screen.getByText(/共 4 项/i)).toBeDefined()
 
     // 4. Click clear trash
@@ -241,10 +260,12 @@ describe('TrashView Integration', () => {
     fireEvent.click(confirmBtn)
 
     // Check if cleared
-    expect(newDocRepo.listTrashedDocuments().length).toBe(0)
-    expect(newTagRepo.listTrashedTags().length).toBe(0)
-    expect(newTagRepo.listTrashedProperties().length).toBe(0)
-    expect(newTagRepo.listTrashedPresets().length).toBe(0)
+    await waitFor(() => {
+      expect(newDocRepo.listTrashedDocuments().length).toBe(0)
+      expect(newTagRepo.listTrashedTags().length).toBe(0)
+      expect(newTagRepo.listTrashedProperties().length).toBe(0)
+      expect(newTagRepo.listTrashedPresets().length).toBe(0)
+    })
   })
 
   it('tests clearing trash with realistic seeded data (tag_vergil, blocks, relations, etc.)', async () => {
@@ -289,15 +310,17 @@ describe('TrashView Integration', () => {
     render(<TrashView docRepo={reloadedDocRepo} tagRepo={reloadedTagRepo} />)
 
     // Try to clear trash
-    const clearBtn = screen.getByTestId('clear-trash-btn')
+    const clearBtn = await screen.findByTestId('clear-trash-btn')
     fireEvent.click(clearBtn)
     const confirmBtn = screen.getByTestId('confirm-clear-trash-btn')
     fireEvent.click(confirmBtn)
 
-    expect(reloadedDocRepo.listTrashedDocuments().length).toBe(0)
-    expect(reloadedTagRepo.listTrashedTags().length).toBe(0)
-    expect(reloadedTagRepo.listTrashedProperties().length).toBe(0)
-    expect(reloadedTagRepo.listTrashedPresets().length).toBe(0)
+    await waitFor(() => {
+      expect(reloadedDocRepo.listTrashedDocuments().length).toBe(0)
+      expect(reloadedTagRepo.listTrashedTags().length).toBe(0)
+      expect(reloadedTagRepo.listTrashedProperties().length).toBe(0)
+      expect(reloadedTagRepo.listTrashedPresets().length).toBe(0)
+    })
   })
 
   it('safely handles page reload when all documents including doc_welcome are in trash', async () => {
@@ -351,10 +374,12 @@ describe('TrashView Integration', () => {
     const reloadedTagRepo = new TagRepository(reloadedDb)
 
     render(<TrashView docRepo={reloadedDocRepo} tagRepo={reloadedTagRepo} />)
-    fireEvent.click(screen.getByTestId('clear-trash-btn'))
+    fireEvent.click(await screen.findByTestId('clear-trash-btn'))
     fireEvent.click(screen.getByTestId('confirm-clear-trash-btn'))
 
-    expect(reloadedTagRepo.listTrashedTags().length).toBe(0)
+    await waitFor(() => {
+      expect(reloadedTagRepo.listTrashedTags().length).toBe(0)
+    })
   })
 
   it('tests trashing and clearing ONLY tag_vergil after reload', async () => {
@@ -384,10 +409,12 @@ describe('TrashView Integration', () => {
     const reloadedTagRepo = new TagRepository(reloadedDb)
 
     render(<TrashView docRepo={reloadedDocRepo} tagRepo={reloadedTagRepo} />)
-    fireEvent.click(screen.getByTestId('clear-trash-btn'))
+    fireEvent.click(await screen.findByTestId('clear-trash-btn'))
     fireEvent.click(screen.getByTestId('confirm-clear-trash-btn'))
 
-    expect(reloadedTagRepo.listTrashedTags().length).toBe(0)
+    await waitFor(() => {
+      expect(reloadedTagRepo.listTrashedTags().length).toBe(0)
+    })
   })
 
   it('tests trashing and clearing ONLY a property after reload', async () => {
@@ -407,10 +434,12 @@ describe('TrashView Integration', () => {
     const reloadedTagRepo = new TagRepository(reloadedDb)
 
     render(<TrashView docRepo={reloadedDocRepo} tagRepo={reloadedTagRepo} />)
-    fireEvent.click(screen.getByTestId('clear-trash-btn'))
+    fireEvent.click(await screen.findByTestId('clear-trash-btn'))
     fireEvent.click(screen.getByTestId('confirm-clear-trash-btn'))
 
-    expect(reloadedTagRepo.listTrashedProperties().length).toBe(0)
+    await waitFor(() => {
+      expect(reloadedTagRepo.listTrashedProperties().length).toBe(0)
+    })
   })
 
   it('tests trashing and clearing ONLY a preset after reload', async () => {
@@ -436,9 +465,11 @@ describe('TrashView Integration', () => {
     const reloadedTagRepo = new TagRepository(reloadedDb)
 
     render(<TrashView docRepo={reloadedDocRepo} tagRepo={reloadedTagRepo} />)
-    fireEvent.click(screen.getByTestId('clear-trash-btn'))
+    fireEvent.click(await screen.findByTestId('clear-trash-btn'))
     fireEvent.click(screen.getByTestId('confirm-clear-trash-btn'))
 
-    expect(reloadedTagRepo.listTrashedPresets().length).toBe(0)
+    await waitFor(() => {
+      expect(reloadedTagRepo.listTrashedPresets().length).toBe(0)
+    })
   })
 })

@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, within } from '@testing-library/react'
+import { render, screen, fireEvent, within, waitFor } from '@testing-library/react'
 import { describe, it, expect, beforeEach } from 'vitest'
 import { TagManagerView } from './TagManagerView'
 import { createSqliteAdapter } from '../db/sqlite-adapter'
@@ -15,10 +15,10 @@ describe('TagManagerView Integration', () => {
     tagRepo.createTag({ id: 'tag_dante', name: '但丁', icon: '🔫' })
   })
 
-  it('renders tag list and allows creating new tag', () => {
+  it('renders tag list and allows creating new tag', async () => {
     render(<TagManagerView tagRepo={tagRepo} />)
 
-    expect(screen.getAllByText('维吉尔').length).toBeGreaterThan(0)
+    expect((await screen.findAllByText('维吉尔')).length).toBeGreaterThan(0)
     expect(screen.getAllByText('但丁').length).toBeGreaterThan(0)
 
     // Create new tag
@@ -28,14 +28,14 @@ describe('TagManagerView Integration', () => {
     const addBtn = screen.getByRole('button', { name: /新建标签/i })
     fireEvent.click(addBtn)
 
-    expect(screen.getAllByText('尼禄').length).toBeGreaterThan(0)
+    expect((await screen.findAllByText('尼禄')).length).toBeGreaterThan(0)
   })
 
-  it('adds a property definition to selected tag', () => {
+  it('adds a property definition to selected tag', async () => {
     render(<TagManagerView tagRepo={tagRepo} />)
 
     // Select Vergil
-    fireEvent.click(screen.getAllByText('维吉尔')[0])
+    fireEvent.click((await screen.findAllByText('维吉尔'))[0])
 
     // Add property input
     const propInput = screen.getByPlaceholderText(/属性名称/i)
@@ -44,15 +44,15 @@ describe('TagManagerView Integration', () => {
     const addPropBtn = screen.getByRole('button', { name: /添加属性/i })
     fireEvent.click(addPropBtn)
 
-    expect(screen.getAllByText('形态').length).toBeGreaterThan(0)
+    expect((await screen.findAllByText('形态')).length).toBeGreaterThan(0)
     expect(tagRepo.getTagProperties('tag_vergil').some(p => p.name === '形态')).toBe(true)
   })
 
-  it('creates semantic relations between tags', () => {
+  it('creates semantic relations between tags', async () => {
     render(<TagManagerView tagRepo={tagRepo} />)
 
     // Select Vergil
-    fireEvent.click(screen.getAllByText('维吉尔')[0])
+    fireEvent.click((await screen.findAllByText('维吉尔'))[0])
 
     // Add relation to Dante
     const relInput = screen.getByPlaceholderText(/关系名称/i)
@@ -64,15 +64,15 @@ describe('TagManagerView Integration', () => {
     const addRelBtn = screen.getByRole('button', { name: /添加关系连线/i })
     fireEvent.click(addRelBtn)
 
-    expect(screen.getAllByText(/弟弟/i).length).toBeGreaterThan(0)
+    expect((await screen.findAllByText(/弟弟/i)).length).toBeGreaterThan(0)
   })
 
-  it('allows deleting a tag from the right editing panel with confirmation', () => {
+  it('allows deleting a tag from the right editing panel with confirmation', async () => {
     render(<TagManagerView tagRepo={tagRepo} />)
 
     // Select Dante
-    fireEvent.click(screen.getAllByText('但丁')[0])
-    expect(screen.getByText('UID: tag_dante')).toBeDefined()
+    fireEvent.click((await screen.findAllByText('但丁'))[0])
+    expect(await screen.findByText('UID: tag_dante')).toBeDefined()
 
     // Click "删除标签" in editing pane
     const deleteBtn = screen.getByTestId('delete-tag-btn')
@@ -84,29 +84,33 @@ describe('TagManagerView Integration', () => {
     fireEvent.click(confirmBtn)
 
     // Tag should be removed from repository and UI
-    expect(tagRepo.getTag('tag_dante')).toBeNull()
-    expect(screen.queryByText('UID: tag_dante')).toBeNull()
+    await waitFor(() => {
+      expect(tagRepo.getTag('tag_dante')).toBeNull()
+      expect(screen.queryByText('UID: tag_dante')).toBeNull()
+    })
   })
 
-  it('allows quick deleting a tag from the left list', () => {
+  it('allows quick deleting a tag from the left list', async () => {
     render(<TagManagerView tagRepo={tagRepo} />)
 
-    const listDeleteBtn = screen.getByTestId('delete-tag-tag_dante')
+    const listDeleteBtn = await screen.findByTestId('delete-tag-tag_dante')
     fireEvent.click(listDeleteBtn)
 
-    expect(tagRepo.getTag('tag_dante')).toBeNull()
+    await waitFor(() => {
+      expect(tagRepo.getTag('tag_dante')).toBeNull()
+    })
   })
 
-  it('allows editing property schema name and type', () => {
+  it('allows editing property schema name and type', async () => {
     tagRepo.addTagProperty({ id: 'prop_weapon', tag_id: 'tag_vergil', name: '武器', type: 'text' })
     render(<TagManagerView tagRepo={tagRepo} />)
 
     // Select Vergil
-    fireEvent.click(screen.getAllByText('维吉尔')[0])
-    expect(screen.getAllByText('武器').length).toBeGreaterThan(0)
+    fireEvent.click((await screen.findAllByText('维吉尔'))[0])
+    expect((await screen.findAllByText('武器')).length).toBeGreaterThan(0)
 
     // Click edit property button
-    const editBtn = screen.getByTestId('edit-prop-prop_weapon')
+    const editBtn = await screen.findByTestId('edit-prop-prop_weapon')
     fireEvent.click(editBtn)
 
     // Change name to 专属武器 and type to range
@@ -119,36 +123,39 @@ describe('TagManagerView Integration', () => {
     const saveBtn = screen.getByTestId('save-prop-prop_weapon')
     fireEvent.click(saveBtn)
 
-    expect(screen.getAllByText('专属武器').length).toBeGreaterThan(0)
+    expect((await screen.findAllByText('专属武器')).length).toBeGreaterThan(0)
     const updated = tagRepo.getTagProperties('tag_vergil').find(p => p.id === 'prop_weapon')
     expect(updated?.name).toBe('专属武器')
     expect(updated?.type).toBe('range')
   })
 
-  it('allows deleting a tag property', () => {
+  it('allows deleting a tag property', async () => {
     tagRepo.addTagProperty({ id: 'prop_temp', tag_id: 'tag_vergil', name: '待删除属性', type: 'number' })
     render(<TagManagerView tagRepo={tagRepo} />)
 
     // Select Vergil
-    fireEvent.click(screen.getAllByText('维吉尔')[0])
-    expect(screen.getAllByText('待删除属性').length).toBeGreaterThan(0)
+    fireEvent.click((await screen.findAllByText('维吉尔'))[0])
+    expect((await screen.findAllByText('待删除属性')).length).toBeGreaterThan(0)
 
     // Click delete property button
-    const deletePropBtn = screen.getByTestId('delete-prop-prop_temp')
+    const deletePropBtn = await screen.findByTestId('delete-prop-prop_temp')
     fireEvent.click(deletePropBtn)
 
-    expect(screen.queryByText('待删除属性')).toBeNull()
-    expect(tagRepo.getTagProperties('tag_vergil').some(p => p.id === 'prop_temp')).toBe(false)
+    await waitFor(() => {
+      expect(screen.queryByText('待删除属性')).toBeNull()
+      expect(tagRepo.getTagProperties('tag_vergil').some(p => p.id === 'prop_temp')).toBe(false)
+    })
   })
 
-  it('allows reusing an existing property on another tag', () => {
+  it('allows reusing an existing property on another tag', async () => {
     // Vergil already has property "武器"
     tagRepo.addTagProperty({ id: 'prop_weapon', tag_id: 'tag_vergil', name: '武器', type: 'text' })
     render(<TagManagerView tagRepo={tagRepo} />)
 
     // Select Dante
-    fireEvent.click(screen.getAllByText('但丁')[0])
-    expect(screen.queryByText('武器')).toBeNull()
+    fireEvent.click((await screen.findAllByText('但丁'))[0])
+    await screen.findByText('UID: tag_dante')
+    await waitFor(() => expect(screen.queryByText('武器')).toBeNull())
 
     // The reuse select should show "武器 (text)"
     const reuseSelect = screen.getByTestId('reuse-property-select')
@@ -159,27 +166,29 @@ describe('TagManagerView Integration', () => {
     fireEvent.click(attachBtn)
 
     // Now Dante has "武器" attached
-    expect(screen.getAllByText('武器').length).toBeGreaterThan(0)
+    expect((await screen.findAllByText('武器')).length).toBeGreaterThan(0)
     expect(tagRepo.getTagProperties('tag_dante').some(p => p.id === 'prop_weapon')).toBe(true)
     expect(tagRepo.getTagProperties('tag_vergil').some(p => p.id === 'prop_weapon')).toBe(true)
   })
 
-  it('allows unlinking a property from a tag without deleting it globally', () => {
+  it('allows unlinking a property from a tag without deleting it globally', async () => {
     tagRepo.addTagProperty({ id: 'prop_weapon', tag_id: 'tag_vergil', name: '武器', type: 'text' })
     tagRepo.attachPropertyToTag('tag_dante', 'prop_weapon')
     render(<TagManagerView tagRepo={tagRepo} />)
 
     // Select Dante
-    fireEvent.click(screen.getAllByText('但丁')[0])
-    expect(screen.getAllByText('武器').length).toBeGreaterThan(0)
+    fireEvent.click((await screen.findAllByText('但丁'))[0])
+    expect((await screen.findAllByText('武器')).length).toBeGreaterThan(0)
 
     // Unlink from Dante
-    const unlinkBtn = screen.getByTestId('unlink-prop-prop_weapon')
+    const unlinkBtn = await screen.findByTestId('unlink-prop-prop_weapon')
     fireEvent.click(unlinkBtn)
 
     // Dante no longer has "武器"
-    expect(screen.queryByText('武器')).toBeNull()
-    expect(tagRepo.getTagProperties('tag_dante').some(p => p.id === 'prop_weapon')).toBe(false)
+    await waitFor(() => {
+      expect(screen.queryByText('武器')).toBeNull()
+      expect(tagRepo.getTagProperties('tag_dante').some(p => p.id === 'prop_weapon')).toBe(false)
+    })
 
     // Vergil still has "武器"
     expect(tagRepo.getTagProperties('tag_vergil').some(p => p.id === 'prop_weapon')).toBe(true)
@@ -187,11 +196,11 @@ describe('TagManagerView Integration', () => {
     expect(tagRepo.listAllProperties().some(p => p.id === 'prop_weapon')).toBe(true)
   })
 
-  it('allows creating a select property with text and tag options (Orca Note style)', () => {
+  it('allows creating a select property with text and tag options (Orca Note style)', async () => {
     render(<TagManagerView tagRepo={tagRepo} />)
 
     // Select Vergil
-    fireEvent.click(screen.getAllByText('维吉尔')[0])
+    fireEvent.click((await screen.findAllByText('维吉尔'))[0])
 
     // Set prop name
     const propInput = screen.getByPlaceholderText(/属性名称/i)
@@ -223,24 +232,26 @@ describe('TagManagerView Integration', () => {
     fireEvent.click(addPropBtn)
 
     // Check tag properties
-    const props = tagRepo.getTagProperties('tag_vergil')
-    const factionProp = props.find((p) => p.name === '所属阵营')
-    expect(factionProp).toBeDefined()
-    expect(factionProp?.type).toBe('select')
-    expect(factionProp?.options_json).toBeDefined()
+    await waitFor(() => {
+      const props = tagRepo.getTagProperties('tag_vergil')
+      const factionProp = props.find((p) => p.name === '所属阵营')
+      expect(factionProp).toBeDefined()
+      expect(factionProp?.type).toBe('select')
+      expect(factionProp?.options_json).toBeDefined()
 
-    const parsed = JSON.parse(factionProp!.options_json!)
-    expect(parsed.options).toHaveLength(2)
-    expect(parsed.options[0].value).toBe('魔剑教团')
-    expect(parsed.options[0].type).toBe('text')
-    expect(parsed.options[1].value).toBe('但丁')
-    expect(parsed.options[1].type).toBe('tag')
-    expect(parsed.options[1].tag_id).toBe('tag_dante')
+      const parsed = JSON.parse(factionProp!.options_json!)
+      expect(parsed.options).toHaveLength(2)
+      expect(parsed.options[0].value).toBe('魔剑教团')
+      expect(parsed.options[0].type).toBe('text')
+      expect(parsed.options[1].value).toBe('但丁')
+      expect(parsed.options[1].type).toBe('tag')
+      expect(parsed.options[1].tag_id).toBe('tag_dante')
+    })
   })
 
-  it('validates that #tag options in select property must bind to existing tags', () => {
+  it('validates that #tag options in select property must bind to existing tags', async () => {
     render(<TagManagerView tagRepo={tagRepo} />)
-    fireEvent.click(screen.getAllByText('维吉尔')[0])
+    fireEvent.click((await screen.findAllByText('维吉尔'))[0])
 
     const propInput = screen.getByPlaceholderText(/属性名称/i)
     fireEvent.change(propInput, { target: { value: '测试标签引用' } })
@@ -257,7 +268,7 @@ describe('TagManagerView Integration', () => {
     expect(screen.getByText(/未找到标签/)).toBeDefined()
   })
 
-  it('allows adding a preset as an option in PropertyOptionsEditor', () => {
+  it('allows adding a preset as an option in PropertyOptionsEditor', async () => {
     // Create preset for Vergil
     tagRepo.createTagPreset({
       id: 'preset_3v',
@@ -267,7 +278,7 @@ describe('TagManagerView Integration', () => {
     })
 
     render(<TagManagerView tagRepo={tagRepo} />)
-    fireEvent.click(screen.getAllByText('维吉尔')[0])
+    fireEvent.click((await screen.findAllByText('维吉尔'))[0])
 
     const propInput = screen.getByPlaceholderText(/属性名称/i)
     fireEvent.change(propInput, { target: { value: '登场状态' } })
@@ -279,7 +290,7 @@ describe('TagManagerView Integration', () => {
     fireEvent.change(optInput, { target: { value: '#3' } })
 
     // Preset suggestion should be rendered
-    const presetBtn = screen.getByTestId('preset-suggestion-preset_3v')
+    const presetBtn = await screen.findByTestId('preset-suggestion-preset_3v')
     expect(presetBtn).toBeDefined()
     fireEvent.click(presetBtn)
 
@@ -291,16 +302,18 @@ describe('TagManagerView Integration', () => {
     const addPropBtn = screen.getByRole('button', { name: /添加属性/i })
     fireEvent.click(addPropBtn)
 
-    const props = tagRepo.getTagProperties('tag_vergil')
-    const propDef = props.find((p) => p.name === '登场状态')
-    expect(propDef).toBeDefined()
-    const parsed = JSON.parse(propDef!.options_json!)
-    expect(parsed.options[0].type).toBe('preset')
-    expect(parsed.options[0].preset_id).toBe('preset_3v')
-    expect(parsed.options[0].value).toBe('3v')
+    await waitFor(() => {
+      const props = tagRepo.getTagProperties('tag_vergil')
+      const propDef = props.find((p) => p.name === '登场状态')
+      expect(propDef).toBeDefined()
+      const parsed = JSON.parse(propDef!.options_json!)
+      expect(parsed.options[0].type).toBe('preset')
+      expect(parsed.options[0].preset_id).toBe('preset_3v')
+      expect(parsed.options[0].value).toBe('3v')
+    })
   })
 
-  it('allows creating and deleting a shortcut tag (preset) for a tag', () => {
+  it('allows creating and deleting a shortcut tag (preset) for a tag', async () => {
     // Vergil with property "代数"
     tagRepo.addTagProperty({
       id: 'prop_franchise',
@@ -318,14 +331,14 @@ describe('TagManagerView Integration', () => {
     render(<TagManagerView tagRepo={tagRepo} />)
 
     // Select Vergil
-    fireEvent.click(screen.getAllByText('维吉尔')[0])
+    fireEvent.click((await screen.findAllByText('维吉尔'))[0])
 
     // Shortcut name input
     const nameInput = screen.getByTestId('preset-name-input')
     fireEvent.change(nameInput, { target: { value: '3v' } })
 
     // Select dmc3 for property 代数
-    const propSelect = screen.getByTestId('preset-val-select-prop_franchise')
+    const propSelect = await screen.findByTestId('preset-val-select-prop_franchise')
     fireEvent.change(propSelect, { target: { value: 'dmc3' } })
 
     // Click "保存快捷标签"
@@ -333,27 +346,32 @@ describe('TagManagerView Integration', () => {
     fireEvent.click(saveBtn)
 
     // Preset should be in repo
-    const presets = tagRepo.getTagPresets('tag_vergil')
-    expect(presets.length).toBe(1)
-    expect(presets[0].name).toBe('3v')
-    expect(presets[0].preset_values).toEqual({ prop_franchise: 'dmc3' })
+    await waitFor(() => {
+      const presets = tagRepo.getTagPresets('tag_vergil')
+      expect(presets.length).toBe(1)
+      expect(presets[0].name).toBe('3v')
+      expect(presets[0].preset_values).toEqual({ prop_franchise: 'dmc3' })
+    })
 
+    const presets = tagRepo.getTagPresets('tag_vergil')
     // Preset badge should appear on screen
-    expect(screen.getByText('#3v')).toBeDefined()
+    expect(await screen.findByText('#3v')).toBeDefined()
 
     // Delete preset
     const deleteBtn = screen.getByTestId(`delete-preset-${presets[0].id}`)
     fireEvent.click(deleteBtn)
 
-    expect(tagRepo.getTagPresets('tag_vergil').length).toBe(0)
-    expect(screen.queryByText('#3v')).toBeNull()
+    await waitFor(() => {
+      expect(tagRepo.getTagPresets('tag_vergil').length).toBe(0)
+      expect(screen.queryByText('#3v')).toBeNull()
+    })
   })
 
-  it('filters tag list using search input', () => {
+  it('filters tag list using search input', async () => {
     render(<TagManagerView tagRepo={tagRepo} />)
 
     // Initial state: both Vergil and Dante are visible in left list
-    expect(screen.getByTestId('tag-item-tag_vergil')).toBeDefined()
+    expect(await screen.findByTestId('tag-item-tag_vergil')).toBeDefined()
     expect(screen.getByTestId('tag-item-tag_dante')).toBeDefined()
 
     // Type "维吉" in search input
@@ -371,7 +389,7 @@ describe('TagManagerView Integration', () => {
     expect(screen.getByTestId('tag-item-tag_dante')).toBeDefined()
   })
 
-  it('includes tag presets in search and displays matched preset chips', () => {
+  it('includes tag presets in search and displays matched preset chips', async () => {
     // Vergil with property "代数"
     tagRepo.addTagProperty({
       id: 'prop_franchise',
@@ -396,6 +414,7 @@ describe('TagManagerView Integration', () => {
     })
 
     render(<TagManagerView tagRepo={tagRepo} />)
+    await screen.findByTestId('tag-item-tag_vergil')
 
     const searchInput = screen.getByTestId('tag-search-input')
 
@@ -420,17 +439,17 @@ describe('TagManagerView Integration', () => {
     expect(screen.queryByTestId('tag-item-tag_dante')).toBeNull()
   })
 
-  it('allows permanently deleting an unattached property to free its ID from library', () => {
+  it('allows permanently deleting an unattached property to free its ID from library', async () => {
     // Create an unattached property directly in the library
     tagRepo.createProperty({ id: 'prop_orphan', name: '无主属性', type: 'text' })
 
     render(<TagManagerView tagRepo={tagRepo} />)
 
     // Select Vergil
-    fireEvent.click(screen.getAllByText('维吉尔')[0])
+    fireEvent.click((await screen.findAllByText('维吉尔'))[0])
 
     const selectEl = screen.getByTestId('reuse-property-select')
-    expect(screen.getByText('无主属性 (text)')).toBeDefined()
+    expect(await screen.findByText('无主属性 (text)')).toBeDefined()
 
     // Select prop_orphan
     fireEvent.change(selectEl, { target: { value: 'prop_orphan' } })
@@ -440,11 +459,13 @@ describe('TagManagerView Integration', () => {
     fireEvent.click(deleteBtn)
 
     // Property should be gone from tagRepo and options
-    expect(tagRepo.getProperty('prop_orphan')).toBeNull()
-    expect(screen.queryByText('无主属性 (text)')).toBeNull()
+    await waitFor(() => {
+      expect(tagRepo.getProperty('prop_orphan')).toBeNull()
+      expect(screen.queryByText('无主属性 (text)')).toBeNull()
+    })
   })
 
-  it('manages parent category tags (add, remove, navigate) in tag-on-tag taxonomy UI', () => {
+  it('manages parent category tags (add, remove, navigate) in tag-on-tag taxonomy UI', async () => {
     // Create hierarchy tags: Game (parent), DMC (middle)
     tagRepo.createTag({ id: 'tag_dmc', name: '鬼泣', icon: '🎮', color: '#8b5cf6' })
     tagRepo.createTag({ id: 'tag_game', name: '游戏', icon: '🕹️', color: '#3b82f6' })
@@ -452,10 +473,10 @@ describe('TagManagerView Integration', () => {
     render(<TagManagerView tagRepo={tagRepo} />)
 
     // Select Vergil
-    fireEvent.click(screen.getAllByText('维吉尔')[0])
+    fireEvent.click((await screen.findAllByText('维吉尔'))[0])
 
     // Under UID, "所属标签:" should show "无" initially
-    expect(screen.getByTestId('parent-tags-container')).toBeDefined()
+    expect(await screen.findByTestId('parent-tags-container')).toBeDefined()
     expect(screen.getByText('所属标签:')).toBeDefined()
     expect(screen.getByText('无')).toBeDefined()
 
@@ -466,7 +487,7 @@ describe('TagManagerView Integration', () => {
     // Popover opens
     expect(screen.getByTestId('parent-tag-popover')).toBeDefined()
     // DMC and Game should be candidates, Vergil should not (self-filtered)
-    expect(screen.getByTestId('candidate-parent-tag_dmc')).toBeDefined()
+    expect(await screen.findByTestId('candidate-parent-tag_dmc')).toBeDefined()
     expect(screen.getByTestId('candidate-parent-tag_game')).toBeDefined()
     expect(screen.queryByTestId('candidate-parent-tag_vergil')).toBeNull()
 
@@ -480,7 +501,7 @@ describe('TagManagerView Integration', () => {
     fireEvent.click(screen.getByTestId('candidate-parent-tag_dmc'))
 
     // Popover closes, parent pill "鬼泣" is now visible
-    const parentPill = screen.getByTestId('parent-tag-pill-tag_dmc')
+    const parentPill = await screen.findByTestId('parent-tag-pill-tag_dmc')
     expect(parentPill).toBeDefined()
     expect(within(parentPill).getByText('鬼泣')).toBeDefined()
     expect(tagRepo.getParentTags('tag_vergil').some((t) => t.id === 'tag_dmc')).toBe(true)
@@ -488,29 +509,31 @@ describe('TagManagerView Integration', () => {
     // 2. Click parent tag pill to navigate to "鬼泣"
     fireEvent.click(screen.getByTestId('parent-tag-pill-tag_dmc'))
     // Now selected tag is DMC, UID should be tag_dmc
-    expect(screen.getByText('UID: tag_dmc')).toBeDefined()
+    expect(await screen.findByText('UID: tag_dmc')).toBeDefined()
     // And under DMC, "下级标签:" should show "维吉尔"
-    expect(screen.getByTestId('child-tags-container')).toBeDefined()
+    expect(await screen.findByTestId('child-tags-container')).toBeDefined()
     expect(screen.getByTestId('child-tag-pill-tag_vergil')).toBeDefined()
 
     // 3. Switch back to Vergil and remove parent tag via × button
     fireEvent.click(screen.getByTestId('child-tag-pill-tag_vergil'))
-    expect(screen.getByText('UID: tag_vergil')).toBeDefined()
+    expect(await screen.findByText('UID: tag_vergil')).toBeDefined()
 
-    const removeBtn = screen.getByTestId('remove-parent-tag-tag_dmc')
+    const removeBtn = await screen.findByTestId('remove-parent-tag-tag_dmc')
     fireEvent.click(removeBtn)
 
     // Parent tag should be removed
-    expect(screen.queryByTestId('parent-tag-pill-tag_dmc')).toBeNull()
-    expect(tagRepo.getParentTags('tag_vergil').length).toBe(0)
+    await waitFor(() => {
+      expect(screen.queryByTestId('parent-tag-pill-tag_dmc')).toBeNull()
+      expect(tagRepo.getParentTags('tag_vergil').length).toBe(0)
+    })
   })
 
-  it('allows merging a tag into another tag (Scenario A: Tag -> Tag)', () => {
+  it('allows merging a tag into another tag (Scenario A: Tag -> Tag)', async () => {
     render(<TagManagerView tagRepo={tagRepo} />)
 
     // Select Dante
-    fireEvent.click(screen.getAllByText('但丁')[0])
-    expect(screen.getByText('UID: tag_dante')).toBeDefined()
+    fireEvent.click((await screen.findAllByText('但丁'))[0])
+    expect(await screen.findByText('UID: tag_dante')).toBeDefined()
 
     // Click "合并" button
     const openMergeBtn = screen.getByTestId('open-merge-tag-modal-btn')
@@ -526,23 +549,25 @@ describe('TagManagerView Integration', () => {
     fireEvent.click(confirmBtn)
 
     // Modal closes, Dante is gone, Vergil is now selected
-    expect(screen.queryByTestId('merge-tag-modal')).toBeNull()
-    expect(tagRepo.getTag('tag_dante')).toBeNull()
-    const vergil = tagRepo.getTag('tag_vergil')!
-    expect(vergil.aliases).toContain('但丁')
+    await waitFor(() => {
+      expect(screen.queryByTestId('merge-tag-modal')).toBeNull()
+      expect(tagRepo.getTag('tag_dante')).toBeNull()
+      const vergil = tagRepo.getTag('tag_vergil')!
+      expect(vergil.aliases).toContain('但丁')
+    })
 
     // UI shows aliases
-    expect(screen.getByTestId('tag-aliases-container')).toBeDefined()
+    expect(await screen.findByTestId('tag-aliases-container')).toBeDefined()
     expect(screen.getByTestId('tag-alias-chip-但丁')).toBeDefined()
   })
 
-  it('allows demoting a tag into a preset under parent tag (Scenario B: Tag -> Preset)', () => {
+  it('allows demoting a tag into a preset under parent tag (Scenario B: Tag -> Preset)', async () => {
     tagRepo.createTag({ id: 'tag_3v', name: '3V', icon: '⚡' })
     render(<TagManagerView tagRepo={tagRepo} />)
 
     // Select 3V
-    fireEvent.click(screen.getAllByText('3V')[0])
-    expect(screen.getByText('UID: tag_3v')).toBeDefined()
+    fireEvent.click((await screen.findAllByText('3V'))[0])
+    expect(await screen.findByText('UID: tag_3v')).toBeDefined()
 
     // Click "降级预设" button
     const openDemoteBtn = screen.getByTestId('open-demote-tag-modal-btn')
@@ -561,14 +586,16 @@ describe('TagManagerView Integration', () => {
     fireEvent.click(confirmBtn)
 
     // Modal closes, tag_3v is destroyed, tag_vergil has new preset
-    expect(screen.queryByTestId('demote-tag-modal')).toBeNull()
-    expect(tagRepo.getTag('tag_3v')).toBeNull()
+    await waitFor(() => {
+      expect(screen.queryByTestId('demote-tag-modal')).toBeNull()
+      expect(tagRepo.getTag('tag_3v')).toBeNull()
+    })
 
     const vergilPresets = tagRepo.getTagPresets('tag_vergil')
     expect(vergilPresets.some((p) => p.name === '3V')).toBe(true)
   })
 
-  it('allows promoting a preset to an independent tag (Scenario C: Preset -> Tag)', () => {
+  it('allows promoting a preset to an independent tag (Scenario C: Preset -> Tag)', async () => {
     const preset = tagRepo.createTagPreset({
       tag_id: 'tag_vergil',
       name: '魔人形态',
@@ -583,22 +610,23 @@ describe('TagManagerView Integration', () => {
       render(<TagManagerView tagRepo={tagRepo} />)
 
       // Select Vergil
-      fireEvent.click(screen.getAllByText('维吉尔')[0])
+      fireEvent.click((await screen.findAllByText('维吉尔'))[0])
 
       // Preset item is rendered
-      expect(screen.getByTestId(`preset-item-${preset.id}`)).toBeDefined()
+      expect(await screen.findByTestId(`preset-item-${preset.id}`)).toBeDefined()
 
       // Click "提拔为独立顶级实体标签"
       const promoteBtn = screen.getByTestId(`promote-preset-${preset.id}`)
       fireEvent.click(promoteBtn)
 
       // Preset should be deleted, new tag should be created
-      expect(tagRepo.getPreset(preset.id)).toBeNull()
-      const newTag = tagRepo.listTags().find((t) => t.name === '魔人形态')
-      expect(newTag).toBeDefined()
-
-      // Should establish hierarchy / relations with parent tag
-      expect(tagRepo.getParentTags(newTag!.id).some((t) => t.id === 'tag_vergil')).toBe(true)
+      await waitFor(() => {
+        expect(tagRepo.getPreset(preset.id)).toBeNull()
+        const newTag = tagRepo.listTags().find((t) => t.name === '魔人形态')
+        expect(newTag).toBeDefined()
+        // Should establish hierarchy / relations with parent tag
+        expect(tagRepo.getParentTags(newTag!.id).some((t) => t.id === 'tag_vergil')).toBe(true)
+      })
     } finally {
       window.confirm = originalConfirm
     }
@@ -619,7 +647,7 @@ describe('TagManagerView Integration', () => {
 
     render(<TagManagerView tagRepo={repo} tagSchemaCache={cache} />)
 
-    fireEvent.click(screen.getAllByText('Boss')[0])
+    fireEvent.click((await screen.findAllByText('Boss'))[0])
 
     const inheritedSection = await screen.findByTestId('inherited-properties-section')
     expect(inheritedSection).toBeDefined()
@@ -644,8 +672,8 @@ describe('TagManagerView Integration', () => {
     })
 
     render(<TagManagerView tagRepo={tagRepo} />)
-    fireEvent.click(screen.getAllByText('维吉尔')[0])
-    fireEvent.click(screen.getByTestId(`edit-prop-${prop.id}`))
+    fireEvent.click((await screen.findAllByText('维吉尔'))[0])
+    fireEvent.click(await screen.findByTestId(`edit-prop-${prop.id}`))
 
     // Move opt_2 up to index 0 using button
     fireEvent.click(screen.getByTestId('move-option-up-opt_2'))
@@ -659,9 +687,11 @@ describe('TagManagerView Integration', () => {
 
     fireEvent.click(screen.getByTestId(`save-prop-${prop.id}`))
 
-    const updated = tagRepo.getProperty(prop.id)!
-    const parsed = JSON.parse(updated.options_json!)
-    expect(parsed.options.map((o: any) => o.value)).toEqual(['B', 'A', 'S'])
+    await waitFor(() => {
+      const updated = tagRepo.getProperty(prop.id)!
+      const parsed = JSON.parse(updated.options_json!)
+      expect(parsed.options.map((o: any) => o.value)).toEqual(['B', 'A', 'S'])
+    })
   })
 })
 

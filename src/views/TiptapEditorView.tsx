@@ -75,7 +75,8 @@ import type { TagRepository } from '../db/repositories/tag-repo'
 import type { DocumentRepository } from '../db/repositories/document-repo'
 import type { FolderRepository } from '../db/repositories/folder-repo'
 import type { AssetRepository } from '../db/repositories/asset-repo'
-import type { TagSchemaCache, EffectiveTagProperty } from '../services/tag-schema-cache'
+import type { MaybeAsyncRepo } from '../db/rpc-client'
+import type { TagSchemaCacheReader, EffectiveTagProperty } from '../services/tag-schema-cache'
 import {
   resolveAncestorChainEffectiveTags,
   resolveEffectiveTags,
@@ -94,12 +95,12 @@ import {
 export interface TiptapEditorViewProps {
   documentId?: string
   documentTitle?: string
-  docRepo?: DocumentRepository
-  folderRepo?: FolderRepository
-  assetRepo?: AssetRepository
-  blockRepo?: BlockRepository
-  tagRepo?: TagRepository
-  tagSchemaCache?: TagSchemaCache
+  docRepo?: MaybeAsyncRepo<DocumentRepository>
+  folderRepo?: MaybeAsyncRepo<FolderRepository>
+  assetRepo?: MaybeAsyncRepo<AssetRepository>
+  blockRepo?: MaybeAsyncRepo<BlockRepository>
+  tagRepo?: MaybeAsyncRepo<TagRepository>
+  tagSchemaCache?: TagSchemaCacheReader
   externalTagVersion?: number
   onNavigateToDocument?: (docId: string) => void
   onTagClick?: (tagId: string) => void
@@ -175,16 +176,19 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
   const showOutlineHeadings = displayOptions.showOutlineHeadings ?? true
 
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const isDocLoadedRef = useRef<boolean>(!(blockRepo && tagRepo && documentId))
 
   useEffect(() => {
     if (!tagSchemaCache) return
     return tagSchemaCache.subscribe(() => setSchemaVersion((v) => v + 1))
   }, [tagSchemaCache])
 
-  const allTags = useMemo(
-    () => (tagRepo ? tagRepo.listTags() : []),
-    [tagRepo, tagVersion, externalTagVersion, schemaVersion]
-  )
+  const [allTags, setAllTags] = useState<Tag[]>([])
+  const [presets, setPresets] = useState<TagPreset[]>([])
+  const [tagPropsMap, setTagPropsMap] = useState<Record<string, EffectiveTagProperty[]>>({})
+  const [folderInheritedTags, setFolderInheritedTags] = useState<EffectiveTagInstance[]>([])
+  const [docInheritedTags, setDocInheritedTags] = useState<EffectiveTagInstance[]>([])
+
   const tagDefinitions = useMemo(() => {
     const defMap: Record<string, Tag> = {}
     for (const t of allTags) {
@@ -193,80 +197,123 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
     return defMap
   }, [allTags])
 
-  const tagPropsMap = useMemo<Record<string, EffectiveTagProperty[]>>(() => {
-    if (tagSchemaCache) {
-      return tagSchemaCache.getEffectivePropertiesMap()
+  useEffect(() => {
+    if (!tagRepo) {
+      setAllTags([])
+      setPresets([])
+      setTagPropsMap({})
+      return
     }
-    if (!tagRepo) return {}
-    const pMap: Record<string, EffectiveTagProperty[]> = {}
-    for (const t of allTags) {
-      const seen = new Set<string>()
-      const list: EffectiveTagProperty[] = []
-      for (const p of tagRepo.getTagProperties(t.id)) {
-        if (!seen.has(p.id)) {
-          seen.add(p.id)
-          list.push({ ...p, inheritedFromTagId: null })
+    let cancelled = false
+    Promise.all([
+      Promise.resolve(tagRepo.listTags()),
+      Promise.resolve(tagRepo.listAllPresets()),
+    ])
+      .then(async ([tagsList, presetList]) => {
+        if (cancelled) return
+        setAllTags(tagsList)
+        setPresets(presetList)
+
+        if (tagSchemaCache) {
+          setTagPropsMap(tagSchemaCache.getEffectivePropertiesMap())
+          return
         }
-      }
-      for (const ancId of tagRepo.getAncestorTagIds(t.id)) {
-        const ancTag = tagDefinitions[ancId]
-        for (const p of tagRepo.getTagProperties(ancId)) {
-          if (!seen.has(p.id)) {
-            seen.add(p.id)
-            list.push({
-              ...p,
-              tag_id: t.id,
-              inheritedFromTagId: ancId,
-              inheritedFromTagName: ancTag?.name,
-            })
+
+        const defMap: Record<string, Tag> = {}
+        for (const t of tagsList) defMap[t.id] = t
+
+        const pMap: Record<string, EffectiveTagProperty[]> = {}
+        for (const t of tagsList) {
+          const seen = new Set<string>()
+          const list: EffectiveTagProperty[] = []
+          const directProps = await tagRepo.getTagProperties(t.id)
+          if (cancelled) return
+          for (const p of directProps) {
+            if (!seen.has(p.id)) {
+              seen.add(p.id)
+              list.push({ ...p, inheritedFromTagId: null })
+            }
           }
+          const ancIds = await tagRepo.getAncestorTagIds(t.id)
+          if (cancelled) return
+          for (const ancId of ancIds) {
+            const ancTag = defMap[ancId]
+            const ancProps = await tagRepo.getTagProperties(ancId)
+            if (cancelled) return
+            for (const p of ancProps) {
+              if (!seen.has(p.id)) {
+                seen.add(p.id)
+                list.push({
+                  ...p,
+                  tag_id: t.id,
+                  inheritedFromTagId: ancId,
+                  inheritedFromTagName: ancTag?.name,
+                })
+              }
+            }
+          }
+          pMap[t.id] = list
         }
-      }
-      pMap[t.id] = list
+        if (!cancelled) setTagPropsMap(pMap)
+      })
+      .catch((err) => console.error('Failed to load editor tag schemas:', err))
+
+    return () => {
+      cancelled = true
     }
-    return pMap
-  }, [tagSchemaCache, tagRepo, allTags, tagDefinitions, schemaVersion, tagVersion, externalTagVersion])
+  }, [tagRepo, tagSchemaCache, tagVersion, externalTagVersion, schemaVersion])
 
-  const presets = useMemo(
-    () => (tagRepo ? tagRepo.listAllPresets() : []),
-    [tagRepo, tagVersion, externalTagVersion, schemaVersion]
-  )
-
-  const { folderInheritedTags, docInheritedTags } = useMemo(() => {
+  useEffect(() => {
     if (!tagRepo || !documentId) {
-      return { folderInheritedTags: [] as EffectiveTagInstance[], docInheritedTags: [] as EffectiveTagInstance[] }
+      setFolderInheritedTags([])
+      setDocInheritedTags([])
+      return
     }
-    const doc = docRepo ? docRepo.getDocument(documentId) : null
-    const ancestorFolderIds =
-      doc?.folder_id && folderRepo
-        ? folderRepo.getAncestorFolderIds(doc.folder_id, { includeSelf: true })
-        : []
+    let cancelled = false
+    ;(async () => {
+      const doc = docRepo ? await docRepo.getDocument(documentId) : null
+      if (cancelled) return
+      const ancestorFolderIds =
+        doc?.folder_id && folderRepo
+          ? await folderRepo.getAncestorFolderIds(doc.folder_id, { includeSelf: true })
+          : []
+      if (cancelled) return
 
-    const entities: Array<{ entityType: 'folder' | 'document'; entityId: string }> = [
-      ...ancestorFolderIds.map((id) => ({ entityType: 'folder' as const, entityId: id })),
-      { entityType: 'document' as const, entityId: documentId },
-    ]
-    const batch = tagRepo.getBatchEntityTagsAndValues(entities)
+      const entities: Array<{ entityType: 'folder' | 'document'; entityId: string }> = [
+        ...ancestorFolderIds.map((id) => ({ entityType: 'folder' as const, entityId: id })),
+        { entityType: 'document' as const, entityId: documentId },
+      ]
+      const [batch, ancestorFolders] = await Promise.all([
+        Promise.resolve(tagRepo.getBatchEntityTagsAndValues(entities)),
+        Promise.all(ancestorFolderIds.map((fid) => Promise.resolve(folderRepo?.getFolder(fid) ?? null))),
+      ])
+      if (cancelled) return
 
-    const folderChain = ancestorFolderIds.map((fid) => {
-      const folder = folderRepo?.getFolder(fid)
-      return {
-        source: { entityType: 'folder' as const, entityId: fid, label: folder?.name || fid },
-        bindings: batch.tagsByKey[`folder:${fid}`] || [],
-        values: batch.valuesByKey[`folder:${fid}`] || [],
-      }
-    })
+      const folderChain = ancestorFolderIds.map((fid, idx) => {
+        const folder = ancestorFolders[idx]
+        return {
+          source: { entityType: 'folder' as const, entityId: fid, label: folder?.name || fid },
+          bindings: batch.tagsByKey[`folder:${fid}`] || [],
+          values: batch.valuesByKey[`folder:${fid}`] || [],
+        }
+      })
 
-    const fInherited = resolveAncestorChainEffectiveTags(folderChain, tagPropsMap)
-    const dInherited = resolveEffectiveTags(
-      fInherited,
-      batch.tagsByKey[`document:${documentId}`] || [],
-      batch.valuesByKey[`document:${documentId}`] || [],
-      { entityType: 'document', entityId: documentId, label: doc?.title || documentTitle },
-      tagPropsMap
-    )
+      const fInherited = resolveAncestorChainEffectiveTags(folderChain, tagPropsMap)
+      const dInherited = resolveEffectiveTags(
+        fInherited,
+        batch.tagsByKey[`document:${documentId}`] || [],
+        batch.valuesByKey[`document:${documentId}`] || [],
+        { entityType: 'document', entityId: documentId, label: doc?.title || documentTitle },
+        tagPropsMap
+      )
 
-    return { folderInheritedTags: fInherited, docInheritedTags: dInherited }
+      setFolderInheritedTags(fInherited)
+      setDocInheritedTags(dInherited)
+    })().catch((err) => console.error('Failed to load inherited document tags:', err))
+
+    return () => {
+      cancelled = true
+    }
   }, [
     tagRepo,
     docRepo,
@@ -292,17 +339,43 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
 
   useEffect(() => {
     if (!blockRepo || !tagRepo || !documentId) return
-    const blocks = blockRepo.getBlocksByDocument(documentId)
-    const valMap: Record<string, BlockTagValue[]> = {}
-    for (const b of blocks) {
-      valMap[b.id] = tagRepo.getBlockTagValues(b.id)
+    let cancelled = false
+    ;(async () => {
+      const blocks = await blockRepo.getBlocksByDocument(documentId)
+      if (cancelled || blocks.length === 0) {
+        if (!cancelled) setBlockValuesMap({})
+        return
+      }
+      const batch = await tagRepo.getBatchEntityTagsAndValues(
+        blocks.map((b) => ({ entityType: 'block' as const, entityId: b.id }))
+      )
+      if (cancelled) return
+      const valMap: Record<string, BlockTagValue[]> = {}
+      for (const b of blocks) {
+        valMap[b.id] = (batch.valuesByKey[`block:${b.id}`] || []).map((v) => ({
+          block_id: v.entity_id,
+          tag_id: v.tag_id,
+          instance_id: v.instance_id,
+          property_id: v.property_id,
+          val_json: v.val_json,
+          val_num_min: v.val_num_min,
+          val_num_max: v.val_num_max,
+        }))
+      }
+      setBlockValuesMap(valMap)
+    })().catch((err) => console.error('Failed to load block tag values:', err))
+
+    return () => {
+      cancelled = true
     }
-    setBlockValuesMap(valMap)
   }, [blockRepo, tagRepo, documentId, tagVersion, externalTagVersion])
 
   const initialContent = useMemo(() => {
     if (blockRepo && tagRepo && documentId) {
-      return loadBoxDocFromSqlite(documentId, blockRepo, tagRepo)
+      return {
+        type: 'doc',
+        content: [{ type: 'boxBlock', attrs: { width: 100, collapsed: false }, content: [{ type: 'paragraph' }] }],
+      }
     }
     return `
       <div data-type="box-block" data-width="100">
@@ -416,7 +489,7 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
                 const grouped: Record<string, BlockTagValue[]> = {}
                 for (const record of newTagValues) {
                   try {
-                    tagRepoRef.current?.setBlockTagValue(record)
+                    void Promise.resolve(tagRepoRef.current?.setBlockTagValue(record)).catch(() => {})
                   } catch {
                     // Ignore missing tag/property foreign keys when pasting deleted schemas
                   }
@@ -499,14 +572,15 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
     },
     content: initialContent,
     onUpdate({ editor: e }) {
-      if (blockRepo && tagRepo && documentId) {
+      if (blockRepo && tagRepo && documentId && isDocLoadedRef.current) {
         setSaveStatus('saving')
         if (saveTimeoutRef.current) {
           clearTimeout(saveTimeoutRef.current)
         }
         saveTimeoutRef.current = setTimeout(() => {
-          saveBoxDocToSqlite(documentId, e, blockRepo, tagRepo, assetRepo)
-          setSaveStatus('saved')
+          void saveBoxDocToSqlite(documentId, e, blockRepo, tagRepo, assetRepo)
+            .then(() => setSaveStatus('saved'))
+            .catch((err) => console.error('Failed to save editor state:', err))
         }, 300)
       }
     },
@@ -514,27 +588,54 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
 
   editorRef.current = editor
 
-  // Reconcile existing dateDividers (linear, non-empty, derived year/month) and generate missing ones on load
+  // Load document content from SQLite, then reconcile existing dateDividers and generate missing ones
   useEffect(() => {
     if (!editor || editor.isDestroyed) return
-    editor.commands.reconcileDateDividers()
-    let hasDivider = false
-    let hasBox = false
-    editor.state.doc.forEach((node) => {
-      if (node.type.name === 'dateDivider') hasDivider = true
-      if (node.type.name === 'boxBlock') hasBox = true
-    })
-    if (!hasDivider && hasBox) {
-      editor.commands.generateMissingDateDividers()
+
+    const runDateDividerReconcile = () => {
+      if (!editor || editor.isDestroyed) return
+      editor.commands.reconcileDateDividers()
+      let hasDivider = false
+      let hasBox = false
+      editor.state.doc.forEach((node) => {
+        if (node.type.name === 'dateDivider') hasDivider = true
+        if (node.type.name === 'boxBlock') hasBox = true
+      })
+      if (!hasDivider && hasBox) {
+        editor.commands.generateMissingDateDividers()
+      }
     }
-  }, [editor, documentId])
+
+    if (!blockRepo || !tagRepo || !documentId) {
+      isDocLoadedRef.current = true
+      runDateDividerReconcile()
+      return
+    }
+
+    let cancelled = false
+    isDocLoadedRef.current = false
+    void loadBoxDocFromSqlite(documentId, blockRepo, tagRepo)
+      .then((doc) => {
+        if (cancelled || !editor || editor.isDestroyed) return
+        editor.commands.setContent(doc, { emitUpdate: false })
+        isDocLoadedRef.current = true
+        runDateDividerReconcile()
+      })
+      .catch((err) => console.error('Failed to load document from SQLite:', err))
+
+    return () => {
+      cancelled = true
+    }
+  }, [editor, blockRepo, tagRepo, documentId])
 
   // Flush on unmount
   useEffect(() => {
     return () => {
-      if (saveTimeoutRef.current && blockRepo && tagRepo && documentId && editor) {
+      if (saveTimeoutRef.current && blockRepo && tagRepo && documentId && editor && isDocLoadedRef.current) {
         clearTimeout(saveTimeoutRef.current)
-        saveBoxDocToSqlite(documentId, editor, blockRepo, tagRepo, assetRepo)
+        void saveBoxDocToSqlite(documentId, editor, blockRepo, tagRepo, assetRepo).catch((err) =>
+          console.error('Failed to flush editor state on unmount:', err)
+        )
       }
     }
   }, [blockRepo, tagRepo, assetRepo, documentId, editor])
@@ -630,7 +731,9 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
             val_num_min: typeof val === 'number' ? val : (val as any)?.min ?? undefined,
             val_num_max: typeof val === 'number' ? val : (val as any)?.max ?? undefined,
           }
-          tagRepo.setBlockTagValue(record)
+          void Promise.resolve(tagRepo.setBlockTagValue(record)).catch((err) =>
+            console.error('Failed to save block tag value:', err)
+          )
           recordsToUpdate.push(record)
         }
         if (recordsToUpdate.length > 0) {
@@ -712,7 +815,9 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
 
       if (tagRepo) {
         if (instanceIdToRemove !== undefined) {
-          tagRepo.deleteBlockTagInstanceValues(targetBlockId, tagIdToRemove, instanceIdToRemove)
+          void Promise.resolve(
+            tagRepo.deleteBlockTagInstanceValues(targetBlockId, tagIdToRemove, instanceIdToRemove)
+          ).catch((err) => console.error('Failed to delete block tag values:', err))
         }
         setBlockValuesMap((prev) => {
           const existing = prev[targetBlockId] || []
@@ -752,7 +857,9 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
       let nextBlockValues: BlockTagValue[]
 
       if (isEmpty) {
-        tagRepo.deleteBlockTagValue(blockId, tagId, propertyId, instanceId)
+        void Promise.resolve(
+          tagRepo.deleteBlockTagValue(blockId, tagId, propertyId, instanceId)
+        ).catch((err) => console.error('Failed to delete block tag value:', err))
         nextBlockValues = existing.filter(
           (v) =>
             !(
@@ -771,7 +878,9 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
           val_num_min: numMin,
           val_num_max: numMax,
         }
-        tagRepo.setBlockTagValue(record)
+        void Promise.resolve(tagRepo.setBlockTagValue(record)).catch((err) =>
+          console.error('Failed to set block tag value:', err)
+        )
         const filtered = existing.filter(
           (v) =>
             !(
@@ -856,12 +965,12 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
       }
 
       if (mergedIntoOther) {
-        tagRepo.deleteBlockTagInstanceValues(blockId, tagId, instanceId)
+        void Promise.resolve(tagRepo.deleteBlockTagInstanceValues(blockId, tagId, instanceId)).catch(() => {})
         nextBlockValues = nextBlockValues.filter(
           (v) => !(v.tag_id === tagId && (v.instance_id ?? '') === instanceId)
         )
       } else if (unboundPreset) {
-        tagRepo.updateBlockTagInstancePreset(blockId, tagId, instanceId, null)
+        void Promise.resolve(tagRepo.updateBlockTagInstancePreset(blockId, tagId, instanceId, null)).catch(() => {})
       }
 
       blockValuesMapRef.current = { ...blockValuesMapRef.current, [blockId]: nextBlockValues }
@@ -873,15 +982,16 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
     [editor, tagRepo]
   )
 
-  const handleCreateTag = (name: string) => {
+  const handleCreateTag = async (name: string) => {
     if (!tagRepo || !activePicker?.blockId) return
-    const newTag = tagRepo.createTag({
+    const targetBlockId = activePicker.blockId
+    const newTag = await tagRepo.createTag({
       id: `tag_${Date.now()}`,
       name,
       color: '#8b5cf6',
     })
     setTagVersion((v) => v + 1)
-    applyTagToBlock(newTag, activePicker.blockId)
+    applyTagToBlock(newTag, targetBlockId)
     setActivePicker(null)
   }
 

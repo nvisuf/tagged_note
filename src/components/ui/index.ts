@@ -43,3 +43,9 @@ export {
   DropdownMenuSubTrigger,
   DropdownMenuSubContent,
 } from "./dropdown-menu"
+export {
+  ContextMenuProvider,
+  useContextMenu,
+  type ContextMenuItem,
+  type ContextMenuContextValue,
+} from "./context-menu"

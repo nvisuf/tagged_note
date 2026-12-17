@@ -15,12 +15,13 @@ import { DynamicPropertyFilterInput } from '../components/query/DynamicPropertyF
 import type { EntityType, Tag, TagProperty, TagPreset } from '../types/domain'
 import type { EntityQueryResult, QueryRepository } from '../db/repositories/query-repo'
 import type { TagRepository } from '../db/repositories/tag-repo'
-import type { TagSchemaCache } from '../services/tag-schema-cache'
+import type { MaybeAsyncRepo } from '../db/rpc-client'
+import type { TagSchemaCacheReader } from '../services/tag-schema-cache'
 
 interface QuerySearchViewProps {
-  queryRepo: QueryRepository
-  tagRepo: TagRepository
-  tagSchemaCache?: TagSchemaCache
+  queryRepo: MaybeAsyncRepo<QueryRepository>
+  tagRepo: MaybeAsyncRepo<TagRepository>
+  tagSchemaCache?: TagSchemaCacheReader
   onNavigateToDocument: (documentId: string, blockId?: string) => void
 }
 
@@ -40,6 +41,7 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
   const [activeTab, setActiveTab] = useState<'fts' | 'property'>('fts')
   const [keyword, setKeyword] = useState('')
   const [results, setResults] = useState<EntityQueryResult[]>([])
+  const [resultTagsMap, setResultTagsMap] = useState<Record<string, string[]>>({})
 
   // Property filter states
   const [tags, setTags] = useState<Tag[]>([])
@@ -83,17 +85,42 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
     })
   }
 
-  const loadTagsAndPresets = () => {
-    const list = tagRepo.listTags()
+  const loadTagsAndPresets = async () => {
+    const [list, presetList, propsList] = await Promise.all([
+      Promise.resolve(tagRepo.listTags()),
+      Promise.resolve(tagRepo.listAllPresets()),
+      Promise.resolve(tagRepo.listAllProperties()),
+    ])
     setTags(list)
-    const presetList = tagRepo.listAllPresets()
     setPresets(presetList)
-    setAllProperties(tagRepo.listAllProperties() as any)
+    setAllProperties(propsList as any)
   }
 
   useEffect(() => {
-    loadTagsAndPresets()
+    void loadTagsAndPresets()
   }, [tagRepo])
+
+  useEffect(() => {
+    if (results.length === 0) {
+      setResultTagsMap({})
+      return
+    }
+    let cancelled = false
+    Promise.all(
+      results.map(async (item) => {
+        const list = await tagRepo.getEntityTags(item.entityType, item.entityId)
+        return [`${item.entityType}:${item.entityId}`, list] as const
+      })
+    )
+      .then((entries) => {
+        if (cancelled) return
+        setResultTagsMap(Object.fromEntries(entries))
+      })
+      .catch((err) => console.error('Failed to load entity tags for results:', err))
+    return () => {
+      cancelled = true
+    }
+  }, [results, tagRepo])
 
   useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
@@ -110,14 +137,23 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
   }, [isTargetDropdownOpen])
 
   useEffect(() => {
+    let cancelled = false
     if (selectedTagId) {
-      const props = tagSchemaCache
-        ? tagSchemaCache.getEffectiveProperties(selectedTagId)
-        : tagRepo.getTagProperties(selectedTagId)
-      setProperties(props)
+      if (tagSchemaCache) {
+        setProperties(tagSchemaCache.getEffectiveProperties(selectedTagId))
+      } else {
+        Promise.resolve(tagRepo.getTagProperties(selectedTagId))
+          .then((props) => {
+            if (!cancelled) setProperties(props)
+          })
+          .catch((err) => console.error('Failed to load tag properties:', err))
+      }
     } else {
-      const allProps = tagRepo.listAllProperties()
-      setProperties(allProps as any)
+      Promise.resolve(tagRepo.listAllProperties())
+        .then((allProps) => {
+          if (!cancelled) setProperties(allProps as any)
+        })
+        .catch((err) => console.error('Failed to load all properties:', err))
     }
     setSelectedPropId('')
     setNumMin('')
@@ -126,6 +162,9 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
     setTextMatch('')
     setSelectedOptionVal('')
     setSelectedRefTagId('')
+    return () => {
+      cancelled = true
+    }
   }, [selectedTagId, tagRepo, tagSchemaCache])
 
   const getTagName = (tagId: string) => {
@@ -188,12 +227,12 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
       })
     : presets
 
-  const handleFtsSearch = () => {
+  const handleFtsSearch = async () => {
     if (!keyword.trim()) {
       setResults([])
       return
     }
-    const blocks = queryRepo.searchFTS(keyword)
+    const blocks = await queryRepo.searchFTS(keyword)
     setResults(
       blocks.map((b) => ({
         entityType: 'block' as const,
@@ -209,7 +248,7 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
 
   const selectedProp = properties.find((p) => p.id === selectedPropId) || null
 
-  const handlePropertyQuery = () => {
+  const handlePropertyQuery = async () => {
     let min: number | undefined
     let max: number | undefined
 
@@ -238,7 +277,7 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
         : undefined
 
     if (selectedPreset) {
-      const blocks = queryRepo.queryBlocksByPreset(selectedPreset, {
+      const blocks = await queryRepo.queryBlocksByPreset(selectedPreset, {
         property_id: selectedPropId || undefined,
         num_min: min,
         num_max: max,
@@ -260,7 +299,7 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
     }
 
     if (selectedTagId || selectedPropId) {
-      const res = queryRepo.queryEntities({
+      const res = await queryRepo.queryEntities({
         tagId: selectedTagId || undefined,
         includeTagDescendants: includeDescendants,
         propertyId: selectedPropId || undefined,
@@ -612,7 +651,7 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
         ) : (
           <div className="space-y-2">
             {results.map((item) => {
-              const entityTags = tagRepo.getEntityTags(item.entityType, item.entityId)
+              const entityTags = resultTagsMap[`${item.entityType}:${item.entityId}`] || []
               const canNavigate = item.entityType === 'block' || item.entityType === 'document'
               const testId =
                 item.entityType === 'block'

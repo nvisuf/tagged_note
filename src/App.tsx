@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { FileText, Plus } from 'lucide-react'
 import { Button } from './components/ui/button'
+import { ContextMenuProvider } from './components/ui/context-menu'
 import { Sidebar } from './components/layout/Sidebar'
 import { Header } from './components/layout/Header'
 import { TagManagerView } from './views/TagManagerView'
@@ -33,24 +34,53 @@ export default function App() {
   const [isSaving] = useState(false)
   const [repos, setRepos] = useState<AppRepositories | null>(null)
   const [entityTagVersion, setEntityTagVersion] = useState(0)
+  const [missingAssetsCount, setMissingAssetsCount] = useState(0)
 
   // Initialize DB singleton and seed default document if empty
   useEffect(() => {
     let isMounted = true
 
+    let unsubscribeEvents: (() => void) | null = null
+
     getDatabaseService()
-      .then((services) => {
+      .then(async (services) => {
         if (!isMounted) return
         setRepos(services)
-        const docs = services.docRepo.listDocuments()
+        const [docs, folders, tags, missingCount] = await Promise.all([
+          services.docRepo.listDocuments(),
+          services.folderRepo.listFolders(),
+          services.tagRepo.listTags(),
+          services.assetRepo.countMissingAssets(),
+        ])
+        if (!isMounted) return
         setDocuments(docs)
-        setFolders(services.folderRepo.listFolders())
-        setTags(services.tagRepo.listTags())
+        setFolders(folders)
+        setTags(tags)
+        setMissingAssetsCount(missingCount)
         const currentActiveId = useAppStore.getState().activeDocumentId
         const hasValidActiveDoc = currentActiveId !== null && docs.some((d) => d.id === currentActiveId)
         if (!hasValidActiveDoc) {
           useAppStore.setState({ activeDocumentId: docs.length > 0 ? docs[0].id : null })
         }
+
+        unsubscribeEvents = services.subscribeEvents(async (ev) => {
+          if (!isMounted) return
+          if (ev.type === 'fs_synced' || ev.type === 'roots_changed' || ev.type === 'db_mutated') {
+            const [latestFolders, latestMissing] = await Promise.all([
+              services.folderRepo.listFolders(),
+              services.assetRepo.countMissingAssets(),
+            ])
+            if (isMounted) {
+              setFolders(latestFolders)
+              setMissingAssetsCount(latestMissing)
+            }
+            if (ev.type === 'db_mutated' && ev.scope === 'tag_schema') {
+              const latestTags = await services.tagRepo.listTags()
+              if (isMounted) setTags(latestTags)
+            }
+          }
+        })
+
         setIsLoading(false)
       })
       .catch((err) => {
@@ -60,16 +90,9 @@ export default function App() {
         setIsLoading(false)
       })
 
-    const handleBeforeUnload = () => {
-      if (repos?.adapter && 'persistNow' in repos.adapter) {
-        (repos.adapter as any).persistNow()
-      }
-    }
-    window.addEventListener('beforeunload', handleBeforeUnload)
-
     return () => {
       isMounted = false
-      window.removeEventListener('beforeunload', handleBeforeUnload)
+      unsubscribeEvents?.()
     }
   }, [])
 
@@ -82,67 +105,143 @@ export default function App() {
     }
   }, [theme])
 
-  const handleCreateDocument = (folderId?: string | null) => {
+  const handleCreateDocument = async (folderId?: string | null) => {
     if (!repos) return
-    const newDoc = repos.docRepo.createDocument({
+    const newDoc = await repos.docRepo.createDocument({
       id: `doc_${Date.now()}`,
       title: '新文档',
       folder_id: folderId ?? null,
     })
-    setDocuments(repos.docRepo.listDocuments())
+    setDocuments(await repos.docRepo.listDocuments())
     setActiveDocumentId(newDoc.id)
   }
 
-  const handleCreateFolder = (parentId?: string | null) => {
+  const handleCreateFolder = async (parentId?: string | null) => {
     if (!repos) return
     const name = window.prompt('请输入文件夹名称', '新建文件夹')
     if (!name || !name.trim()) return
-    repos.folderRepo.createFolder({
-      name: name.trim(),
-      parent_id: parentId ?? null,
-    })
-    setFolders(repos.folderRepo.listFolders())
-  }
-
-  const handleDeleteFolder = (id: string) => {
-    if (!repos) return
-    repos.folderRepo.trashFolder(id)
-    setFolders(repos.folderRepo.listFolders())
-    setEntityTagVersion((v) => v + 1)
-  }
-
-  const handleMoveDocumentToFolder = (docId: string, folderId: string | null) => {
-    if (!repos) return
-    repos.docRepo.moveDocumentToFolder(docId, folderId)
-    setDocuments(repos.docRepo.listDocuments())
-    setEntityTagVersion((v) => v + 1)
-  }
-
-  const handleMoveFolder = (folderId: string, newParentId: string | null) => {
-    if (!repos) return
     try {
-      repos.folderRepo.moveFolder(folderId, newParentId)
-      setFolders(repos.folderRepo.listFolders())
-      setEntityTagVersion((v) => v + 1)
+      await repos.fileSync.createFolder({
+        name: name.trim(),
+        parentId: parentId ?? null,
+      })
+      setFolders(await repos.folderRepo.listFolders())
     } catch (err: any) {
-      console.warn('Folder move rejected:', err?.message || err)
+      window.alert(err?.message || '创建文件夹失败')
     }
   }
 
-  const handleDeleteDocument = (id: string) => {
+  const handleDeleteFolder = async (id: string) => {
     if (!repos) return
-    repos.docRepo.trashDocument(id)
-    const remaining = repos.docRepo.listDocuments()
+    const target = useAppStore.getState().folders.find((f) => f.id === id)
+    if (target?.root_id && !window.confirm(`确定将硬盘文件夹「${target.name}」移入系统回收站吗？`)) {
+      return
+    }
+    try {
+      await repos.fileSync.trashFolder(id)
+      const [latestFolders, latestMissing] = await Promise.all([
+        repos.folderRepo.listFolders(),
+        repos.assetRepo.countMissingAssets(),
+      ])
+      setFolders(latestFolders)
+      setMissingAssetsCount(latestMissing)
+      if (useAppStore.getState().selectedDatabaseFolderId === id) {
+        useAppStore.getState().selectDatabaseFolder(null, null)
+      }
+      setEntityTagVersion((v) => v + 1)
+    } catch (err: any) {
+      window.alert(err?.message || '删除文件夹失败')
+    }
+  }
+
+  const handleRenameFolder = async (folder: { id: string; name: string }) => {
+    if (!repos) return
+    const name = window.prompt('重命名文件夹', folder.name)
+    if (!name?.trim() || name.trim() === folder.name) return
+    try {
+      await repos.fileSync.renameFolder(folder.id, name.trim())
+      setFolders(await repos.folderRepo.listFolders())
+    } catch (err: any) {
+      window.alert(err?.message || '重命名文件夹失败')
+    }
+  }
+
+  const handleRevealFolder = async (folderId: string) => {
+    if (!repos) return
+    try {
+      await repos.fileSync.revealInExplorer('folder', folderId)
+    } catch (err: any) {
+      window.alert(err?.message || '打开资源管理器失败')
+    }
+  }
+
+  const handleBindStorageRootFromSidebar = async () => {
+    if (!repos) return
+    try {
+      const picked = await repos.fileSync.pickFolderDialog()
+      if (!picked) return
+      const res = await repos.fileSync.bindStorageRoot(picked)
+      const [latestFolders, latestMissing] = await Promise.all([
+        repos.folderRepo.listFolders(),
+        repos.assetRepo.countMissingAssets(),
+      ])
+      setFolders(latestFolders)
+      setMissingAssetsCount(latestMissing)
+      const rootFolder = latestFolders.find((f) => f.root_id === res.root.id && (f.relative_path ?? '') === '')
+      useAppStore.getState().selectDatabaseFolder(rootFolder?.id ?? null, res.root.id)
+    } catch (err: any) {
+      window.alert(err?.message || '绑定文件夹失败')
+    }
+  }
+
+  const handleScanAllRootsFromSidebar = async () => {
+    if (!repos) return
+    try {
+      await repos.fileSync.scanAllRoots()
+      const [latestFolders, latestMissing] = await Promise.all([
+        repos.folderRepo.listFolders(),
+        repos.assetRepo.countMissingAssets(),
+      ])
+      setFolders(latestFolders)
+      setMissingAssetsCount(latestMissing)
+    } catch (err: any) {
+      window.alert(err?.message || '同步扫描失败')
+    }
+  }
+
+  const handleMoveDocumentToFolder = async (docId: string, folderId: string | null) => {
+    if (!repos) return
+    await repos.docRepo.moveDocumentToFolder(docId, folderId)
+    setDocuments(await repos.docRepo.listDocuments())
+    setEntityTagVersion((v) => v + 1)
+  }
+
+  const handleMoveFolder = async (folderId: string, newParentId: string | null) => {
+    if (!repos) return
+    try {
+      await repos.fileSync.moveFolder(folderId, newParentId)
+      setFolders(await repos.folderRepo.listFolders())
+      setEntityTagVersion((v) => v + 1)
+    } catch (err: any) {
+      console.warn('Folder move rejected:', err?.message || err)
+      window.alert(err?.message || '移动文件夹失败')
+    }
+  }
+
+  const handleDeleteDocument = async (id: string) => {
+    if (!repos) return
+    await repos.docRepo.trashDocument(id)
+    const remaining = await repos.docRepo.listDocuments()
     setDocuments(remaining)
     if (activeDocumentId === id) {
       setActiveDocumentId(remaining.length > 0 ? remaining[0].id : null)
     }
   }
 
-  const handleTitleChange = (newTitle: string) => {
+  const handleTitleChange = async (newTitle: string) => {
     if (!repos || !activeDocumentId) return
-    repos.docRepo.updateDocument(activeDocumentId, { title: newTitle })
-    setDocuments(repos.docRepo.listDocuments())
+    await repos.docRepo.updateDocument(activeDocumentId, { title: newTitle })
+    setDocuments(await repos.docRepo.listDocuments())
   }
 
   const activeDoc = documents.find((d) => d.id === activeDocumentId)
@@ -168,15 +267,21 @@ export default function App() {
   }
 
   return (
+    <ContextMenuProvider>
     <div data-testid="app-shell" className="min-h-screen bg-background text-foreground flex overflow-hidden">
       {/* Sidebar */}
       <Sidebar
         onCreateDocument={handleCreateDocument}
         onDeleteDocument={handleDeleteDocument}
         onCreateFolder={handleCreateFolder}
+        onRenameFolder={handleRenameFolder}
         onDeleteFolder={handleDeleteFolder}
         onMoveDocumentToFolder={handleMoveDocumentToFolder}
         onMoveFolder={handleMoveFolder}
+        onRevealFolder={handleRevealFolder}
+        onBindStorageRoot={handleBindStorageRootFromSidebar}
+        onScanAllRoots={handleScanAllRootsFromSidebar}
+        missingAssetsCount={missingAssetsCount}
         tagRepo={repos?.tagRepo}
         folderRepo={repos?.folderRepo}
         tagSchemaCache={repos?.tagSchemaCache}
@@ -229,7 +334,18 @@ export default function App() {
 
           {activeView === 'database' && (
             <div data-testid="view-database" className="max-w-[86rem] mx-auto py-8 px-6">
-              <DatabaseView />
+              <DatabaseView
+                repos={repos}
+                onFoldersChanged={async () => {
+                  if (!repos) return
+                  const [latestFolders, latestMissing] = await Promise.all([
+                    repos.folderRepo.listFolders(),
+                    repos.assetRepo.countMissingAssets(),
+                  ])
+                  setFolders(latestFolders)
+                  setMissingAssetsCount(latestMissing)
+                }}
+              />
             </div>
           )}
 
@@ -299,17 +415,29 @@ export default function App() {
               <TrashView
                 docRepo={repos.docRepo}
                 tagRepo={repos.tagRepo}
-                onDocumentRestored={(docId) => {
-                  const updatedDocs = repos.docRepo.listDocuments()
+                folderRepo={repos.folderRepo}
+                assetRepo={repos.assetRepo}
+                fileSync={repos.fileSync}
+                onDocumentRestored={async (docId) => {
+                  const updatedDocs = await repos.docRepo.listDocuments()
                   setDocuments(updatedDocs)
                   setActiveDocumentId(docId)
                 }}
-                onTagRestored={() => {
-                  setTags(repos.tagRepo.listTags())
+                onFolderRestored={async () => {
+                  setFolders(await repos.folderRepo.listFolders())
+                  setMissingAssetsCount(await repos.assetRepo.countMissingAssets())
                 }}
-                onTrashCleared={() => {
-                  setDocuments(repos.docRepo.listDocuments())
-                  setTags(repos.tagRepo.listTags())
+                onAssetRestored={async () => {
+                  setFolders(await repos.folderRepo.listFolders())
+                  setMissingAssetsCount(await repos.assetRepo.countMissingAssets())
+                }}
+                onTagRestored={async () => {
+                  setTags(await repos.tagRepo.listTags())
+                }}
+                onTrashCleared={async () => {
+                  setDocuments(await repos.docRepo.listDocuments())
+                  setFolders(await repos.folderRepo.listFolders())
+                  setTags(await repos.tagRepo.listTags())
                 }}
               />
             </div>
@@ -317,5 +445,6 @@ export default function App() {
         </main>
       </div>
     </div>
+    </ContextMenuProvider>
   )
 }

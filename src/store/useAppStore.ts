@@ -14,6 +14,16 @@ export type ActiveView =
   | 'trash'
   | 'editor'
 export type ThemeMode = 'light' | 'dark'
+export type SidebarSectionId = 'docs' | 'assets'
+
+export const SIDEBAR_MIN_WIDTH = 200
+export const SIDEBAR_MAX_WIDTH = 480
+export const SIDEBAR_DEFAULT_WIDTH = 256
+
+export function clampSidebarWidth(width: number): number {
+  if (!Number.isFinite(width)) return SIDEBAR_DEFAULT_WIDTH
+  return Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, Math.round(width)))
+}
 
 export interface DocumentDisplayOptions {
   showTags: boolean
@@ -45,6 +55,13 @@ interface AppState {
   selectedTagId: string | null
   selectedBlockIds: string[]
   isSidebarCollapsed: boolean
+  sidebarWidth: number
+  sidebarSectionOrder: SidebarSectionId[]
+  sidebarSectionCollapsed: Record<SidebarSectionId, boolean>
+  selectedDatabaseFolderId: string | null
+  selectedDatabaseRootId: string | null
+  databaseShowMissingOnly: boolean
+  databaseIncludeSubfolders: boolean
   documentDisplayOptions: Record<string, DocumentDisplayOptions>
 
   setActiveView: (view: ActiveView) => void
@@ -54,6 +71,12 @@ interface AppState {
   toggleTheme: () => void
   toggleSidebar: () => void
   setSidebarCollapsed: (collapsed: boolean) => void
+  setSidebarWidth: (width: number) => void
+  setSidebarSectionOrder: (order: SidebarSectionId[]) => void
+  toggleSidebarSection: (section: SidebarSectionId) => void
+  selectDatabaseFolder: (folderId: string | null, rootId?: string | null) => void
+  setDatabaseShowMissingOnly: (showMissingOnly: boolean) => void
+  setDatabaseIncludeSubfolders: (includeSubfolders: boolean) => void
   setDocuments: (docs: Document[]) => void
   setFolders: (folders: Folder[]) => void
   addDocument: (doc: Document) => void
@@ -75,6 +98,13 @@ export const useAppStore = create<AppState>()(
       selectedTagId: null,
       selectedBlockIds: [],
       isSidebarCollapsed: false,
+      sidebarWidth: SIDEBAR_DEFAULT_WIDTH,
+      sidebarSectionOrder: ['docs', 'assets'],
+      sidebarSectionCollapsed: { docs: false, assets: false },
+      selectedDatabaseFolderId: null,
+      selectedDatabaseRootId: null,
+      databaseShowMissingOnly: false,
+      databaseIncludeSubfolders: true,
       documentDisplayOptions: {},
 
       setActiveView: (view) => set({ activeView: view }),
@@ -103,6 +133,24 @@ export const useAppStore = create<AppState>()(
       }),
       toggleSidebar: () => set((state) => ({ isSidebarCollapsed: !state.isSidebarCollapsed })),
       setSidebarCollapsed: (isSidebarCollapsed) => set({ isSidebarCollapsed }),
+      setSidebarWidth: (width) => set({ sidebarWidth: clampSidebarWidth(width) }),
+      setSidebarSectionOrder: (sidebarSectionOrder) => set({ sidebarSectionOrder }),
+      toggleSidebarSection: (section) =>
+        set((state) => ({
+          sidebarSectionCollapsed: {
+            ...state.sidebarSectionCollapsed,
+            [section]: !state.sidebarSectionCollapsed[section],
+          },
+        })),
+      selectDatabaseFolder: (folderId, rootId = null) =>
+        set({
+          selectedDatabaseFolderId: folderId,
+          selectedDatabaseRootId: rootId,
+          databaseShowMissingOnly: false,
+          activeView: 'database',
+        }),
+      setDatabaseShowMissingOnly: (databaseShowMissingOnly) => set({ databaseShowMissingOnly }),
+      setDatabaseIncludeSubfolders: (databaseIncludeSubfolders) => set({ databaseIncludeSubfolders }),
       setDocuments: (documents) => set({ documents }),
       setFolders: (folders) => set({ folders }),
       addDocument: (doc) => set((state) => ({ documents: [doc, ...state.documents] })),
@@ -136,6 +184,12 @@ export const useAppStore = create<AppState>()(
         theme: state.theme,
         selectedTagId: state.selectedTagId,
         isSidebarCollapsed: state.isSidebarCollapsed,
+        sidebarWidth: state.sidebarWidth,
+        sidebarSectionOrder: state.sidebarSectionOrder,
+        sidebarSectionCollapsed: state.sidebarSectionCollapsed,
+        selectedDatabaseFolderId: state.selectedDatabaseFolderId,
+        selectedDatabaseRootId: state.selectedDatabaseRootId,
+        databaseIncludeSubfolders: state.databaseIncludeSubfolders,
         documentDisplayOptions: state.documentDisplayOptions,
       }),
     }

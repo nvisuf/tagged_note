@@ -25,10 +25,15 @@ export interface CreateAssetParams {
 
 export interface ListAssetsFilters {
   folderId?: string | null
+  folderIds?: string[]
   assetKind?: AssetKind
   rootId?: string
   includeTrashed?: boolean
   includeMissing?: boolean
+  missingOnly?: boolean
+  search?: string
+  limit?: number
+  offset?: number
 }
 
 export interface SyncBlockAssetRef {
@@ -114,6 +119,64 @@ export class AssetRepository {
     )
   }
 
+  getAssetByFsId(rootId: string, fsFileId: string): Asset | null {
+    return this.db.queryOne<Asset>(
+      `SELECT * FROM assets WHERE root_id = ? AND fs_file_id = ? AND deleted_at IS NULL`,
+      [rootId, fsFileId]
+    )
+  }
+
+  findAssetsByQuickHash(quickHash: string, sizeBytes: number, rootId?: string): Asset[] {
+    if (rootId) {
+      return this.db.query<Asset>(
+        `SELECT * FROM assets
+         WHERE root_id = ? AND quick_hash = ? AND size_bytes = ? AND deleted_at IS NULL
+         ORDER BY CASE WHEN missing_at IS NOT NULL THEN 0 ELSE 1 END, updated_at DESC`,
+        [rootId, quickHash, sizeBytes]
+      )
+    }
+    return this.db.query<Asset>(
+      `SELECT * FROM assets
+       WHERE quick_hash = ? AND size_bytes = ? AND deleted_at IS NULL
+       ORDER BY CASE WHEN missing_at IS NOT NULL THEN 0 ELSE 1 END, updated_at DESC`,
+      [quickHash, sizeBytes]
+    )
+  }
+
+  listAssetsByRoot(rootId: string, includeMissing = true, includeTrashed = false): Asset[] {
+    const conditions = ['root_id = ?']
+    if (!includeTrashed) conditions.push('deleted_at IS NULL')
+    if (!includeMissing) conditions.push('missing_at IS NULL')
+    return this.db.query<Asset>(
+      `SELECT * FROM assets WHERE ${conditions.join(' AND ')} ORDER BY relative_path ASC`,
+      [rootId]
+    )
+  }
+
+  listMissingAssets(rootId?: string): Asset[] {
+    if (rootId) {
+      return this.db.query<Asset>(
+        `SELECT * FROM assets WHERE root_id = ? AND missing_at IS NOT NULL AND deleted_at IS NULL ORDER BY missing_at DESC`,
+        [rootId]
+      )
+    }
+    return this.db.query<Asset>(
+      `SELECT * FROM assets WHERE missing_at IS NOT NULL AND deleted_at IS NULL ORDER BY missing_at DESC`
+    )
+  }
+
+  countMissingAssets(rootId?: string): number {
+    const row = rootId
+      ? this.db.queryOne<{ c: number }>(
+          `SELECT COUNT(*) AS c FROM assets WHERE root_id = ? AND missing_at IS NOT NULL AND deleted_at IS NULL`,
+          [rootId]
+        )
+      : this.db.queryOne<{ c: number }>(
+          `SELECT COUNT(*) AS c FROM assets WHERE missing_at IS NOT NULL AND deleted_at IS NULL`
+        )
+    return row?.c ?? 0
+  }
+
   upsertAssetByPath(params: CreateAssetParams): { asset: Asset; created: boolean } {
     const rootId = params.root_id || DEFAULT_STORAGE_ROOT_ID
     const existing = this.getAssetByRootPath(rootId, params.relative_path)
@@ -131,10 +194,16 @@ export class AssetRepository {
     if (!filters?.includeTrashed) {
       conditions.push('deleted_at IS NULL')
     }
-    if (!filters?.includeMissing) {
+    if (filters?.missingOnly) {
+      conditions.push('missing_at IS NOT NULL')
+    } else if (!filters?.includeMissing) {
       conditions.push('missing_at IS NULL')
     }
-    if (filters?.folderId !== undefined) {
+    if (filters?.folderIds && filters.folderIds.length > 0) {
+      const placeholders = filters.folderIds.map(() => '?').join(', ')
+      conditions.push(`folder_id IN (${placeholders})`)
+      args.push(...filters.folderIds)
+    } else if (filters?.folderId !== undefined) {
       if (filters.folderId === null) {
         conditions.push('folder_id IS NULL')
       } else {
@@ -150,9 +219,65 @@ export class AssetRepository {
       conditions.push('root_id = ?')
       args.push(filters.rootId)
     }
+    if (filters?.search && filters.search.trim()) {
+      const q = `%${filters.search.trim().toLowerCase()}%`
+      conditions.push('(LOWER(original_name) LIKE ? OR LOWER(relative_path) LIKE ?)')
+      args.push(q, q)
+    }
 
     const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : ''
-    return this.db.query<Asset>(`SELECT * FROM assets ${whereSql} ORDER BY updated_at DESC`, args)
+    const limitSql =
+      typeof filters?.limit === 'number' && filters.limit > 0
+        ? ` LIMIT ${Math.floor(filters.limit)}${
+            typeof filters.offset === 'number' && filters.offset >= 0
+              ? ` OFFSET ${Math.floor(filters.offset)}`
+              : ''
+          }`
+        : ''
+    return this.db.query<Asset>(`SELECT * FROM assets ${whereSql} ORDER BY updated_at DESC${limitSql}`, args)
+  }
+
+  countAssets(filters?: ListAssetsFilters): number {
+    const conditions: string[] = []
+    const args: any[] = []
+
+    if (!filters?.includeTrashed) {
+      conditions.push('deleted_at IS NULL')
+    }
+    if (filters?.missingOnly) {
+      conditions.push('missing_at IS NOT NULL')
+    } else if (!filters?.includeMissing) {
+      conditions.push('missing_at IS NULL')
+    }
+    if (filters?.folderIds && filters.folderIds.length > 0) {
+      const placeholders = filters.folderIds.map(() => '?').join(', ')
+      conditions.push(`folder_id IN (${placeholders})`)
+      args.push(...filters.folderIds)
+    } else if (filters?.folderId !== undefined) {
+      if (filters.folderId === null) {
+        conditions.push('folder_id IS NULL')
+      } else {
+        conditions.push('folder_id = ?')
+        args.push(filters.folderId)
+      }
+    }
+    if (filters?.assetKind) {
+      conditions.push('asset_kind = ?')
+      args.push(filters.assetKind)
+    }
+    if (filters?.rootId) {
+      conditions.push('root_id = ?')
+      args.push(filters.rootId)
+    }
+    if (filters?.search && filters.search.trim()) {
+      const q = `%${filters.search.trim().toLowerCase()}%`
+      conditions.push('(LOWER(original_name) LIKE ? OR LOWER(relative_path) LIKE ?)')
+      args.push(q, q)
+    }
+
+    const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : ''
+    const row = this.db.queryOne<{ c: number }>(`SELECT COUNT(*) AS c FROM assets ${whereSql}`, args)
+    return row?.c ?? 0
   }
 
   updateAsset(
@@ -160,9 +285,17 @@ export class AssetRepository {
     updates: Partial<
       Pick<
         Asset,
+        | 'root_id'
         | 'folder_id'
         | 'relative_path'
+        | 'fs_file_id'
+        | 'quick_hash'
+        | 'sha256'
         | 'original_name'
+        | 'ext'
+        | 'mime_type'
+        | 'asset_kind'
+        | 'size_bytes'
         | 'thumb_path'
         | 'preview_status'
         | 'rating'
@@ -170,6 +303,7 @@ export class AssetRepository {
         | 'source_url'
         | 'meta_json'
         | 'missing_at'
+        | 'deleted_at'
       >
     >
   ): Asset | null {
@@ -185,14 +319,23 @@ export class AssetRepository {
 
     this.db.execute(
       `UPDATE assets SET
-         folder_id = ?, relative_path = ?, original_name = ?, thumb_path = ?,
+         root_id = ?, folder_id = ?, relative_path = ?, fs_file_id = ?, quick_hash = ?, sha256 = ?,
+         original_name = ?, ext = ?, mime_type = ?, asset_kind = ?, size_bytes = ?, thumb_path = ?,
          preview_status = ?, rating = ?, annotation = ?, source_url = ?,
-         meta_json = ?, missing_at = ?, updated_at = ?
+         meta_json = ?, missing_at = ?, deleted_at = ?, updated_at = ?
        WHERE id = ?`,
       [
+        next.root_id,
         next.folder_id ?? null,
         next.relative_path,
+        next.fs_file_id ?? null,
+        next.quick_hash ?? null,
+        next.sha256 ?? null,
         next.original_name,
+        next.ext,
+        next.mime_type,
+        next.asset_kind,
+        next.size_bytes,
         next.thumb_path ?? null,
         next.preview_status,
         next.rating,
@@ -200,6 +343,7 @@ export class AssetRepository {
         next.source_url ?? null,
         next.meta_json,
         next.missing_at ?? null,
+        next.deleted_at ?? null,
         now,
         id,
       ]
@@ -213,7 +357,17 @@ export class AssetRepository {
   }
 
   restoreAsset(id: string): void {
-    this.db.execute(`UPDATE assets SET deleted_at = NULL WHERE id = ?`, [id])
+    this.db.execute(`UPDATE assets SET deleted_at = NULL, missing_at = NULL WHERE id = ?`, [id])
+  }
+
+  listTrashedAssets(): Asset[] {
+    return this.db.query<Asset>(
+      `SELECT * FROM assets WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC`
+    )
+  }
+
+  clearTrashAssets(): void {
+    this.db.execute(`DELETE FROM assets WHERE deleted_at IS NOT NULL`)
   }
 
   deleteAsset(id: string): void {

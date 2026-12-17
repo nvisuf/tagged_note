@@ -1,7 +1,8 @@
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { Sidebar } from './Sidebar'
 import { Header } from './Header'
+import { ContextMenuProvider } from '../ui/context-menu'
 import { useAppStore } from '../../store/useAppStore'
 import { createSqliteAdapter } from '../../db/sqlite-adapter'
 import { TagRepository } from '../../db/repositories/tag-repo'
@@ -18,6 +19,12 @@ describe('Sidebar Navigation and Controls', () => {
       documents: [],
       folders: [],
       isSidebarCollapsed: false,
+      sidebarWidth: 256,
+      sidebarSectionOrder: ['docs', 'assets'],
+      sidebarSectionCollapsed: { docs: false, assets: false },
+      selectedDatabaseFolderId: null,
+      selectedDatabaseRootId: null,
+      databaseShowMissingOnly: false,
     })
   })
 
@@ -30,7 +37,7 @@ describe('Sidebar Navigation and Controls', () => {
     expect(useAppStore.getState().activeView).toBe('tags')
 
     // Search button
-    const searchBtn = screen.getByRole('button', { name: /检索与查询/i })
+    const searchBtn = screen.getByTestId('nav-search')
     fireEvent.click(searchBtn)
     expect(useAppStore.getState().activeView).toBe('search')
 
@@ -74,7 +81,7 @@ describe('Sidebar Navigation and Controls', () => {
     )
 
     const sidebar = screen.getByTestId('sidebar')
-    expect(sidebar.className).toContain('w-64')
+    expect(sidebar.style.width).toBe('256px')
     expect(screen.queryByTestId('sidebar-expand-btn')).toBeNull()
 
     // Click collapse button in sidebar
@@ -91,6 +98,7 @@ describe('Sidebar Navigation and Controls', () => {
     )
 
     expect(sidebar.className).toContain('w-0')
+    expect(sidebar.style.width).toBe('0px')
     const expandBtn = screen.getByTestId('sidebar-expand-btn')
     expect(expandBtn).toBeDefined()
 
@@ -171,15 +179,20 @@ describe('Sidebar Navigation and Controls', () => {
     useAppStore.setState({ documents: [doc], folders: [] })
 
     render(
-      <Sidebar
-        tagRepo={tagRepo}
-        folderRepo={folderRepo}
-        tagSchemaCache={schemaCache}
-      />
+      <ContextMenuProvider>
+        <Sidebar
+          tagRepo={tagRepo}
+          folderRepo={folderRepo}
+          tagSchemaCache={schemaCache}
+        />
+      </ContextMenuProvider>
     )
 
-    const tagTrigger = screen.getByTestId(`sidebar-doc-tag-btn-${doc.id}`)
-    fireEvent.click(tagTrigger)
+    // Inline hover tag button should no longer be rendered; open via context menu instead
+    expect(screen.queryByTestId(`sidebar-doc-tag-btn-${doc.id}`)).toBeNull()
+    fireEvent.contextMenu(screen.getByTestId(`sidebar-doc-${doc.id}`), { clientX: 120, clientY: 160 })
+    const tagMenuItem = screen.getByTestId('context-menu-item-tag')
+    fireEvent.click(tagMenuItem)
 
     const popover = screen.getByTestId('sidebar-tag-popover')
     expect(popover).toBeDefined()
@@ -187,16 +200,173 @@ describe('Sidebar Navigation and Controls', () => {
     expect(document.querySelector('[data-slot="dialog-overlay"]')).toBeNull()
 
     // Click "+ 标签" inside EntityTagBar -> opens TagAutocompleteModal
-    const addBtn = screen.getByTestId(`add-entity-tag-btn-document-${doc.id}`)
+    const addBtn = await screen.findByTestId(`add-entity-tag-btn-document-${doc.id}`)
     fireEvent.click(addBtn)
 
     // Click tag option inside portal -> must NOT prematurely close popover, and must persist tag
-    const selectTagBtn = screen.getByTestId(`select-tag-${tag.id}`)
+    const selectTagBtn = await screen.findByTestId(`select-tag-${tag.id}`)
     fireEvent.mouseDown(selectTagBtn)
     fireEvent.click(selectTagBtn)
 
-    expect(tagRepo.getEntityTags('document', doc.id)).toEqual([tag.id])
+    await waitFor(() => {
+      expect(tagRepo.getEntityTags('document', doc.id)).toEqual([tag.id])
+    })
     expect(screen.getByTestId('sidebar-tag-popover')).toBeDefined()
-    expect(screen.getByTestId(`tag-badge-${tag.id}`)).toBeDefined()
+    expect(await screen.findByTestId(`tag-badge-${tag.id}`)).toBeDefined()
+  })
+
+  it('separates docs and assets trees, navigates to database folder on click, and reorders sections via drag-and-drop', () => {
+    useAppStore.setState({
+      folders: [
+        {
+          id: 'f_note',
+          parent_id: null,
+          root_id: null,
+          relative_path: null,
+          name: '笔记目录',
+          sort_order: 'a0',
+          created_at: 1,
+          updated_at: 1,
+        },
+        {
+          id: 'f_root',
+          parent_id: null,
+          root_id: 'root_1',
+          relative_path: '',
+          name: '素材根目录',
+          sort_order: 'a0',
+          created_at: 1,
+          updated_at: 1,
+        },
+        {
+          id: 'f_sub',
+          parent_id: 'f_root',
+          root_id: 'root_1',
+          relative_path: '角色图',
+          name: '角色图',
+          sort_order: 'a0',
+          created_at: 1,
+          updated_at: 1,
+        },
+      ],
+    })
+
+    render(<Sidebar />)
+
+    // Both sections exist; clicking asset subfolder switches to database view and selects it
+    expect(screen.getByTestId('sidebar-folder-f_note')).toBeDefined()
+    const subRow = screen.getByTestId('sidebar-folder-row-f_sub')
+    fireEvent.click(subRow)
+
+    expect(useAppStore.getState().activeView).toBe('database')
+    expect(useAppStore.getState().selectedDatabaseFolderId).toBe('f_sub')
+    expect(useAppStore.getState().selectedDatabaseRootId).toBe('root_1')
+
+    // Drag assets section header onto docs section header -> swaps order
+    const assetsHeader = screen.getByTestId('sidebar-section-header-assets')
+    const docsDrop = screen.getByTestId('sidebar-root-dropzone')
+    fireEvent.dragStart(assetsHeader)
+    fireEvent.dragOver(docsDrop)
+    fireEvent.drop(docsDrop)
+
+    expect(useAppStore.getState().sidebarSectionOrder).toEqual(['assets', 'docs'])
+  })
+
+  it('resizes sidebar width by dragging and resets on double click', () => {
+    render(<Sidebar />)
+
+    const sidebar = screen.getByTestId('sidebar')
+    const handle = screen.getByTestId('sidebar-resize-handle')
+    expect(sidebar.style.width).toBe('256px')
+
+    // Drag right by +80px -> 336px
+    fireEvent.mouseDown(handle, { button: 0, clientX: 256 })
+    fireEvent.mouseMove(window, { clientX: 336 })
+    fireEvent.mouseUp(window)
+    expect(useAppStore.getState().sidebarWidth).toBe(336)
+    expect(sidebar.style.width).toBe('336px')
+
+    // Clamp below min (200px)
+    fireEvent.mouseDown(handle, { button: 0, clientX: 336 })
+    fireEvent.mouseMove(window, { clientX: 50 })
+    fireEvent.mouseUp(window)
+    expect(useAppStore.getState().sidebarWidth).toBe(200)
+
+    // Clamp above max (480px)
+    fireEvent.mouseDown(handle, { button: 0, clientX: 200 })
+    fireEvent.mouseMove(window, { clientX: 900 })
+    fireEvent.mouseUp(window)
+    expect(useAppStore.getState().sidebarWidth).toBe(480)
+
+    // Double click resets to default (256px)
+    fireEvent.doubleClick(handle)
+    expect(useAppStore.getState().sidebarWidth).toBe(256)
+  })
+
+  it('opens global context menu for doc folders and asset folders and triggers actions', () => {
+    const onCreateDocument = vi.fn()
+    const onCreateFolder = vi.fn()
+    const onRenameFolder = vi.fn()
+    const onDeleteFolder = vi.fn()
+    const onRevealFolder = vi.fn()
+
+    useAppStore.setState({
+      folders: [
+        {
+          id: 'f_note',
+          parent_id: null,
+          root_id: null,
+          relative_path: null,
+          name: '笔记目录',
+          sort_order: 'a0',
+          created_at: 1,
+          updated_at: 1,
+        },
+        {
+          id: 'f_asset_sub',
+          parent_id: null,
+          root_id: 'root_1',
+          relative_path: '角色图',
+          name: '角色图',
+          sort_order: 'a0',
+          created_at: 1,
+          updated_at: 1,
+        },
+      ],
+    })
+
+    render(
+      <ContextMenuProvider>
+        <Sidebar
+          onCreateDocument={onCreateDocument}
+          onCreateFolder={onCreateFolder}
+          onRenameFolder={onRenameFolder}
+          onDeleteFolder={onDeleteFolder}
+          onRevealFolder={onRevealFolder}
+        />
+      </ContextMenuProvider>
+    )
+
+    // Doc folder context menu -> create document
+    fireEvent.contextMenu(screen.getByTestId('sidebar-folder-row-f_note'), { clientX: 80, clientY: 120 })
+    expect(screen.getByTestId('global-context-menu')).toBeDefined()
+    fireEvent.click(screen.getByTestId('context-menu-item-create-doc'))
+    expect(onCreateDocument).toHaveBeenCalledWith('f_note')
+    expect(screen.queryByTestId('global-context-menu')).toBeNull()
+
+    // Asset folder context menu -> rename & reveal & trash
+    fireEvent.contextMenu(screen.getByTestId('sidebar-folder-row-f_asset_sub'), { clientX: 80, clientY: 220 })
+    fireEvent.click(screen.getByTestId('context-menu-item-rename'))
+    expect(onRenameFolder).toHaveBeenCalledWith(expect.objectContaining({ id: 'f_asset_sub' }))
+
+    fireEvent.contextMenu(screen.getByTestId('sidebar-folder-row-f_asset_sub'), { clientX: 80, clientY: 220 })
+    fireEvent.click(screen.getByTestId('context-menu-item-reveal'))
+    expect(onRevealFolder).toHaveBeenCalledWith('f_asset_sub')
+
+    // Escape dismisses open context menu
+    fireEvent.contextMenu(screen.getByTestId('sidebar-folder-row-f_asset_sub'), { clientX: 80, clientY: 220 })
+    expect(screen.getByTestId('global-context-menu')).toBeDefined()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByTestId('global-context-menu')).toBeNull()
   })
 })

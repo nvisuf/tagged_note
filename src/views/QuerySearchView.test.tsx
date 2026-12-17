@@ -1,4 +1,4 @@
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { QuerySearchView } from './QuerySearchView'
 import { createSqliteAdapter } from '../db/sqlite-adapter'
@@ -82,7 +82,7 @@ describe('QuerySearchView Integration', () => {
     tagRepo.setBlockTags('block_2', ['tag_dante'])
   })
 
-  it('performs full-text search', () => {
+  it('performs full-text search', async () => {
     const onNav = vi.fn()
     render(<QuerySearchView queryRepo={queryRepo} tagRepo={tagRepo} onNavigateToDocument={onNav} />)
 
@@ -90,7 +90,7 @@ describe('QuerySearchView Integration', () => {
     fireEvent.change(input, { target: { value: '居合' } })
     fireEvent.click(screen.getByTestId('fts-search-btn'))
 
-    expect(screen.getByText(/维吉尔的疾走居合连招威力巨大/)).toBeDefined()
+    expect(await screen.findByText(/维吉尔的疾走居合连招威力巨大/)).toBeDefined()
     expect(screen.queryByText(/但丁使用叛逆之刃/)).toBeNull()
 
     // Clicking search result calls navigate
@@ -98,7 +98,7 @@ describe('QuerySearchView Integration', () => {
     expect(onNav).toHaveBeenCalledWith('doc_1', 'block_1')
   })
 
-  it('displays search box for target tag and includes both tags and presets in autocomplete dropdown', () => {
+  it('displays search box for target tag and includes both tags and presets in autocomplete dropdown', async () => {
     render(<QuerySearchView queryRepo={queryRepo} tagRepo={tagRepo} onNavigateToDocument={vi.fn()} />)
 
     // Switch to property tab
@@ -117,7 +117,7 @@ describe('QuerySearchView Integration', () => {
     expect(screen.getByTestId('target-option-all')).toBeDefined()
 
     // Dropdown contains tags
-    expect(screen.getByTestId('target-tag-option-tag_vergil')).toBeDefined()
+    expect(await screen.findByTestId('target-tag-option-tag_vergil')).toBeDefined()
     expect(screen.getByTestId('target-tag-option-tag_dante')).toBeDefined()
 
     // Dropdown contains presets!
@@ -126,7 +126,7 @@ describe('QuerySearchView Integration', () => {
     expect(screen.getByText(/所属代数:dmc3/)).toBeDefined()
   })
 
-  it('filters autocomplete suggestions by query keyword', () => {
+  it('filters autocomplete suggestions by query keyword', async () => {
     render(<QuerySearchView queryRepo={queryRepo} tagRepo={tagRepo} onNavigateToDocument={vi.fn()} />)
 
     fireEvent.click(screen.getByTestId('tab-property'))
@@ -136,12 +136,12 @@ describe('QuerySearchView Integration', () => {
     fireEvent.change(targetSearchInput, { target: { value: '3v' } })
 
     // Preset "3v" should be visible
-    expect(screen.getByTestId('target-preset-option-preset_3v')).toBeDefined()
+    expect(await screen.findByTestId('target-preset-option-preset_3v')).toBeDefined()
     // Other tag "但丁" should be filtered out
     expect(screen.queryByTestId('target-tag-option-tag_dante')).toBeNull()
   })
 
-  it('queries blocks matching a selected preset', () => {
+  it('queries blocks matching a selected preset', async () => {
     render(<QuerySearchView queryRepo={queryRepo} tagRepo={tagRepo} onNavigateToDocument={vi.fn()} />)
 
     fireEvent.click(screen.getByTestId('tab-property'))
@@ -149,7 +149,7 @@ describe('QuerySearchView Integration', () => {
 
     fireEvent.focus(targetSearchInput)
     // Select the preset "3v"
-    fireEvent.click(screen.getByTestId('target-preset-option-preset_3v'))
+    fireEvent.click(await screen.findByTestId('target-preset-option-preset_3v'))
 
     // Pill indicator should appear
     expect(screen.getByText(/快捷: 3v/)).toBeDefined()
@@ -158,11 +158,11 @@ describe('QuerySearchView Integration', () => {
     fireEvent.click(screen.getByTestId('property-query-btn'))
 
     // Block 1 matches preset 3v (franchise = dmc3)
-    expect(screen.getByText(/维吉尔的疾走居合连招威力巨大/)).toBeDefined()
+    expect(await screen.findByText(/维吉尔的疾走居合连招威力巨大/)).toBeDefined()
     expect(screen.queryByText(/但丁使用叛逆之刃/)).toBeNull()
   })
 
-  it('queries blocks by selected tag and numerical property range', () => {
+  it('queries blocks by selected tag and numerical property range', async () => {
     render(<QuerySearchView queryRepo={queryRepo} tagRepo={tagRepo} onNavigateToDocument={vi.fn()} />)
 
     fireEvent.click(screen.getByTestId('tab-property'))
@@ -170,35 +170,36 @@ describe('QuerySearchView Integration', () => {
 
     fireEvent.focus(targetSearchInput)
     // Select tag "维吉尔"
-    fireEvent.click(screen.getByTestId('target-tag-option-tag_vergil'))
+    fireEvent.click(await screen.findByTestId('target-tag-option-tag_vergil'))
 
     // Select damage property
     const propSelect = screen.getByTestId('filter-property-select')
+    await waitFor(() => expect(propSelect.querySelector('option[value="prop_damage"]')).not.toBeNull())
     fireEvent.change(propSelect, { target: { value: 'prop_damage' } })
 
     // Set range [50, 150]
-    fireEvent.change(screen.getByTestId('num-min-input'), { target: { value: '50' } })
+    fireEvent.change(await screen.findByTestId('num-min-input'), { target: { value: '50' } })
     fireEvent.change(screen.getByTestId('num-max-input'), { target: { value: '150' } })
 
     fireEvent.click(screen.getByTestId('property-query-btn'))
-    expect(screen.getByText(/维吉尔的疾走居合连招威力巨大/)).toBeDefined()
+    expect(await screen.findByText(/维吉尔的疾走居合连招威力巨大/)).toBeDefined()
 
     // Narrow range to [200, 300] -> should match 0
     fireEvent.change(screen.getByTestId('num-min-input'), { target: { value: '200' } })
     fireEvent.change(screen.getByTestId('num-max-input'), { target: { value: '300' } })
 
     fireEvent.click(screen.getByTestId('property-query-btn'))
-    expect(screen.queryByText(/维吉尔的疾走居合连招威力巨大/)).toBeNull()
+    await waitFor(() => expect(screen.queryByText(/维吉尔的疾走居合连招威力巨大/)).toBeNull())
   })
 
-  it('clears target selection when clear button is clicked', () => {
+  it('clears target selection when clear button is clicked', async () => {
     render(<QuerySearchView queryRepo={queryRepo} tagRepo={tagRepo} onNavigateToDocument={vi.fn()} />)
 
     fireEvent.click(screen.getByTestId('tab-property'))
     const targetSearchInput = screen.getByTestId('target-tag-search-input')
 
     fireEvent.focus(targetSearchInput)
-    fireEvent.click(screen.getByTestId('target-tag-option-tag_vergil'))
+    fireEvent.click(await screen.findByTestId('target-tag-option-tag_vergil'))
     expect(screen.getByText(/标签: 维吉尔/)).toBeDefined()
 
     // Clear target
@@ -207,7 +208,7 @@ describe('QuerySearchView Integration', () => {
     expect((targetSearchInput as HTMLInputElement).value).toBe('')
   })
 
-  it('renders dynamic enum capsules for select property and filters blocks by clicked option pill', () => {
+  it('renders dynamic enum capsules for select property and filters blocks by clicked option pill', async () => {
     // Setup select property
     tagRepo.createProperty({
       id: 'prop_element',
@@ -233,14 +234,15 @@ describe('QuerySearchView Integration', () => {
     fireEvent.click(screen.getByTestId('tab-property'))
     const targetSearchInput = screen.getByTestId('target-tag-search-input')
     fireEvent.focus(targetSearchInput)
-    fireEvent.click(screen.getByTestId('target-tag-option-tag_vergil'))
+    fireEvent.click(await screen.findByTestId('target-tag-option-tag_vergil'))
 
     // Select the select property
     const propSelect = screen.getByTestId('filter-property-select')
+    await waitFor(() => expect(propSelect.querySelector('option[value="prop_element"]')).not.toBeNull())
     fireEvent.change(propSelect, { target: { value: 'prop_element' } })
 
     // Option pills should be rendered
-    expect(screen.getByTestId('option-pill-all')).toBeDefined()
+    expect(await screen.findByTestId('option-pill-all')).toBeDefined()
     expect(screen.getByTestId('option-pill-opt_dark')).toBeDefined()
     expect(screen.getByTestId('option-pill-opt_light')).toBeDefined()
 
@@ -248,60 +250,61 @@ describe('QuerySearchView Integration', () => {
     fireEvent.click(screen.getByTestId('option-pill-opt_dark'))
     fireEvent.click(screen.getByTestId('property-query-btn'))
 
-    expect(screen.getByText(/维吉尔的疾走居合连招威力巨大/)).toBeDefined()
+    expect(await screen.findByText(/维吉尔的疾走居合连招威力巨大/)).toBeDefined()
 
     // Click '光' capsule
     fireEvent.click(screen.getByTestId('option-pill-opt_light'))
     fireEvent.click(screen.getByTestId('property-query-btn'))
 
-    expect(screen.queryByText(/维吉尔的疾走居合连招威力巨大/)).toBeNull()
+    await waitFor(() => expect(screen.queryByText(/维吉尔的疾走居合连招威力巨大/)).toBeNull())
   })
 
-  it('supports number operators (gte, lte, eq)', () => {
+  it('supports number operators (gte, lte, eq)', async () => {
     render(<QuerySearchView queryRepo={queryRepo} tagRepo={tagRepo} onNavigateToDocument={vi.fn()} />)
 
     fireEvent.click(screen.getByTestId('tab-property'))
     const targetSearchInput = screen.getByTestId('target-tag-search-input')
     fireEvent.focus(targetSearchInput)
-    fireEvent.click(screen.getByTestId('target-tag-option-tag_vergil'))
+    fireEvent.click(await screen.findByTestId('target-tag-option-tag_vergil'))
 
     // Select damage property
     const propSelect = screen.getByTestId('filter-property-select')
+    await waitFor(() => expect(propSelect.querySelector('option[value="prop_damage"]')).not.toBeNull())
     fireEvent.change(propSelect, { target: { value: 'prop_damage' } })
 
     // Operator gte
-    const opSelect = screen.getByTestId('num-op-select')
+    const opSelect = await screen.findByTestId('num-op-select')
     fireEvent.change(opSelect, { target: { value: 'gte' } })
     fireEvent.change(screen.getByTestId('num-min-input'), { target: { value: '100' } })
     fireEvent.click(screen.getByTestId('property-query-btn'))
-    expect(screen.getByText(/维吉尔的疾走居合连招威力巨大/)).toBeDefined()
+    expect(await screen.findByText(/维吉尔的疾走居合连招威力巨大/)).toBeDefined()
 
     fireEvent.change(screen.getByTestId('num-min-input'), { target: { value: '101' } })
     fireEvent.click(screen.getByTestId('property-query-btn'))
-    expect(screen.queryByText(/维吉尔的疾走居合连招威力巨大/)).toBeNull()
+    await waitFor(() => expect(screen.queryByText(/维吉尔的疾走居合连招威力巨大/)).toBeNull())
 
     // Operator lte
     fireEvent.change(opSelect, { target: { value: 'lte' } })
     fireEvent.change(screen.getByTestId('num-max-input'), { target: { value: '100' } })
     fireEvent.click(screen.getByTestId('property-query-btn'))
-    expect(screen.getByText(/维吉尔的疾走居合连招威力巨大/)).toBeDefined()
+    expect(await screen.findByText(/维吉尔的疾走居合连招威力巨大/)).toBeDefined()
 
     fireEvent.change(screen.getByTestId('num-max-input'), { target: { value: '99' } })
     fireEvent.click(screen.getByTestId('property-query-btn'))
-    expect(screen.queryByText(/维吉尔的疾走居合连招威力巨大/)).toBeNull()
+    await waitFor(() => expect(screen.queryByText(/维吉尔的疾走居合连招威力巨大/)).toBeNull())
 
     // Operator eq
     fireEvent.change(opSelect, { target: { value: 'eq' } })
     fireEvent.change(screen.getByTestId('num-min-input'), { target: { value: '100' } })
     fireEvent.click(screen.getByTestId('property-query-btn'))
-    expect(screen.getByText(/维吉尔的疾走居合连招威力巨大/)).toBeDefined()
+    expect(await screen.findByText(/维吉尔的疾走居合连招威力巨大/)).toBeDefined()
 
     fireEvent.change(screen.getByTestId('num-min-input'), { target: { value: '99' } })
     fireEvent.click(screen.getByTestId('property-query-btn'))
-    expect(screen.queryByText(/维吉尔的疾走居合连招威力巨大/)).toBeNull()
+    await waitFor(() => expect(screen.queryByText(/维吉尔的疾走居合连招威力巨大/)).toBeNull())
   })
 
-  it('supports cascading query for parent category tags with toggleable checkbox', () => {
+  it('supports cascading query for parent category tags with toggleable checkbox', async () => {
     // Create parent tag Capcom, make it parent of Vergil
     tagRepo.createTag({ id: 'tag_capcom', name: '卡普空' })
     tagRepo.addParentTag('tag_vergil', 'tag_capcom')
@@ -312,7 +315,7 @@ describe('QuerySearchView Integration', () => {
     const targetSearchInput = screen.getByTestId('target-tag-search-input')
 
     fireEvent.focus(targetSearchInput)
-    fireEvent.click(screen.getByTestId('target-tag-option-tag_capcom'))
+    fireEvent.click(await screen.findByTestId('target-tag-option-tag_capcom'))
 
     // Cascading checkbox should be visible and checked by default
     const checkbox = screen.getByTestId('cascade-descendants-checkbox') as HTMLInputElement
@@ -321,7 +324,7 @@ describe('QuerySearchView Integration', () => {
 
     // Execute query with cascade -> matches Vergil's block!
     fireEvent.click(screen.getByTestId('property-query-btn'))
-    expect(screen.getByText(/维吉尔的疾走居合连招威力巨大/)).toBeDefined()
+    expect(await screen.findByText(/维吉尔的疾走居合连招威力巨大/)).toBeDefined()
 
     // Uncheck cascade checkbox
     fireEvent.click(checkbox)
@@ -329,10 +332,10 @@ describe('QuerySearchView Integration', () => {
 
     // Execute query without cascade -> Capcom itself has no blocks
     fireEvent.click(screen.getByTestId('property-query-btn'))
-    expect(screen.queryByText(/维吉尔的疾走居合连招威力巨大/)).toBeNull()
+    await waitFor(() => expect(screen.queryByText(/维吉尔的疾走居合连招威力巨大/)).toBeNull())
   })
 
-  it('defaults filter property to all properties ("") initially and when switching tags', () => {
+  it('defaults filter property to all properties ("") initially and when switching tags', async () => {
     render(<QuerySearchView queryRepo={queryRepo} tagRepo={tagRepo} onNavigateToDocument={vi.fn()} />)
 
     fireEvent.click(screen.getByTestId('tab-property'))
@@ -342,22 +345,23 @@ describe('QuerySearchView Integration', () => {
     // Select tag "维吉尔" which has multiple properties
     const targetSearchInput = screen.getByTestId('target-tag-search-input')
     fireEvent.focus(targetSearchInput)
-    fireEvent.click(screen.getByTestId('target-tag-option-tag_vergil'))
+    fireEvent.click(await screen.findByTestId('target-tag-option-tag_vergil'))
 
     // Should still default to "" (全部属性)
     expect(propSelect.value).toBe('')
 
     // Querying directly finds Vergil's blocks without requiring a property filter
     fireEvent.click(screen.getByTestId('property-query-btn'))
-    expect(screen.getByText(/维吉尔的疾走居合连招威力巨大/)).toBeDefined()
+    expect(await screen.findByText(/维吉尔的疾走居合连招威力巨大/)).toBeDefined()
 
     // Manually selecting a property and then switching tags should reset back to ""
+    await waitFor(() => expect(propSelect.querySelector('option[value="prop_damage"]')).not.toBeNull())
     fireEvent.change(propSelect, { target: { value: 'prop_damage' } })
     expect(propSelect.value).toBe('prop_damage')
 
     // Change target search query to empty to see all tags in dropdown
     fireEvent.change(targetSearchInput, { target: { value: '' } })
-    fireEvent.click(screen.getByTestId('target-tag-option-tag_dante'))
-    expect(propSelect.value).toBe('')
+    fireEvent.click(await screen.findByTestId('target-tag-option-tag_dante'))
+    await waitFor(() => expect(propSelect.value).toBe(''))
   })
 })

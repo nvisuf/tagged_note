@@ -712,9 +712,11 @@ describe('TiptapEditorView Component Integration', () => {
     // Unmount flushes to SQLite; remount and verify preset identity persisted
     unmount()
 
-    const savedInstances = tagRepo.getBlockTagInstances('b_ep1')
-    expect(savedInstances.some((i) => i.preset_id === emptyPreset.id)).toBe(true)
-    expect(savedInstances.some((i) => !i.preset_id)).toBe(true)
+    await waitFor(() => {
+      const savedInstances = tagRepo.getBlockTagInstances('b_ep1')
+      expect(savedInstances.some((i) => i.preset_id === emptyPreset.id)).toBe(true)
+      expect(savedInstances.some((i) => !i.preset_id)).toBe(true)
+    })
 
     const { unmount: unmount2 } = render(
       <TiptapEditorView
@@ -823,16 +825,22 @@ describe('TiptapEditorView Component Integration', () => {
     fireEvent.click(screen.getByTitle('切换显示从父盒继承的标签'))
 
     const docBar = await screen.findByTestId('entity-tag-bar-document-doc_spatial')
-    expect(docBar.querySelector(`[data-testid="inherited-tag-badge-${tChar.id}"]`)?.textContent).toContain('力之刃')
+    await waitFor(() => {
+      expect(docBar.querySelector(`[data-testid="inherited-tag-badge-${tChar.id}"]`)?.textContent).toContain('力之刃')
+    })
 
     const boxEl = document.querySelector('[data-block-id="b_spatial_1"]') as HTMLElement
     expect(boxEl.querySelector(`[data-testid="tag-badge-${tChar.id}"]`)?.textContent).toContain('贝奥武夫')
 
     // Add primary #角色 to document & set weapon = '阎魔刀' -> triggers override confirm dialog
     fireEvent.click(screen.getByTestId('add-entity-tag-btn-document-doc_spatial'))
-    fireEvent.click(screen.getByTestId(`select-tag-${tChar.id}`))
+    fireEvent.click(await screen.findByTestId(`select-tag-${tChar.id}`))
 
-    const docOwnBadge = docBar.querySelector(`[data-testid="tag-badge-${tChar.id}"]`) as HTMLElement
+    const docOwnBadge = await waitFor(() => {
+      const el = docBar.querySelector(`[data-testid="tag-badge-${tChar.id}"]`) as HTMLElement | null
+      expect(el).not.toBeNull()
+      return el!
+    })
     fireEvent.click(docOwnBadge)
 
     const input = await screen.findByPlaceholderText('输入属性值...')

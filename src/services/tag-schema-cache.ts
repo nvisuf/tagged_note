@@ -6,6 +6,25 @@ export interface EffectiveTagProperty extends TagProperty {
   inheritedFromTagName?: string
 }
 
+export interface TagSchemaSnapshot {
+  schemaVersion: number
+  tags: Tag[]
+  ancestorTagIds: Record<string, string[]>
+  descendantTagIds: Record<string, string[]>
+  effectiveProperties: Record<string, EffectiveTagProperty[]>
+}
+
+export interface TagSchemaCacheReader {
+  getSchemaVersion(): number
+  subscribe(listener: () => void): () => void
+  getTag(tagId: string): Tag | undefined
+  getAllTags(): Tag[]
+  getAncestorTagIds(tagId: string): string[]
+  getDescendantTagIds(tagId: string): string[]
+  getEffectiveProperties(tagId: string): EffectiveTagProperty[]
+  getEffectivePropertiesMap(): Record<string, EffectiveTagProperty[]>
+}
+
 interface TagRow {
   id: string
   name: string
@@ -32,7 +51,7 @@ interface TagPropertyLinkRow {
  * In-memory precomputed cache for global Tag taxonomy DAG and Property Schema inheritance.
  * Loaded once at startup and invalidated/rebuilt only when Tag Manager schema changes.
  */
-export class TagSchemaCache {
+export class TagSchemaCache implements TagSchemaCacheReader {
   private schemaVersion = 0
   private tagsById = new Map<string, Tag>()
   private ancestorTagIds = new Map<string, string[]>()
@@ -81,6 +100,24 @@ export class TagSchemaCache {
       result[tagId] = props
     }
     return result
+  }
+
+  getSnapshot(): TagSchemaSnapshot {
+    const ancestorTagIds: Record<string, string[]> = {}
+    for (const [k, v] of this.ancestorTagIds.entries()) {
+      ancestorTagIds[k] = v
+    }
+    const descendantTagIds: Record<string, string[]> = {}
+    for (const [k, v] of this.descendantTagIds.entries()) {
+      descendantTagIds[k] = v
+    }
+    return {
+      schemaVersion: this.schemaVersion,
+      tags: this.getAllTags(),
+      ancestorTagIds,
+      descendantTagIds,
+      effectiveProperties: this.getEffectivePropertiesMap(),
+    }
   }
 
   reload(): void {

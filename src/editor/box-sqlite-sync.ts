@@ -2,7 +2,8 @@ import type { Editor } from '@tiptap/core'
 import type { BlockRepository } from '../db/repositories/block-repo'
 import type { TagRepository } from '../db/repositories/tag-repo'
 import type { AssetRepository, SyncBlockAssetRef } from '../db/repositories/asset-repo'
-import type { Block } from '../types/domain'
+import type { MaybeAsyncRepo } from '../db/rpc-client'
+import type { Block, EntityTagInstance } from '../types/domain'
 import { generateBlockId } from './block-operations'
 import { getBoxTagBindings } from '../utils/tag-instance'
 import { extractAssetRefsFromContentJson } from '../db/backfill-assets'
@@ -113,12 +114,12 @@ function convertLegacyBlockContent(b: Block): {
  * Loads `boxBlock` tree from SQLite, preserving interleaved order via `{ type: 'boxRef', blockId }`
  * while staying backward-compatible with legacy `blockContainer` / `doc` rows.
  */
-export function loadBoxDocFromSqlite(
+export async function loadBoxDocFromSqlite(
   documentId: string,
-  blockRepo: BlockRepository,
-  tagRepo: TagRepository
+  blockRepo: MaybeAsyncRepo<BlockRepository>,
+  tagRepo: MaybeAsyncRepo<TagRepository>
 ) {
-  const blocks = blockRepo.getBlocksByDocument(documentId)
+  const blocks = await blockRepo.getBlocksByDocument(documentId)
 
   if (blocks.length === 0) {
     const now = Date.now()
@@ -141,6 +142,14 @@ export function loadBoxDocFromSqlite(
     }
   }
 
+  const batchTagsResult = await tagRepo.getBatchEntityTagsAndValues(
+    blocks.map((b) => ({ entityType: 'block' as const, entityId: b.id }))
+  )
+  const tagInstancesByBlockId = new Map<string, EntityTagInstance[]>()
+  for (const b of blocks) {
+    tagInstancesByBlockId.set(b.id, batchTagsResult.tagsByKey[`block:${b.id}`] || [])
+  }
+
   const blockById = new Map<string, Block>()
   const childrenMap = new Map<string | null, Block[]>()
   for (const b of blocks) {
@@ -159,7 +168,7 @@ export function loadBoxDocFromSqlite(
     if (visitedIds.has(b.id)) return null
     visitedIds.add(b.id)
 
-    const tagInstances = tagRepo.getBlockTagInstances(b.id)
+    const tagInstances = tagInstancesByBlockId.get(b.id) || []
     const tags = Array.from(new Set(tagInstances.map((inst) => inst.tag_id)))
     let width = 100
     let collapsed = false
@@ -294,22 +303,26 @@ export function loadBoxDocFromSqlite(
  * Recursively persists the `boxBlock` tree to SQLite, preserving exact interleaved order
  * of inline/block nodes and child `boxBlock`s via `{ type: 'boxRef', blockId }`.
  */
-export function saveBoxDocToSqlite(
+export async function saveBoxDocToSqlite(
   documentId: string,
   editor: Editor,
-  blockRepo: BlockRepository,
-  tagRepo: TagRepository,
-  assetRepo?: AssetRepository
+  blockRepo: MaybeAsyncRepo<BlockRepository>,
+  tagRepo: MaybeAsyncRepo<TagRepository>,
+  assetRepo?: MaybeAsyncRepo<AssetRepository>
 ) {
   const docJson = editor.getJSON()
   const topLevelNodes = docJson.content || []
-  const existingBlocks = blockRepo.getBlocksByDocument(documentId)
+  const existingBlocks = await blockRepo.getBlocksByDocument(documentId)
   const existingMap = new Map(existingBlocks.map((b) => [b.id, b]))
+
+  const batchExistingTags = await tagRepo.getBatchEntityTagsAndValues(
+    existingBlocks.map((b) => ({ entityType: 'block' as const, entityId: b.id }))
+  )
 
   const newBlockIds = new Set<string>()
   let globalOrderCounter = 0
 
-  const visitBoxes = (nodes: any[], parentBlockId: string | null) => {
+  const visitBoxes = async (nodes: any[], parentBlockId: string | null) => {
     for (const node of nodes) {
       if (node.type === 'dateDivider') {
         const date = typeof node.attrs?.date === 'string' ? node.attrs.date.trim() : ''
@@ -328,7 +341,7 @@ export function saveBoxDocToSqlite(
         const content_text = date
 
         if (!existingMap.has(blockId)) {
-          blockRepo.createBlock({
+          await blockRepo.createBlock({
             id: blockId,
             document_id: documentId,
             parent_block_id: parentBlockId,
@@ -347,7 +360,7 @@ export function saveBoxDocToSqlite(
             existing.sort_order !== sort_order
 
           if (needsUpdate) {
-            blockRepo.updateBlock(blockId, {
+            await blockRepo.updateBlock(blockId, {
               parent_block_id: parentBlockId,
               type: 'dateDivider',
               content_json,
@@ -416,7 +429,7 @@ export function saveBoxDocToSqlite(
       }
 
       if (!existingMap.has(blockId)) {
-        blockRepo.createBlock({
+        await blockRepo.createBlock({
           id: blockId,
           document_id: documentId,
           parent_block_id: parentBlockId,
@@ -426,7 +439,7 @@ export function saveBoxDocToSqlite(
           sort_order,
         })
         if (bindings.length > 0) {
-          tagRepo.setBlockTagInstances(
+          await tagRepo.setBlockTagInstances(
             blockId,
             bindings.map((b) => ({
               instance_id: b.instanceId,
@@ -445,7 +458,7 @@ export function saveBoxDocToSqlite(
           existing.sort_order !== sort_order
 
         if (needsUpdate) {
-          blockRepo.updateBlock(blockId, {
+          await blockRepo.updateBlock(blockId, {
             parent_block_id: parentBlockId,
             type: blockType,
             content_json,
@@ -455,7 +468,7 @@ export function saveBoxDocToSqlite(
           })
         }
 
-        const existingInstances = tagRepo.getBlockTagInstances(blockId)
+        const existingInstances = batchExistingTags.tagsByKey[`block:${blockId}`] || []
         const tagsChanged =
           existingInstances.length !== bindings.length ||
           existingInstances.some(
@@ -465,7 +478,7 @@ export function saveBoxDocToSqlite(
               (inst.preset_id ?? '') !== (bindings[i]?.presetId ?? '')
           )
         if (tagsChanged) {
-          tagRepo.setBlockTagInstances(
+          await tagRepo.setBlockTagInstances(
             blockId,
             bindings.map((b) => ({
               instance_id: b.instanceId,
@@ -478,8 +491,9 @@ export function saveBoxDocToSqlite(
 
       if (assetRepo && (!existingMap.has(blockId) || existingMap.get(blockId)!.content_json !== content_json)) {
         const assetRefs = extractAssetRefsFromContentJson(content_json)
-        const syncedRefs: SyncBlockAssetRef[] = assetRefs.map((ref) => {
-          const { asset } = assetRepo.upsertAssetByPath({
+        const syncedRefs: SyncBlockAssetRef[] = []
+        for (const ref of assetRefs) {
+          const { asset } = await assetRepo.upsertAssetByPath({
             root_id: DEFAULT_STORAGE_ROOT_ID,
             relative_path: ref.relativePath,
             sha256: ref.sha256,
@@ -489,22 +503,22 @@ export function saveBoxDocToSqlite(
             asset_kind: 'image',
             preview_status: 'ready',
           })
-          return { assetId: asset.id, role: ref.role }
-        })
-        assetRepo.syncBlockAssets(blockId, syncedRefs)
+          syncedRefs.push({ assetId: asset.id, role: ref.role })
+        }
+        await assetRepo.syncBlockAssets(blockId, syncedRefs)
       }
 
       if (childBoxes.length > 0) {
-        visitBoxes(childBoxes, blockId)
+        await visitBoxes(childBoxes, blockId)
       }
     }
   }
 
-  visitBoxes(topLevelNodes, null)
+  await visitBoxes(topLevelNodes, null)
 
   for (const b of existingBlocks) {
     if (!newBlockIds.has(b.id)) {
-      blockRepo.deleteBlock(b.id)
+      await blockRepo.deleteBlock(b.id)
     }
   }
 }

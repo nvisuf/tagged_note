@@ -690,12 +690,12 @@ describe('BoxBlock TipTap schema and commands', () => {
         return true
       })
 
-      saveBoxDocToSqlite('doc_box_test', editor, blockRepo, tagRepo)
+      await saveBoxDocToSqlite('doc_box_test', editor, blockRepo, tagRepo)
     } finally {
       editor.destroy()
     }
 
-    const loadedJson = loadBoxDocFromSqlite('doc_box_test', blockRepo, tagRepo)
+    const loadedJson = await loadBoxDocFromSqlite('doc_box_test', blockRepo, tagRepo)
     const reloadedEditor = new Editor({
       extensions: [
         BoxDocument,

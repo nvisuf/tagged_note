@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import { Plus } from 'lucide-react'
 import { TagBadge } from './TagBadge'
 import { TagAutocompleteModal } from './TagAutocompleteModal'
@@ -12,6 +12,7 @@ import {
 } from '../ui/dialog'
 import { Button } from '../ui/button'
 import type { TagRepository } from '../../db/repositories/tag-repo'
+import type { MaybeAsyncRepo } from '../../db/rpc-client'
 import type { EffectiveTagProperty } from '../../services/tag-schema-cache'
 import {
   formatSpatialSourceLabel,
@@ -22,10 +23,10 @@ import type { EntityTagInstance, EntityTagValue, Tag, TagPreset } from '../../ty
 import { generateTagInstanceId } from '../../utils/tag-instance'
 
 interface EntityTagBarProps {
-  entityType: 'document' | 'folder'
+  entityType: 'document' | 'folder' | 'asset'
   entityId: string
   entityLabel?: string
-  tagRepo: TagRepository
+  tagRepo: MaybeAsyncRepo<TagRepository>
   allTags: Tag[]
   presets: TagPreset[]
   tagPropertiesMap: Record<string, EffectiveTagProperty[]>
@@ -68,14 +69,25 @@ export const EntityTagBar: React.FC<EntityTagBarProps> = ({
     return map
   }, [allTags])
 
-  const ownInstances = useMemo(
-    () => tagRepo.getEntityTagInstances(entityType, entityId),
-    [tagRepo, entityType, entityId, localVersion]
-  )
-  const ownValues = useMemo(
-    () => tagRepo.getEntityTagValues(entityType, entityId),
-    [tagRepo, entityType, entityId, localVersion]
-  )
+  const [ownInstances, setOwnInstances] = useState<EntityTagInstance[]>([])
+  const [ownValues, setOwnValues] = useState<EntityTagValue[]>([])
+
+  useEffect(() => {
+    let cancelled = false
+    Promise.all([
+      Promise.resolve(tagRepo.getEntityTagInstances(entityType, entityId)),
+      Promise.resolve(tagRepo.getEntityTagValues(entityType, entityId)),
+    ])
+      .then(([insts, vals]) => {
+        if (cancelled) return
+        setOwnInstances(insts)
+        setOwnValues(vals)
+      })
+      .catch((err) => console.error('Failed to load entity tags:', err))
+    return () => {
+      cancelled = true
+    }
+  }, [tagRepo, entityType, entityId, localVersion])
 
   const effectiveTags = useMemo(
     () =>
@@ -97,18 +109,18 @@ export const EntityTagBar: React.FC<EntityTagBarProps> = ({
     onChanged?.()
   }
 
-  const handleAddTag = (tag: Tag) => {
+  const handleAddTag = async (tag: Tag) => {
     const hasPrimary = ownInstances.some((i) => i.tag_id === tag.id && (i.instance_id ?? '') === '')
     const nextInstanceId = hasPrimary ? generateTagInstanceId() : ''
     const next: EntityTagInstance[] = [
       ...ownInstances,
       { entity_type: entityType, entity_id: entityId, tag_id: tag.id, instance_id: nextInstanceId },
     ]
-    tagRepo.setEntityTagInstances(entityType, entityId, next)
+    await tagRepo.setEntityTagInstances(entityType, entityId, next)
     bump()
   }
 
-  const handleAddPreset = (preset: TagPreset) => {
+  const handleAddPreset = async (preset: TagPreset) => {
     const hasPrimary = ownInstances.some(
       (i) => i.tag_id === preset.tag_id && (i.instance_id ?? '') === ''
     )
@@ -123,10 +135,10 @@ export const EntityTagBar: React.FC<EntityTagBarProps> = ({
         preset_id: preset.id,
       },
     ]
-    tagRepo.setEntityTagInstances(entityType, entityId, next)
+    await tagRepo.setEntityTagInstances(entityType, entityId, next)
     for (const [propId, val] of Object.entries(preset.preset_values || {})) {
       if (val === undefined || val === null || val === '') continue
-      tagRepo.setEntityTagValue({
+      await tagRepo.setEntityTagValue({
         entity_type: entityType,
         entity_id: entityId,
         tag_id: preset.tag_id,
@@ -140,25 +152,25 @@ export const EntityTagBar: React.FC<EntityTagBarProps> = ({
     bump()
   }
 
-  const handleCreateTag = (name: string) => {
-    const newTag = tagRepo.createTag({
+  const handleCreateTag = async (name: string) => {
+    const newTag = await tagRepo.createTag({
       id: `tag_${Date.now().toString(36)}`,
       name,
       color: '#8b5cf6',
     })
-    handleAddTag(newTag)
+    await handleAddTag(newTag)
   }
 
-  const handleRemoveTag = (tagId: string, instanceId: string) => {
+  const handleRemoveTag = async (tagId: string, instanceId: string) => {
     const next = ownInstances.filter(
       (i) => !(i.tag_id === tagId && (i.instance_id ?? '') === instanceId)
     )
-    tagRepo.setEntityTagInstances(entityType, entityId, next)
-    tagRepo.deleteEntityTagInstanceValues(entityType, entityId, tagId, instanceId)
+    await tagRepo.setEntityTagInstances(entityType, entityId, next)
+    await tagRepo.deleteEntityTagInstanceValues(entityType, entityId, tagId, instanceId)
     bump()
   }
 
-  const handleUpdatePropertyValue = (
+  const handleUpdatePropertyValue = async (
     tagId: string,
     instanceId: string,
     propertyId: string,
@@ -173,7 +185,7 @@ export const EntityTagBar: React.FC<EntityTagBarProps> = ({
       (Array.isArray(rawVal) && rawVal.length === 0)
 
     if (isEmpty) {
-      tagRepo.deleteEntityTagValue(entityType, entityId, tagId, propertyId, instanceId)
+      await tagRepo.deleteEntityTagValue(entityType, entityId, tagId, propertyId, instanceId)
     } else {
       const record: EntityTagValue = {
         entity_type: entityType,
@@ -185,13 +197,13 @@ export const EntityTagBar: React.FC<EntityTagBarProps> = ({
         val_num_min: numMin,
         val_num_max: numMax,
       }
-      tagRepo.setEntityTagValue(record)
+      await tagRepo.setEntityTagValue(record)
     }
 
     bump()
 
-    if (!isEmpty && instanceId === '') {
-      const affectedCount = tagRepo.countDescendantPropertyOverrides(
+    if (!isEmpty && instanceId === '' && (entityType === 'document' || entityType === 'folder')) {
+      const affectedCount = await tagRepo.countDescendantPropertyOverrides(
         entityType,
         entityId,
         tagId,
@@ -211,7 +223,7 @@ export const EntityTagBar: React.FC<EntityTagBarProps> = ({
     }
   }
 
-  const handleOverrideInherited = (item: EffectiveTagInstance) => {
+  const handleOverrideInherited = async (item: EffectiveTagInstance) => {
     const alreadyExists = ownInstances.some(
       (i) => i.tag_id === item.tagId && (i.instance_id ?? '') === item.instanceId
     )
@@ -226,7 +238,7 @@ export const EntityTagBar: React.FC<EntityTagBarProps> = ({
         preset_id: item.presetId ?? null,
       },
     ]
-    tagRepo.setEntityTagInstances(entityType, entityId, next)
+    await tagRepo.setEntityTagInstances(entityType, entityId, next)
     bump()
   }
 
@@ -338,9 +350,9 @@ export const EntityTagBar: React.FC<EntityTagBarProps> = ({
             </Button>
             <Button
               type="button"
-              onClick={() => {
-                if (overrideConfirm) {
-                  tagRepo.clearDescendantPropertyOverrides(
+              onClick={async () => {
+                if (overrideConfirm && (entityType === 'document' || entityType === 'folder')) {
+                  await tagRepo.clearDescendantPropertyOverrides(
                     entityType,
                     entityId,
                     overrideConfirm.tagId,

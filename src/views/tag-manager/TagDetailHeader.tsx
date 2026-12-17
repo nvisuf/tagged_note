@@ -3,11 +3,12 @@ import { Layers, GitMerge, ArrowDownToDot, Trash2, Plus, X, Search } from 'lucid
 import { Badge, Button, Input } from '@/components/ui'
 import type { Tag } from '../../types/domain'
 import type { TagRepository } from '../../db/repositories/tag-repo'
+import type { MaybeAsyncRepo } from '../../db/rpc-client'
 
 export interface TagDetailHeaderProps {
   selectedTag: Tag
   tags: Tag[]
-  tagRepo: TagRepository
+  tagRepo: MaybeAsyncRepo<TagRepository>
   parentTags: Tag[]
   childTags: Tag[]
   onSelectTag: (tagId: string) => void
@@ -36,6 +37,7 @@ export const TagDetailHeader: React.FC<TagDetailHeaderProps> = ({
   const [isConfirmingDelete, setIsConfirmingDelete] = useState(false)
   const [isAddingParent, setIsAddingParent] = useState(false)
   const [parentSearchText, setParentSearchText] = useState('')
+  const [rawCandidateParents, setRawCandidateParents] = useState<Tag[]>([])
 
   useEffect(() => {
     setIsConfirmingDelete(false)
@@ -43,9 +45,21 @@ export const TagDetailHeader: React.FC<TagDetailHeaderProps> = ({
     setParentSearchText('')
   }, [selectedTag.id])
 
-  const candidateParents = tagRepo
-    .getCandidateParentTags(selectedTag.id)
-    .filter((t) => t.name.toLowerCase().includes(parentSearchText.toLowerCase()))
+  useEffect(() => {
+    let cancelled = false
+    Promise.resolve(tagRepo.getCandidateParentTags(selectedTag.id))
+      .then((list) => {
+        if (!cancelled) setRawCandidateParents(list)
+      })
+      .catch((err) => console.error('Failed to load candidate parent tags:', err))
+    return () => {
+      cancelled = true
+    }
+  }, [tagRepo, selectedTag.id, parentTags, childTags])
+
+  const candidateParents = rawCandidateParents.filter((t) =>
+    t.name.toLowerCase().includes(parentSearchText.toLowerCase())
+  )
 
   const handleSelectCandidate = (parentId: string) => {
     onAddParentTag(parentId)

@@ -882,10 +882,10 @@ describe('SQLite round-trip for DateDivider and custom/imported timestamps', () 
       ],
     })
 
-    saveBoxDocToSqlite('doc_tl', editor, blockRepo, tagRepo)
+    await saveBoxDocToSqlite('doc_tl', editor, blockRepo, tagRepo)
     editor.destroy()
 
-    const reloaded = loadBoxDocFromSqlite('doc_tl', blockRepo, tagRepo)
+    const reloaded = await loadBoxDocFromSqlite('doc_tl', blockRepo, tagRepo)
     expect(reloaded.content).toHaveLength(3)
     expect(reloaded.content[0]).toMatchObject({
       type: 'dateDivider',
@@ -937,7 +937,7 @@ describe('SQLite round-trip for DateDivider and custom/imported timestamps', () 
       sort_order: 'a00001',
     })
 
-    const loaded = loadBoxDocFromSqlite('doc_cleanup', blockRepo, tagRepo)
+    const loaded = await loadBoxDocFromSqlite('doc_cleanup', blockRepo, tagRepo)
     expect(loaded.content).toHaveLength(1)
     expect(loaded.content[0].type).toBe('boxBlock')
 
@@ -948,7 +948,7 @@ describe('SQLite round-trip for DateDivider and custom/imported timestamps', () 
         { type: 'dateDivider', attrs: { blockId: 'd_empty', level: 'day', date: '' } },
       ],
     })
-    saveBoxDocToSqlite('doc_cleanup', editor, blockRepo, tagRepo)
+    await saveBoxDocToSqlite('doc_cleanup', editor, blockRepo, tagRepo)
     editor.destroy()
 
     const blocksAfterSave = blockRepo.getBlocksByDocument('doc_cleanup')

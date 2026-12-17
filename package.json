@@ -29,6 +29,7 @@
     "@tiptap/starter-kit": "^3.33.0",
     "@tiptap/suggestion": "^3.33.0",
     "@tiptap/y-tiptap": "^3.2.0",
+    "chokidar": "^6.0.1",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cn": "^0.5.2",
