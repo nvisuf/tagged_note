@@ -10,6 +10,11 @@ import {
   extractSourceUrlFromRawHtml,
   formatSourceDisplay,
 } from './RawHtmlBlock'
+import {
+  buildRawHtmlExportFilename,
+  buildStandaloneHtmlDocument,
+  exportRawHtmlBlock,
+} from '../raw-html-export'
 
 function createEditor(content = '<p></p>') {
   return new Editor({
@@ -428,5 +433,100 @@ describe('RawHtmlBlock', () => {
 
     editor.destroy()
     reloaded.destroy()
+  })
+
+  it('insertRawHtmlBlock preserves original rawHtml while sanitizing html, and round-trips data-raw-html', () => {
+    const editor = createEditor('<p></p>')
+    const original = '<p style="color: blue;">Rich</p><script>evil()</script>'
+
+    expect(editor.commands.insertRawHtmlBlock(original)).toBe(true)
+
+    const rawNode = editor.getJSON().content?.find((node) => node.type === 'rawHtmlBlock')
+    expect(rawNode?.attrs?.html).toContain('<p style="color: blue;">Rich</p>')
+    expect(rawNode?.attrs?.html).not.toContain('<script')
+    expect(rawNode?.attrs?.rawHtml).toBe(original)
+
+    const serialized = editor.getHTML()
+    expect(serialized).toContain('data-raw-html=')
+
+    const reloaded = createEditor(serialized)
+    const reloadedNode = reloaded.getJSON().content?.find((node) => node.type === 'rawHtmlBlock')
+    expect(reloadedNode?.attrs?.rawHtml).toBe(original)
+    expect(reloadedNode?.attrs?.html).not.toContain('<script')
+
+    editor.destroy()
+    reloaded.destroy()
+  })
+
+  it('buildStandaloneHtmlDocument supports sanitized and raw modes with optional base href', () => {
+    const sanitizedDoc = buildStandaloneHtmlDocument(
+      '<p>Hello</p><script>alert(1)</script>',
+      { title: 'Sample & "Quote"', sourceUrl: 'https://example.com/post?a=1&b=2', mode: 'sanitized' }
+    )
+    expect(sanitizedDoc).toContain('<!DOCTYPE html>')
+    expect(sanitizedDoc).toContain('<title>Sample &amp; &quot;Quote&quot;</title>')
+    expect(sanitizedDoc).toContain('<base href="https://example.com/post?a=1&amp;b=2">')
+    expect(sanitizedDoc).toContain('<p>Hello</p>')
+    expect(sanitizedDoc).not.toContain('<script>')
+
+    const rawFragmentDoc = buildStandaloneHtmlDocument(
+      '<p>Raw</p><script>keepMe()</script>',
+      { title: 'RawFrag', sourceUrl: 'javascript:alert(1)', mode: 'raw' }
+    )
+    expect(rawFragmentDoc).toContain('<!DOCTYPE html>')
+    expect(rawFragmentDoc).toContain('<script>keepMe()</script>')
+    expect(rawFragmentDoc).not.toContain('<base href=')
+
+    const cfFullDoc =
+      'Version:0.9\r\nStartHTML:00000100\r\nSourceURL:https://example.com\r\n<!DOCTYPE html><html><body><script>raw()</script></body></html>'
+    expect(buildStandaloneHtmlDocument(cfFullDoc, { mode: 'raw' })).toBe(
+      '<!DOCTYPE html><html><body><script>raw()</script></body></html>'
+    )
+  })
+
+  it('buildRawHtmlExportFilename sanitizes illegal characters and adds -raw suffix', () => {
+    expect(buildRawHtmlExportFilename('<h1>Hello: World/Test?</h1>', 'sanitized')).toBe(
+      'Hello-World-Test.html'
+    )
+    expect(buildRawHtmlExportFilename('<h1>Hello: World/Test?</h1>', 'raw')).toBe(
+      'Hello-World-Test-raw.html'
+    )
+    expect(buildRawHtmlExportFilename('<div>   </div>', 'sanitized')).toBe('html-block.html')
+  })
+
+  it('exportRawHtmlBlock skips raw export when rawHtml is empty and downloads Blob when valid', () => {
+    expect(exportRawHtmlBlock({ html: '<p>Old</p>', rawHtml: '' }, 'raw')).toBe(false)
+
+    const origCreateObjectURL = URL.createObjectURL
+    const origRevokeObjectURL = URL.revokeObjectURL
+    const createObjectURLMock = vi.fn(() => 'blob:mock-url')
+    const revokeObjectURLMock = vi.fn()
+    URL.createObjectURL = createObjectURLMock
+    URL.revokeObjectURL = revokeObjectURLMock
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {})
+
+    vi.useFakeTimers()
+    try {
+      const ok = exportRawHtmlBlock(
+        {
+          html: '<p>Clean</p>',
+          rawHtml: '<p>Raw</p><script>1</script>',
+          sourceUrl: 'https://example.com',
+        },
+        'raw'
+      )
+      expect(ok).toBe(true)
+      expect(createObjectURLMock).toHaveBeenCalledTimes(1)
+      expect(clickSpy).toHaveBeenCalledTimes(1)
+
+      vi.runAllTimers()
+      expect(revokeObjectURLMock).toHaveBeenCalledWith('blob:mock-url')
+    } finally {
+      vi.useRealTimers()
+      URL.createObjectURL = origCreateObjectURL
+      URL.revokeObjectURL = origRevokeObjectURL
+    }
   })
 })

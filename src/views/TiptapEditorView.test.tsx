@@ -357,7 +357,7 @@ describe('TiptapEditorView Component Integration', () => {
     })
   })
 
-  it('supports date divider folding, editing date with sync to boxes (preserving original createdAt), and empty hh:mm', async () => {
+  it('auto-restores missing year/month dividers on load, supports date divider folding, and disables divider editing', async () => {
     docRepo.createDocument({ id: 'doc_dates', title: '日记测试文档' })
     blockRepo.createBlock({
       id: 'd_day_1',
@@ -397,11 +397,17 @@ describe('TiptapEditorView Component Integration', () => {
 
     await waitFor(() => {
       expect(screen.getByText('日记正文内容')).toBeInTheDocument()
-      expect(document.querySelector('[data-type="date-divider"]')).not.toBeNull()
+      expect(document.querySelector('[data-type="date-divider"][data-level="year"][data-date="2026"]')).not.toBeNull()
+      expect(document.querySelector('[data-type="date-divider"][data-level="month"][data-date="2026-12"]')).not.toBeNull()
+      expect(document.querySelector('[data-type="date-divider"][data-level="day"][data-date="2026-12-10"]')).not.toBeNull()
     })
 
-    // Toggle fold on the date divider -> box gets .date-folded-hidden class
-    fireEvent.click(screen.getByLabelText('折叠该时间段'))
+    // Editing date divider UI is removed
+    expect(screen.queryByLabelText('编辑日期分割线')).toBeNull()
+
+    // Toggle fold on the day divider -> box gets .date-folded-hidden class
+    const foldBtns = screen.getAllByLabelText('折叠该时间段')
+    fireEvent.click(foldBtns[foldBtns.length - 1])
     await waitFor(() => {
       const boxNodeWrapper = document.querySelector('.node-boxBlock')
       expect(boxNodeWrapper?.classList.contains('date-folded-hidden')).toBe(true)
@@ -413,22 +419,118 @@ describe('TiptapEditorView Component Integration', () => {
       const boxNodeWrapper = document.querySelector('.node-boxBlock')
       expect(boxNodeWrapper?.classList.contains('date-folded-hidden')).toBe(false)
     })
+  })
 
-    // Open edit dialog & change date to 2025-08-12 with sync & empty hh:mm
-    fireEvent.click(screen.getByLabelText('编辑日期分割线'))
-    await waitFor(() => {
-      expect(screen.getByText('编辑日期分割线')).toBeInTheDocument()
+  it('edits a box ca timestamp via BoxTimestampEditDialog with optional move to target date and resets to system timestamp', async () => {
+    const sysCreated = new Date(2026, 11, 16, 10, 0, 0).getTime()
+    docRepo.createDocument({ id: 'doc_box_ts', title: '单盒时间测试' })
+    blockRepo.createBlock({
+      id: 'd_10',
+      document_id: 'doc_box_ts',
+      type: 'dateDivider',
+      content_json: JSON.stringify({
+        type: 'dateDivider',
+        attrs: { level: 'day', date: '2026-12-10', collapsed: false },
+      }),
+      content_text: '2026-12-10',
+      sort_order: 'a00000',
+    })
+    blockRepo.createBlock({
+      id: 'b_10',
+      document_id: 'doc_box_ts',
+      type: 'boxBlock',
+      content_json: JSON.stringify({
+        type: 'boxBlock',
+        attrs: { width: 100, collapsed: false, createdAt: new Date(2026, 11, 10, 9, 0, 0).getTime() },
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: '十号盒子' }] }],
+      }),
+      content_text: '十号盒子',
+      sort_order: 'a00001',
+    })
+    blockRepo.createBlock({
+      id: 'd_16',
+      document_id: 'doc_box_ts',
+      type: 'dateDivider',
+      content_json: JSON.stringify({
+        type: 'dateDivider',
+        attrs: { level: 'day', date: '2026-12-16', collapsed: false },
+      }),
+      content_text: '2026-12-16',
+      sort_order: 'a00002',
+    })
+    blockRepo.createBlock({
+      id: 'b_16',
+      document_id: 'doc_box_ts',
+      type: 'boxBlock',
+      content_json: JSON.stringify({
+        type: 'boxBlock',
+        attrs: { width: 100, collapsed: false, createdAt: sysCreated },
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: '十六号盒子' }] }],
+      }),
+      content_text: '十六号盒子',
+      sort_order: 'a00003',
     })
 
-    const dateInput = document.getElementById('date-divider-input') as HTMLInputElement
-    fireEvent.change(dateInput, { target: { value: '2025-08-12' } })
+    render(
+      <TiptapEditorView
+        documentId="doc_box_ts"
+        documentTitle="单盒时间测试"
+        blockRepo={blockRepo}
+        tagRepo={tagRepo}
+      />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('十六号盒子')).toBeInTheDocument()
+    })
+
+    // Show timestamps and click the second box's timestamp button
+    fireEvent.click(screen.getByTitle('切换正文中显示时间戳'))
+    const tsBtns = await screen.findAllByTitle('点击修改创建时间')
+    expect(tsBtns).toHaveLength(2)
+    fireEvent.click(tsBtns[1])
+
+    await waitFor(() => {
+      expect(screen.getByText('修改盒子时间')).toBeInTheDocument()
+    })
+
+    // Change date to 2026-12-12 without moving box
+    const dateInput = document.getElementById('box-ts-date-input') as HTMLInputElement
+    fireEvent.change(dateInput, { target: { value: '2026-12-12' } })
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
 
-    // Turn on timestamps display and verify modified date vs original createdAt
-    fireEvent.click(screen.getByTitle('切换正文中显示时间戳'))
     await waitFor(() => {
-      expect(screen.getByText(/日期\(已改\): 2025-08-12/)).toBeInTheDocument()
-      expect(screen.getByText(/原创建:/)).toBeInTheDocument()
+      expect(screen.getByText(/日期\(已改\): 2026-12-12/)).toBeInTheDocument()
+    })
+    expect(document.querySelector('[data-type="date-divider"][data-date="2026-12-12"]')).toBeNull()
+
+    // Re-open dialog, change date to 2026-12-12 AND check "move to target date"
+    const tsBtns2 = screen.getAllByTitle('点击修改创建时间')
+    fireEvent.click(tsBtns2[1])
+    await waitFor(() => {
+      expect(screen.getByText('修改盒子时间')).toBeInTheDocument()
+    })
+    const moveCheckbox = screen.getByLabelText(/同时将此盒子移动到修改后的日期位置/)
+    fireEvent.click(moveCheckbox)
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+
+    await waitFor(() => {
+      expect(document.querySelector('[data-type="date-divider"][data-date="2026-12-12"]')).not.toBeNull()
+      // Empty 2026-12-16 should be auto-cleaned
+      expect(document.querySelector('[data-type="date-divider"][data-date="2026-12-16"]')).toBeNull()
+    })
+
+    // Re-open dialog and click "恢复系统生成时间" (box stays under 2026-12-12)
+    const tsBtns3 = screen.getAllByTitle('点击修改创建时间')
+    fireEvent.click(tsBtns3[1])
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '恢复系统生成时间' })).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: '恢复系统生成时间' }))
+
+    await waitFor(() => {
+      expect(screen.queryByText(/日期\(已改\):/)).toBeNull()
+      expect(document.querySelector('[data-type="date-divider"][data-date="2026-12-12"]')).not.toBeNull()
     })
   })
 
@@ -446,6 +548,17 @@ describe('TiptapEditorView Component Integration', () => {
       sort_order: 'a00000',
     })
     blockRepo.createBlock({
+      id: 'd_day_outline',
+      document_id: 'doc_outline',
+      type: 'dateDivider',
+      content_json: JSON.stringify({
+        type: 'dateDivider',
+        attrs: { level: 'day', date: '2026-12-10', collapsed: false },
+      }),
+      content_text: '2026-12-10',
+      sort_order: 'a00001',
+    })
+    blockRepo.createBlock({
       id: 'b_head_1',
       document_id: 'doc_outline',
       type: 'boxBlock',
@@ -457,7 +570,7 @@ describe('TiptapEditorView Component Integration', () => {
         ],
       }),
       content_text: '目录测试标题',
-      sort_order: 'a00001',
+      sort_order: 'a00002',
     })
 
     render(

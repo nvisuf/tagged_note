@@ -1,7 +1,7 @@
 import { Node, mergeAttributes } from '@tiptap/core'
 import Document from '@tiptap/extension-document'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
-import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state'
+import { Plugin, PluginKey, TextSelection, type Transaction } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import { ReactNodeViewRenderer } from '@tiptap/react'
 import { generateBlockId } from '../block-operations'
@@ -30,9 +30,10 @@ export const BoxTimelineDocument = Document.extend({
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
     dateDivider: {
-      insertDateDivider: (attrs?: Partial<{ level: DateDividerLevel; date: string }>) => ReturnType
       generateMissingDateDividers: () => ReturnType
       insertDateEntryAtChronologicalPosition: (dateStr: string) => ReturnType
+      reconcileDateDividers: () => ReturnType
+      moveBoxToDate: (boxPos: number, dateStr: string) => ReturnType
     }
   }
 }
@@ -74,13 +75,6 @@ export function normalizeDividerLevel(raw: unknown): DateDividerLevel {
   return 'day'
 }
 
-export function getDefaultDateForLevel(level: DateDividerLevel, ts = Date.now()): string {
-  const parts = formatDateParts(ts)
-  if (level === 'year') return parts.year
-  if (level === 'month') return parts.yearMonth
-  return parts.fullDate
-}
-
 export function getDividerDisplayLabel(level: DateDividerLevel, date: string): string {
   const trimmed = (date || '').trim()
   if (!trimmed) return '----'
@@ -91,8 +85,8 @@ export function getDividerDisplayLabel(level: DateDividerLevel, date: string): s
     const m = trimmed.match(/^\d{4}-(\d{1,2})/)
     return m ? m[1].padStart(2, '0') : trimmed
   }
-  const d = trimmed.match(/^\d{4}-\d{1,2}-(\d{1,2})/)
-  return d ? d[1].padStart(2, '0') : trimmed
+  const d = trimmed.match(/^\d{2}(\d{2})-(\d{1,2})-(\d{1,2})/)
+  return d ? `${d[1]}-${d[2].padStart(2, '0')}-${d[3].padStart(2, '0')}` : trimmed
 }
 
 function parseDividerDateParts(level: DateDividerLevel, date: string): Partial<DateParts> {
@@ -251,11 +245,274 @@ function advanceTrackerWithDivider(tracker: TrackerState, node: ProseMirrorNode)
   }
 }
 
+interface DayDividerInfo {
+  pos: number
+  node: ProseMirrorNode
+  fullDate: string
+  sectionEndPos: number
+}
+
+function findDayDividerInfo(doc: ProseMirrorNode, fullDate: string): DayDividerInfo | null {
+  let pos = 0
+  let matched: DayDividerInfo | null = null
+
+  for (let i = 0; i < doc.childCount; i++) {
+    const child = doc.child(i)
+    if (child.type.name === 'dateDivider') {
+      if (matched) {
+        matched.sectionEndPos = pos
+        return matched
+      }
+      if (normalizeDividerLevel(child.attrs.level) === 'day') {
+        const parsed = parseFlexibleDateString(String(child.attrs.date || ''))
+        if (parsed && parsed.fullDate === fullDate) {
+          matched = {
+            pos,
+            node: child,
+            fullDate: parsed.fullDate,
+            sectionEndPos: doc.content.size,
+          }
+        }
+      }
+    }
+    pos += child.nodeSize
+  }
+
+  return matched
+}
+
+function findChronologicalInsertPos(doc: ProseMirrorNode, target: DateParts): number {
+  const tracker: TrackerState = {}
+  let pos = 0
+  for (let i = 0; i < doc.childCount; i++) {
+    const child = doc.child(i)
+    if (child.type.name === 'dateDivider') {
+      const level = normalizeDividerLevel(child.attrs.level)
+      const parsed = parseDividerDateParts(level, String(child.attrs.date || ''))
+      const isAfterTarget =
+        (level === 'year' && Boolean(parsed.year && parsed.year > target.year)) ||
+        (level === 'month' && Boolean(parsed.yearMonth && parsed.yearMonth > target.yearMonth)) ||
+        (level === 'day' && Boolean(parsed.fullDate && parsed.fullDate > target.fullDate))
+
+      if (isAfterTarget) {
+        return pos
+      }
+      advanceTrackerWithDivider(tracker, child)
+    } else if (child.type.name === 'boxBlock') {
+      if (!tracker.fullDate) {
+        const effectiveTs = getEffectiveBoxTimestamp(child.attrs)
+        if (effectiveTs !== null) {
+          const boxDate = formatDateParts(effectiveTs).fullDate
+          if (boxDate > target.fullDate) {
+            return pos
+          }
+        }
+      }
+    }
+    pos += child.nodeSize
+  }
+  return doc.content.size
+}
+
+function unfoldEnclosingDividers(
+  doc: ProseMirrorNode,
+  tr: Transaction,
+  upToPos: number,
+  targetDividerPos?: number
+) {
+  const precedingDividers: Array<{ pos: number; node: ProseMirrorNode }> = []
+  let pos = 0
+  for (let i = 0; i < doc.childCount; i++) {
+    const child = doc.child(i)
+    if (pos >= upToPos) break
+    if (child.type.name === 'dateDivider') {
+      precedingDividers.push({ pos, node: child })
+    }
+    pos += child.nodeSize
+  }
+
+  let minSeenRank = Infinity
+  if (typeof targetDividerPos === 'number') {
+    const targetNode = doc.nodeAt(targetDividerPos)
+    if (targetNode && targetNode.type.name === 'dateDivider') {
+      minSeenRank = DATE_LEVEL_RANK[normalizeDividerLevel(targetNode.attrs.level)]
+      if (targetNode.attrs.collapsed) {
+        tr.setNodeMarkup(targetDividerPos, undefined, { ...targetNode.attrs, collapsed: false })
+      }
+    }
+  }
+
+  for (let i = precedingDividers.length - 1; i >= 0; i--) {
+    const { pos: dPos, node: dNode } = precedingDividers[i]
+    const rank = DATE_LEVEL_RANK[normalizeDividerLevel(dNode.attrs.level)]
+    if (rank < minSeenRank) {
+      minSeenRank = rank
+      if (dNode.attrs.collapsed) {
+        tr.setNodeMarkup(dPos, undefined, { ...dNode.attrs, collapsed: false })
+      }
+    }
+  }
+}
+
+function dividerSlicesEqual(a: ProseMirrorNode[], b: ProseMirrorNode[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (
+      a[i].type !== b[i].type ||
+      normalizeDividerLevel(a[i].attrs.level) !== normalizeDividerLevel(b[i].attrs.level) ||
+      String(a[i].attrs.date || '') !== String(b[i].attrs.date || '') ||
+      (a[i].attrs.blockId || null) !== (b[i].attrs.blockId || null) ||
+      Boolean(a[i].attrs.collapsed) !== Boolean(b[i].attrs.collapsed)
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+/**
+ * Surgically reconcile top-level dateDivider gaps on `tr`:
+ * - Only touches divider gaps (never replaces boxBlock nodes, preserving selection).
+ * - Drops empty day dividers (multiple day dividers in one gap or trailing dividers).
+ * - Enforces strict chronological ascending order (drops duplicate or out-of-order day dividers).
+ * - Strictly derives year/month dividers from remaining day dividers (preserving collapsed state).
+ */
+export function reconcileDateDividers(doc: ProseMirrorNode, tr: Transaction): boolean {
+  const dividerType = doc.type.schema.nodes.dateDivider
+  if (!dividerType) return false
+
+  interface Gap {
+    startPos: number
+    endPos: number
+    nodes: ProseMirrorNode[]
+  }
+
+  const gaps: Gap[] = []
+  const existingAncestors = new Map<string, ProseMirrorNode>()
+
+  let curGapStart = 0
+  let curGapNodes: ProseMirrorNode[] = []
+  let pos = 0
+
+  for (let i = 0; i < doc.childCount; i++) {
+    const child = doc.child(i)
+    if (child.type.name === 'dateDivider') {
+      const level = normalizeDividerLevel(child.attrs.level)
+      if (level === 'year' || level === 'month') {
+        const parsed = parseDividerDateParts(level, String(child.attrs.date || ''))
+        const keyDate = level === 'year' ? parsed.year : parsed.yearMonth
+        if (keyDate) {
+          const key = `${level}:${keyDate}`
+          if (!existingAncestors.has(key)) {
+            existingAncestors.set(key, child)
+          }
+        }
+      }
+      curGapNodes.push(child)
+    } else {
+      gaps.push({ startPos: curGapStart, endPos: pos, nodes: curGapNodes })
+      curGapStart = pos + child.nodeSize
+      curGapNodes = []
+    }
+    pos += child.nodeSize
+  }
+  gaps.push({ startPos: curGapStart, endPos: pos, nodes: curGapNodes })
+
+  let lastDayDate: string | undefined
+  let prevYear: string | undefined
+  let prevYearMonth: string | undefined
+
+  const getOrCreateAncestor = (level: 'year' | 'month', date: string): ProseMirrorNode => {
+    const key = `${level}:${date}`
+    const existing = existingAncestors.get(key)
+    if (existing) {
+      existingAncestors.delete(key)
+      if (String(existing.attrs.date || '') === date && existing.attrs.blockId) {
+        return existing
+      }
+      return dividerType.create({
+        ...existing.attrs,
+        blockId: existing.attrs.blockId || generateBlockId(),
+        level,
+        date,
+      })
+    }
+    return dividerType.create({
+      blockId: generateBlockId(),
+      level,
+      date,
+      collapsed: false,
+    })
+  }
+
+  const desiredGaps: ProseMirrorNode[][] = new Array(gaps.length)
+
+  // Gaps 0..gaps.length-2 sit immediately before a boxBlock; trailing gap is always empty
+  for (let g = 0; g < gaps.length - 1; g++) {
+    const gap = gaps[g]
+    let chosenDay: { node: ProseMirrorNode; parts: DateParts } | null = null
+    for (let j = gap.nodes.length - 1; j >= 0; j--) {
+      const candidate = gap.nodes[j]
+      if (normalizeDividerLevel(candidate.attrs.level) === 'day') {
+        const parsed = parseFlexibleDateString(String(candidate.attrs.date || ''))
+        if (parsed) {
+          chosenDay = { node: candidate, parts: parsed }
+          break
+        }
+      }
+    }
+
+    if (chosenDay && (lastDayDate === undefined || chosenDay.parts.fullDate > lastDayDate)) {
+      lastDayDate = chosenDay.parts.fullDate
+      const ancestors: ProseMirrorNode[] = []
+      if (prevYear !== chosenDay.parts.year) {
+        ancestors.push(getOrCreateAncestor('year', chosenDay.parts.year))
+        ancestors.push(getOrCreateAncestor('month', chosenDay.parts.yearMonth))
+      } else if (prevYearMonth !== chosenDay.parts.yearMonth) {
+        ancestors.push(getOrCreateAncestor('month', chosenDay.parts.yearMonth))
+      }
+      prevYear = chosenDay.parts.year
+      prevYearMonth = chosenDay.parts.yearMonth
+
+      const normalizedDayNode =
+        String(chosenDay.node.attrs.date || '') === chosenDay.parts.fullDate && chosenDay.node.attrs.blockId
+          ? chosenDay.node
+          : dividerType.create({
+            ...chosenDay.node.attrs,
+            blockId: chosenDay.node.attrs.blockId || generateBlockId(),
+            level: 'day',
+            date: chosenDay.parts.fullDate,
+          })
+
+      desiredGaps[g] = [...ancestors, normalizedDayNode]
+    } else {
+      desiredGaps[g] = []
+    }
+  }
+  desiredGaps[gaps.length - 1] = []
+
+  let modified = false
+  for (let g = gaps.length - 1; g >= 0; g--) {
+    const gap = gaps[g]
+    const desired = desiredGaps[g]
+    if (!dividerSlicesEqual(gap.nodes, desired)) {
+      if (desired.length === 0) {
+        tr.delete(gap.startPos, gap.endPos)
+      } else {
+        tr.replaceWith(gap.startPos, gap.endPos, desired)
+      }
+      modified = true
+    }
+  }
+
+  return modified
+}
+
 export const DateDivider = Node.create({
   name: 'dateDivider',
   atom: true,
   selectable: true,
-  draggable: true,
+  draggable: false,
   defining: true,
 
   addAttributes() {
@@ -307,212 +564,220 @@ export const DateDivider = Node.create({
 
   addCommands() {
     return {
-      insertDateDivider:
-        (attrs) =>
-        ({ state, tr, dispatch }) => {
-          const dividerType = state.schema.nodes.dateDivider
-          if (!dividerType) return false
-
-          const level = normalizeDividerLevel(attrs?.level)
-          const date = attrs?.date?.trim() || getDefaultDateForLevel(level)
-          const dividerNode = dividerType.create({
-            blockId: generateBlockId(),
-            level,
-            date,
-            collapsed: false,
-          })
-
-          const { $from } = state.selection
-          let insertPos = state.doc.content.size
-          if ($from.depth >= 1) {
-            insertPos = $from.before(1)
-          }
-
-          if (dispatch) {
-            tr.insert(insertPos, dividerNode)
-            tr.setMeta('skipAutoDateDivider', true)
-            dispatch(tr.scrollIntoView())
-          }
-          return true
-        },
-
       generateMissingDateDividers:
         () =>
-        ({ state, tr, dispatch }) => {
-          const dividerType = state.schema.nodes.dateDivider
-          if (!dividerType) return false
+          ({ state, tr, dispatch }) => {
+            const dividerType = state.schema.nodes.dateDivider
+            if (!dividerType) return false
 
-          const count = state.doc.childCount
-          const boxDates: Array<string | null> = new Array(count).fill(null)
-          for (let i = 0; i < count; i++) {
-            const child = state.doc.child(i)
-            if (child.type.name === 'boxBlock') {
-              const effectiveTs = getEffectiveBoxTimestamp(child.attrs)
-              if (effectiveTs !== null) {
-                boxDates[i] = formatDateParts(effectiveTs).fullDate
+            const count = state.doc.childCount
+            const boxDates: Array<string | null> = new Array(count).fill(null)
+            for (let i = 0; i < count; i++) {
+              const child = state.doc.child(i)
+              if (child.type.name === 'boxBlock') {
+                const effectiveTs = getEffectiveBoxTimestamp(child.attrs)
+                if (effectiveTs !== null) {
+                  boxDates[i] = formatDateParts(effectiveTs).fullDate
+                }
               }
             }
-          }
 
-          const suffixMinDate: Array<string | null> = new Array(count).fill(null)
-          let runningMin: string | null = null
-          for (let i = count - 1; i >= 0; i--) {
-            const d = boxDates[i]
-            if (d !== null && (runningMin === null || d < runningMin)) {
-              runningMin = d
-            }
-            suffixMinDate[i] = runningMin
-          }
-
-          const tracker: TrackerState = {}
-          const insertions: Array<{ pos: number; nodes: ProseMirrorNode[] }> = []
-
-          let pos = 0
-          for (let i = 0; i < count; i++) {
-            const child = state.doc.child(i)
-            if (child.type.name === 'dateDivider') {
-              advanceTrackerWithDivider(tracker, child)
-            } else if (child.type.name === 'boxBlock') {
-              const targetDate = suffixMinDate[i]
-              if (targetDate && targetDate > (tracker.fullDate ?? '')) {
-                const [year, month, day] = targetDate.split('-')
-                const parts: DateParts = {
-                  year,
-                  month,
-                  day,
-                  yearMonth: `${year}-${month}`,
-                  fullDate: targetDate,
-                }
-                const missing = buildMissingDividers(tracker, parts)
-                if (missing.length > 0) {
-                  insertions.push({
-                    pos,
-                    nodes: missing.map((item) =>
-                      dividerType.create({
-                        blockId: generateBlockId(),
-                        level: item.level,
-                        date: item.date,
-                        collapsed: false,
-                      })
-                    ),
-                  })
-                }
-                tracker.year = parts.year
-                tracker.yearMonth = parts.yearMonth
-                tracker.fullDate = parts.fullDate
+            const suffixMinDate: Array<string | null> = new Array(count).fill(null)
+            let runningMin: string | null = null
+            for (let i = count - 1; i >= 0; i--) {
+              const d = boxDates[i]
+              if (d !== null && (runningMin === null || d < runningMin)) {
+                runningMin = d
               }
+              suffixMinDate[i] = runningMin
             }
-            pos += child.nodeSize
-          }
 
-          if (insertions.length === 0) return false
+            const tracker: TrackerState = {}
+            const insertions: Array<{ pos: number; nodes: ProseMirrorNode[] }> = []
 
-          if (dispatch) {
-            for (let i = insertions.length - 1; i >= 0; i--) {
-              const { pos: insertPos, nodes } = insertions[i]
-              tr.insert(insertPos, nodes)
+            let pos = 0
+            for (let i = 0; i < count; i++) {
+              const child = state.doc.child(i)
+              if (child.type.name === 'dateDivider') {
+                advanceTrackerWithDivider(tracker, child)
+              } else if (child.type.name === 'boxBlock') {
+                const targetDate = suffixMinDate[i]
+                if (targetDate && targetDate > (tracker.fullDate ?? '')) {
+                  const [year, month, day] = targetDate.split('-')
+                  const parts: DateParts = {
+                    year,
+                    month,
+                    day,
+                    yearMonth: `${year}-${month}`,
+                    fullDate: targetDate,
+                  }
+                  const missing = buildMissingDividers(tracker, parts)
+                  if (missing.length > 0) {
+                    insertions.push({
+                      pos,
+                      nodes: missing.map((item) =>
+                        dividerType.create({
+                          blockId: generateBlockId(),
+                          level: item.level,
+                          date: item.date,
+                          collapsed: false,
+                        })
+                      ),
+                    })
+                  }
+                  tracker.year = parts.year
+                  tracker.yearMonth = parts.yearMonth
+                  tracker.fullDate = parts.fullDate
+                }
+              }
+              pos += child.nodeSize
             }
-            tr.setMeta('skipAutoDateDivider', true)
-            dispatch(tr)
-          }
-          return true
-        },
+
+            if (insertions.length === 0) return false
+
+            if (dispatch) {
+              for (let i = insertions.length - 1; i >= 0; i--) {
+                const { pos: insertPos, nodes } = insertions[i]
+                tr.insert(insertPos, nodes)
+              }
+              tr.setMeta('skipAutoDateDivider', true)
+              dispatch(tr)
+            }
+            return true
+          },
 
       insertDateEntryAtChronologicalPosition:
         (dateStr: string) =>
-        ({ state, tr, dispatch }) => {
-          const target = parseFlexibleDateString(dateStr)
-          const dividerType = state.schema.nodes.dateDivider
-          const boxType = state.schema.nodes.boxBlock
-          const paragraphType = state.schema.nodes.paragraph
-          if (!target || !dividerType || !boxType || !paragraphType) return false
+          ({ state, tr, dispatch }) => {
+            const target = parseFlexibleDateString(dateStr)
+            const dividerType = state.schema.nodes.dateDivider
+            const boxType = state.schema.nodes.boxBlock
+            const paragraphType = state.schema.nodes.paragraph
+            if (!target || !dividerType || !boxType || !paragraphType) return false
 
-          const tracker: TrackerState = {}
-          let insertPos = state.doc.content.size
-          const precedingDividers: Array<{ pos: number; node: ProseMirrorNode }> = []
+            const now = Date.now()
+            const customCreatedAt = applyDateToTimestamp(null, 'day', target.fullDate, false)
+            const newBox = boxType.create(
+              {
+                blockId: generateBlockId(),
+                createdAt: now,
+                updatedAt: now,
+                customCreatedAt,
+                customCreatedAtHasTime: false,
+                timestampSource: 'manual',
+                width: 100,
+                collapsed: false,
+              },
+              paragraphType.create()
+            )
 
-          let pos = 0
-          for (let i = 0; i < state.doc.childCount; i++) {
-            const child = state.doc.child(i)
-            if (child.type.name === 'dateDivider') {
-              const level = normalizeDividerLevel(child.attrs.level)
-              const parsed = parseDividerDateParts(level, String(child.attrs.date || ''))
-              const isAfterTarget =
-                (level === 'year' && Boolean(parsed.year && parsed.year > target.year)) ||
-                (level === 'month' && Boolean(parsed.yearMonth && parsed.yearMonth > target.yearMonth)) ||
-                (level === 'day' && Boolean(parsed.fullDate && parsed.fullDate > target.fullDate))
+            const existing = findDayDividerInfo(state.doc, target.fullDate)
 
-              if (isAfterTarget) {
-                insertPos = pos
-                break
+            if (dispatch) {
+              if (existing) {
+                unfoldEnclosingDividers(state.doc, tr, existing.pos, existing.pos)
+                tr.insert(existing.sectionEndPos, newBox)
+                tr.setSelection(
+                  TextSelection.near(
+                    tr.doc.resolve(Math.min(existing.sectionEndPos + 2, tr.doc.content.size)),
+                    1
+                  )
+                )
+              } else {
+                const insertPos = findChronologicalInsertPos(state.doc, target)
+                unfoldEnclosingDividers(state.doc, tr, insertPos)
+                const newDayDivider = dividerType.create({
+                  blockId: generateBlockId(),
+                  level: 'day',
+                  date: target.fullDate,
+                  collapsed: false,
+                })
+                tr.insert(insertPos, [newDayDivider, newBox])
+                const newBoxPos = insertPos + newDayDivider.nodeSize
+                tr.setSelection(
+                  TextSelection.near(
+                    tr.doc.resolve(Math.min(newBoxPos + 2, tr.doc.content.size)),
+                    1
+                  )
+                )
               }
-              precedingDividers.push({ pos, node: child })
-              advanceTrackerWithDivider(tracker, child)
-            } else if (child.type.name === 'boxBlock') {
-              if (!tracker.fullDate) {
-                const effectiveTs = getEffectiveBoxTimestamp(child.attrs)
-                if (effectiveTs !== null) {
-                  const boxDate = formatDateParts(effectiveTs).fullDate
-                  if (boxDate > target.fullDate) {
-                    insertPos = pos
-                    break
-                  }
-                }
-              }
+              tr.setMeta('skipAutoDateDivider', true)
+              dispatch(tr.scrollIntoView())
             }
-            pos += child.nodeSize
+            return true
+          },
+
+      reconcileDateDividers:
+        () =>
+          ({ state, tr, dispatch }) => {
+            const changed = reconcileDateDividers(state.doc, tr)
+            if (!changed) return false
+            if (dispatch) {
+              tr.setMeta('skipAutoDateDivider', true)
+              tr.setMeta('skipDateDividerReconcile', true)
+              dispatch(tr)
+            }
+            return true
+          },
+
+      moveBoxToDate:
+        (boxPos, dateStr) =>
+        ({ tr, dispatch }) => {
+          const target = parseFlexibleDateString(dateStr)
+          const dividerType = tr.doc.type.schema.nodes.dateDivider
+          if (!target || !dividerType) return false
+          if (boxPos < 0 || boxPos >= tr.doc.content.size) return false
+
+          const $pos = tr.doc.resolve(boxPos)
+          if ($pos.depth !== 0) return false
+
+          const boxNode = tr.doc.nodeAt(boxPos)
+          if (!boxNode || boxNode.type.name !== 'boxBlock') return false
+
+          let currentDayDate: string | null = null
+          let scanPos = 0
+          for (let i = 0; i < tr.doc.childCount; i++) {
+            const child = tr.doc.child(i)
+            if (scanPos === boxPos) break
+            if (child.type.name === 'dateDivider' && normalizeDividerLevel(child.attrs.level) === 'day') {
+              currentDayDate = parseFlexibleDateString(String(child.attrs.date || ''))?.fullDate ?? null
+            }
+            scanPos += child.nodeSize
+          }
+          if (currentDayDate === target.fullDate) {
+            return true
           }
 
-          const missing = buildMissingDividers(tracker, target)
-          const dividerNodes = missing.map((item) =>
-            dividerType.create({
-              blockId: generateBlockId(),
-              level: item.level,
-              date: item.date,
-              collapsed: false,
-            })
-          )
-
-          const now = Date.now()
-          const customCreatedAt = applyDateToTimestamp(null, 'day', target.fullDate, false)
-          const newBox = boxType.create(
-            {
-              blockId: generateBlockId(),
-              createdAt: now,
-              updatedAt: now,
-              customCreatedAt,
-              customCreatedAtHasTime: false,
-              timestampSource: 'manual',
-              width: 100,
-              collapsed: false,
-            },
-            paragraphType.create()
-          )
-
           if (dispatch) {
-            // Unfold any collapsed enclosing dateDivider above insertPos
-            let minSeenRank = Infinity
-            for (let i = precedingDividers.length - 1; i >= 0; i--) {
-              const { pos: dPos, node: dNode } = precedingDividers[i]
-              const rank = DATE_LEVEL_RANK[normalizeDividerLevel(dNode.attrs.level)]
-              if (rank < minSeenRank) {
-                minSeenRank = rank
-                if (dNode.attrs.collapsed) {
-                  tr.setNodeMarkup(dPos, undefined, { ...dNode.attrs, collapsed: false })
-                }
-              }
+            tr.delete(boxPos, boxPos + boxNode.nodeSize)
+
+            const existingTarget = findDayDividerInfo(tr.doc, target.fullDate)
+            if (existingTarget) {
+              unfoldEnclosingDividers(tr.doc, tr, existingTarget.pos, existingTarget.pos)
+              const insertAt = existingTarget.sectionEndPos
+              tr.insert(insertAt, boxNode)
+              tr.setSelection(
+                TextSelection.near(tr.doc.resolve(Math.min(insertAt + 2, tr.doc.content.size)), 1)
+              )
+            } else {
+              const insertPos = findChronologicalInsertPos(tr.doc, target)
+              unfoldEnclosingDividers(tr.doc, tr, insertPos)
+              const newDayDivider = dividerType.create({
+                blockId: generateBlockId(),
+                level: 'day',
+                date: target.fullDate,
+                collapsed: false,
+              })
+              tr.insert(insertPos, [newDayDivider, boxNode])
+              const movedBoxPos = insertPos + newDayDivider.nodeSize
+              tr.setSelection(
+                TextSelection.near(
+                  tr.doc.resolve(Math.min(movedBoxPos + 2, tr.doc.content.size)),
+                  1
+                )
+              )
             }
 
-            const nodesToInsert = [...dividerNodes, newBox]
-            tr.insert(insertPos, nodesToInsert)
-            const newBoxPos =
-              insertPos + dividerNodes.reduce((sum, n) => sum + n.nodeSize, 0)
-            tr.setSelection(
-              TextSelection.near(
-                tr.doc.resolve(Math.min(newBoxPos + 2, tr.doc.content.size)),
-                1
-              )
-            )
             tr.setMeta('skipAutoDateDivider', true)
             dispatch(tr.scrollIntoView())
           }
@@ -550,6 +815,7 @@ export const DateDivider = Node.create({
         key: dateDividerAutoPluginKey,
         appendTransaction(transactions, oldState, newState) {
           if (!transactions.some((t) => t.docChanged)) return null
+          if (transactions.some((t) => Boolean(t.getMeta('skipDateDividerReconcile')))) return null
 
           const tr = newState.tr
           let modified = false
@@ -599,11 +865,13 @@ export const DateDivider = Node.create({
 
               if (isEndAppend) {
                 const tracker: TrackerState = {}
+                let hasDivider = false
                 for (let i = 0; i < lastIndex; i++) {
                   const node = newState.doc.child(i)
                   if (node.type.name === 'dateDivider') {
+                    hasDivider = true
                     advanceTrackerWithDivider(tracker, node)
-                  } else if (node.type.name === 'boxBlock') {
+                  } else if (node.type.name === 'boxBlock' && !hasDivider) {
                     const ts = getEffectiveBoxTimestamp(node.attrs)
                     if (ts !== null) {
                       const parts = formatDateParts(ts)
@@ -621,7 +889,7 @@ export const DateDivider = Node.create({
                     const missing = buildMissingDividers(tracker, newParts)
                     const dividerType = newState.schema.nodes.dateDivider
                     if (dividerType && missing.length > 0) {
-                      const insertPos = newState.doc.content.size - lastNode.nodeSize
+                      const insertPos = tr.doc.content.size - lastNode.nodeSize
                       const nodesToInsert = missing.map((item) =>
                         dividerType.create({
                           blockId: generateBlockId(),
@@ -631,7 +899,6 @@ export const DateDivider = Node.create({
                         })
                       )
                       tr.insert(insertPos, nodesToInsert)
-                      tr.setMeta('skipAutoDateDivider', true)
                       modified = true
                     }
                   }
@@ -640,7 +907,14 @@ export const DateDivider = Node.create({
             }
           }
 
-          return modified ? tr : null
+          // 3. Reconcile divider gaps: clean empty/out-of-order dividers and strictly derive year/month
+          if (reconcileDateDividers(tr.doc, tr)) {
+            modified = true
+          }
+
+          if (!modified) return null
+          tr.setMeta('skipDateDividerReconcile', true)
+          return tr
         },
       }),
     ]

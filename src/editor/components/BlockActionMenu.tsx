@@ -1,8 +1,9 @@
 import React, { useRef, useState } from 'react'
 import type { Editor } from '@tiptap/core'
 import { TextSelection } from '@tiptap/pm/state'
-import { Box, Copy, Image as ImageIcon, Sigma } from 'lucide-react'
+import { Box, Copy, Download, Image as ImageIcon, Sigma } from 'lucide-react'
 import { copyNodeToClipboard } from '../box-clipboard'
+import { exportRawHtmlBlock } from '../raw-html-export'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -120,19 +121,23 @@ export function BlockActionMenu({
   }
 
   const currentTargetPos = lockedPos ?? pos
+  const currentTargetNode =
+    currentTargetPos != null &&
+    currentTargetPos >= 0 &&
+    currentTargetPos < editor.state.doc.content.size
+      ? editor.state.doc.nodeAt(currentTargetPos)
+      : null
+  const isRawHtmlBlock = currentTargetNode?.type.name === 'rawHtmlBlock'
+  const hasRawHtmlSource = Boolean(
+    isRawHtmlBlock && String(currentTargetNode?.attrs?.rawHtml ?? '').trim()
+  )
+
   const canWrapInNestedBox = (() => {
     if (
+      !currentTargetNode ||
       currentTargetPos == null ||
-      currentTargetPos < 0 ||
-      currentTargetPos >= editor.state.doc.content.size
-    ) {
-      return false
-    }
-    const targetNode = editor.state.doc.nodeAt(currentTargetPos)
-    if (
-      !targetNode ||
-      targetNode.type.name === 'boxBlock' ||
-      targetNode.type.name === 'dateDivider'
+      currentTargetNode.type.name === 'boxBlock' ||
+      currentTargetNode.type.name === 'dateDivider'
     ) {
       return false
     }
@@ -152,6 +157,15 @@ export function BlockActionMenu({
     const targetNode = editor.state.doc.nodeAt(targetPos)
     if (!targetNode) return
     void copyNodeToClipboard(editor, targetNode, 'block')
+    editor.commands.setMeta('lockDragHandle', false)
+  }
+
+  const handleExportRawHtml = (mode: 'sanitized' | 'raw') => {
+    const targetPos = lockedPos ?? pos
+    if (targetPos == null || targetPos < 0 || targetPos >= editor.state.doc.content.size) return
+    const targetNode = editor.state.doc.nodeAt(targetPos)
+    if (!targetNode || targetNode.type.name !== 'rawHtmlBlock') return
+    exportRawHtmlBlock(targetNode.attrs, mode)
     editor.commands.setMeta('lockDragHandle', false)
   }
 
@@ -234,6 +248,29 @@ export function BlockActionMenu({
             <Copy className="w-3.5 h-3.5 mr-2 text-muted-foreground" />
             <span>复制模块</span>
           </DropdownMenuItem>
+
+          {isRawHtmlBlock && (
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>
+                <Download className="w-3.5 h-3.5 mr-2 text-emerald-500" />
+                <span>导出 HTML</span>
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent>
+                <DropdownMenuItem onSelect={() => handleExportRawHtml('sanitized')}>
+                  导出清洗后 HTML
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  disabled={!hasRawHtmlSource}
+                  onSelect={() => handleExportRawHtml('raw')}
+                >
+                  <span>导出原始 HTML</span>
+                  {!hasRawHtmlSource && (
+                    <span className="ml-1.5 text-[10px] text-muted-foreground">(旧块无源码)</span>
+                  )}
+                </DropdownMenuItem>
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+          )}
 
           <DropdownMenuSeparator />
 

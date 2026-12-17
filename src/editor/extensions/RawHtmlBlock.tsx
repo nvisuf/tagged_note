@@ -10,8 +10,15 @@ import {
 } from '@tiptap/pm/state'
 import { ReactNodeViewRenderer, NodeViewWrapper, type NodeViewProps } from '@tiptap/react'
 import DOMPurify from 'dompurify'
-import { Check, ChevronDown, ChevronRight, ExternalLink, Link2, Pencil, Trash2, X } from 'lucide-react'
+import { Check, ChevronDown, ChevronRight, Download, ExternalLink, Link2, Pencil, Trash2, X } from 'lucide-react'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { snapBoxWidth } from './BoxBlock'
+import { exportRawHtmlBlock } from '../raw-html-export'
 
 const MIN_RAW_HTML_WIDTH = 20
 const MAX_RAW_HTML_WIDTH = 100
@@ -230,6 +237,7 @@ const RawHtmlNodeView: React.FC<NodeViewProps> = ({
   const wrapperRef = useRef<HTMLDivElement>(null)
   const hostRef = useRef<HTMLDivElement>(null)
   const lastSavedHtmlRef = useRef<string | null>(null)
+  const commitChangesRef = useRef<(() => void) | null>(null)
   const cleanupResizeRef = useRef<(() => void) | null>(null)
   const editorRef = useRef(editor)
   editorRef.current = editor
@@ -240,6 +248,8 @@ const RawHtmlNodeView: React.FC<NodeViewProps> = ({
 
   const collapsed = Boolean(node.attrs.collapsed)
   const htmlAttr = String(node.attrs.html ?? '')
+  const rawHtmlAttr = String(node.attrs.rawHtml ?? '')
+  const hasRawHtml = rawHtmlAttr.trim().length > 0
   const sourceUrlAttr = String(node.attrs.sourceUrl ?? '').trim()
   const summaryText = collapsed ? getRawHtmlSummaryText(htmlAttr) : ''
 
@@ -325,6 +335,7 @@ const RawHtmlNodeView: React.FC<NodeViewProps> = ({
         updateAttributesRef.current({ html: cleaned })
       }
     }
+    commitChangesRef.current = commitChanges
 
     const handleInput = () => {
       if (debounceTimer !== null) {
@@ -377,6 +388,7 @@ const RawHtmlNodeView: React.FC<NodeViewProps> = ({
     editableEl.addEventListener('keydown', handleKeyDown)
 
     return () => {
+      commitChangesRef.current = null
       if (debounceTimer !== null) {
         window.clearTimeout(debounceTimer)
       }
@@ -386,6 +398,18 @@ const RawHtmlNodeView: React.FC<NodeViewProps> = ({
       editableEl.removeEventListener('keydown', handleKeyDown)
     }
   }, [htmlAttr])
+
+  const handleExport = (mode: 'sanitized' | 'raw') => {
+    let latestHtml = htmlAttr
+    if (mode === 'sanitized') {
+      commitChangesRef.current?.()
+      latestHtml = lastSavedHtmlRef.current ?? htmlAttr
+    }
+    exportRawHtmlBlock(
+      { html: latestHtml, rawHtml: rawHtmlAttr, sourceUrl: sourceUrlAttr },
+      mode
+    )
+  }
 
   const handleDelete = () => {
     const pos = getPos()
@@ -599,6 +623,37 @@ const RawHtmlNodeView: React.FC<NodeViewProps> = ({
               <span>+ 来源</span>
             </button>
           )}
+          <DropdownMenu modal={false}>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                data-testid="raw-html-export-btn"
+                className="p-0.5 rounded hover:bg-accent hover:text-foreground transition-colors shrink-0"
+                title="导出 HTML"
+                aria-label="导出 HTML"
+              >
+                <Download className="w-3.5 h-3.5" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" contentEditable={false}>
+              <DropdownMenuItem
+                data-testid="raw-html-export-sanitized"
+                onSelect={() => handleExport('sanitized')}
+              >
+                导出清洗后 HTML
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                data-testid="raw-html-export-raw"
+                disabled={!hasRawHtml}
+                onSelect={() => handleExport('raw')}
+              >
+                <span>导出原始 HTML</span>
+                {!hasRawHtml && (
+                  <span className="ml-1.5 text-[10px] text-muted-foreground">(旧块无源码)</span>
+                )}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
           <button
             type="button"
             data-testid="raw-html-delete-btn"
@@ -662,6 +717,7 @@ export const RawHtmlBlock = Node.create({
   addAttributes() {
     return {
       html: { default: '' },
+      rawHtml: { default: '' },
       collapsed: { default: false },
       sourceUrl: { default: '' },
       width: {
@@ -677,6 +733,7 @@ export const RawHtmlBlock = Node.create({
         tag: 'div[data-type="raw-html-block"]',
         getAttrs: (el) => ({
           html: (el as HTMLElement).getAttribute('data-html') || '',
+          rawHtml: (el as HTMLElement).getAttribute('data-raw-html') || '',
           collapsed: (el as HTMLElement).getAttribute('data-collapsed') === 'true',
           sourceUrl: (el as HTMLElement).getAttribute('data-source-url') || '',
           width: parseRawHtmlWidth((el as HTMLElement).getAttribute('data-width')),
@@ -687,6 +744,7 @@ export const RawHtmlBlock = Node.create({
 
   renderHTML({ HTMLAttributes }) {
     const sourceUrl = String(HTMLAttributes.sourceUrl ?? '').trim()
+    const rawHtml = String(HTMLAttributes.rawHtml ?? '')
     const width =
       typeof HTMLAttributes.width === 'number'
         ? HTMLAttributes.width
@@ -696,6 +754,7 @@ export const RawHtmlBlock = Node.create({
       mergeAttributes({
         'data-type': 'raw-html-block',
         'data-html': HTMLAttributes.html,
+        ...(rawHtml ? { 'data-raw-html': rawHtml } : {}),
         ...(HTMLAttributes.collapsed ? { 'data-collapsed': 'true' } : {}),
         ...(sourceUrl ? { 'data-source-url': sourceUrl } : {}),
         ...(width !== MAX_RAW_HTML_WIDTH ? { 'data-width': String(width) } : {}),
@@ -724,6 +783,7 @@ export const RawHtmlBlock = Node.create({
               type: this.name,
               attrs: {
                 html: sanitizeRawHtml(html),
+                rawHtml: html,
                 collapsed: false,
                 sourceUrl: resolvedSource,
               },

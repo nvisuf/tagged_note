@@ -11,12 +11,14 @@ import {
   applyDateToTimestamp,
   createImportedBoxTimestamp,
   formatBoxTimestampDisplay,
+  formatDateParts,
 } from '../../utils/box-timestamp'
 import { BoxBlock } from './BoxBlock'
 import {
   BoxTimelineDocument,
   DateDivider,
   computeHiddenPositions,
+  getDividerDisplayLabel,
   getSectionStats,
 } from './DateDivider'
 import { extractOutlineItems } from '../components/EditorOutline'
@@ -74,6 +76,13 @@ describe('box-timestamp formatting & conversion', () => {
     expect(importedDisplay.primary).toBe('日期(导入): 2024-03-05')
     expect(importedDisplay.secondary).toBe('导入于: 2026-12-14 09:30:15')
   })
+
+  it('formats divider display labels as YYYY for year, MM for month, and YY-MM-DD for day', () => {
+    expect(getDividerDisplayLabel('year', '2026')).toBe('2026')
+    expect(getDividerDisplayLabel('month', '2026-08')).toBe('08')
+    expect(getDividerDisplayLabel('day', '2026-12-18')).toBe('26-12-18')
+    expect(getDividerDisplayLabel('day', '2026-8-5')).toBe('26-08-05')
+  })
 })
 
 describe('DateDivider folding & auto-insertion', () => {
@@ -93,6 +102,7 @@ describe('DateDivider folding & auto-insertion', () => {
       ],
     })
 
+    expect(editor.schema.nodes.dateDivider.spec.draggable).toBe(false)
     const hidden = computeHiddenPositions(editor.state.doc)
     const hiddenBlockIds: string[] = []
     let pos = 0
@@ -308,7 +318,6 @@ describe('DateDivider folding & auto-insertion', () => {
       itemsAfterBackspace.push(`${n.type.name}:${n.attrs.date || n.attrs.blockId}:${n.textContent}`)
     })
     expect(itemsAfterBackspace).toEqual([
-      'dateDivider:2026:',
       'boxBlock:b1:Hello World',
     ])
 
@@ -403,6 +412,446 @@ describe('DateDivider folding & auto-insertion', () => {
     expect(dividerDates).toEqual(['2026', '2026-08', '2026-08-12', '2026-11', '2026-11-18', '2026-12', '2026-12-14'])
 
     editor.destroy()
+  })
+
+  it('reconcileDateDividers enforces strict ascending linearity by dropping duplicate and out-of-order day dividers', () => {
+    const editor = createTimelineEditor({
+      type: 'doc',
+      content: [
+        { type: 'dateDivider', attrs: { blockId: 'd_y', level: 'year', date: '2026' } },
+        { type: 'dateDivider', attrs: { blockId: 'd_m12', level: 'month', date: '2026-12' } },
+        { type: 'dateDivider', attrs: { blockId: 'd_12', level: 'day', date: '2026-12-12' } },
+        { type: 'boxBlock', attrs: { blockId: 'b1' }, content: [{ type: 'paragraph', content: [{ type: 'text', text: '12th' }] }] },
+        // Out-of-order (older than 2026-12-12)
+        { type: 'dateDivider', attrs: { blockId: 'd_10', level: 'day', date: '2026-12-10' } },
+        { type: 'boxBlock', attrs: { blockId: 'b2' }, content: [{ type: 'paragraph', content: [{ type: 'text', text: '10th' }] }] },
+        // Duplicate of 2026-12-12
+        { type: 'dateDivider', attrs: { blockId: 'd_12_dup', level: 'day', date: '2026-12-12' } },
+        { type: 'boxBlock', attrs: { blockId: 'b3' }, content: [{ type: 'paragraph', content: [{ type: 'text', text: '12th dup' }] }] },
+        // Valid ascending next day
+        { type: 'dateDivider', attrs: { blockId: 'd_16', level: 'day', date: '2026-12-16' } },
+        { type: 'boxBlock', attrs: { blockId: 'b4' }, content: [{ type: 'paragraph', content: [{ type: 'text', text: '16th' }] }] },
+      ],
+    })
+
+    expect(editor.commands.reconcileDateDividers()).toBe(true)
+
+    const items: string[] = []
+    editor.state.doc.forEach((n) => items.push(`${n.type.name}:${n.attrs.date || n.attrs.blockId}`))
+    expect(items).toEqual([
+      'dateDivider:2026',
+      'dateDivider:2026-12',
+      'dateDivider:2026-12-12',
+      'boxBlock:b1',
+      'boxBlock:b2',
+      'boxBlock:b3',
+      'dateDivider:2026-12-16',
+      'boxBlock:b4',
+    ])
+
+    editor.destroy()
+  })
+
+  it('reconcileDateDividers restores missing year/month dividers on load and after year/month deletion', () => {
+    const editor = createTimelineEditor({
+      type: 'doc',
+      content: [
+        { type: 'dateDivider', attrs: { blockId: 'd_12', level: 'day', date: '2026-12-12' } },
+        { type: 'boxBlock', attrs: { blockId: 'b1' }, content: [{ type: 'paragraph', content: [{ type: 'text', text: '12th' }] }] },
+        { type: 'dateDivider', attrs: { blockId: 'd_01', level: 'day', date: '2027-01-02' } },
+        { type: 'boxBlock', attrs: { blockId: 'b2' }, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Jan 2' }] }] },
+      ],
+    })
+
+    expect(editor.commands.reconcileDateDividers()).toBe(true)
+
+    const itemsAfterLoad: string[] = []
+    editor.state.doc.forEach((n) => itemsAfterLoad.push(`${n.type.name}:${n.attrs.date || n.attrs.blockId}`))
+    expect(itemsAfterLoad).toEqual([
+      'dateDivider:2026',
+      'dateDivider:2026-12',
+      'dateDivider:2026-12-12',
+      'boxBlock:b1',
+      'dateDivider:2027',
+      'dateDivider:2027-01',
+      'dateDivider:2027-01-02',
+      'boxBlock:b2',
+    ])
+
+    // Manually delete the 2027 year divider -> appendTransaction immediately restores it
+    let y2027Pos = 0
+    let y2027Size = 0
+    let scan = 0
+    editor.state.doc.forEach((n) => {
+      if (n.type.name === 'dateDivider' && n.attrs.level === 'year' && n.attrs.date === '2027') {
+        y2027Pos = scan
+        y2027Size = n.nodeSize
+      }
+      scan += n.nodeSize
+    })
+    editor.view.dispatch(editor.state.tr.delete(y2027Pos, y2027Pos + y2027Size))
+
+    const itemsAfterDelete: string[] = []
+    editor.state.doc.forEach((n) => itemsAfterDelete.push(`${n.type.name}:${n.attrs.date || n.attrs.blockId}`))
+    expect(itemsAfterDelete).toEqual(itemsAfterLoad)
+
+    editor.destroy()
+  })
+
+  it('reconcileDateDividers removes consecutive empty day dividers, trailing empty dividers, and empty month/year dividers', () => {
+    const editor = createTimelineEditor({
+      type: 'doc',
+      content: [
+        // Consecutive empty day dividers before b1 (2026-12-10 has no box; 2026-12-12 owns b1)
+        { type: 'dateDivider', attrs: { blockId: 'd_y26', level: 'year', date: '2026' } },
+        { type: 'dateDivider', attrs: { blockId: 'd_m12', level: 'month', date: '2026-12' } },
+        { type: 'dateDivider', attrs: { blockId: 'd_10', level: 'day', date: '2026-12-10' } },
+        { type: 'dateDivider', attrs: { blockId: 'd_12', level: 'day', date: '2026-12-12' } },
+        { type: 'boxBlock', attrs: { blockId: 'b1' }, content: [{ type: 'paragraph', content: [{ type: 'text', text: '12th' }] }] },
+        // Trailing empty year/month/day dividers after the last box
+        { type: 'dateDivider', attrs: { blockId: 'd_y27', level: 'year', date: '2027' } },
+        { type: 'dateDivider', attrs: { blockId: 'd_m01', level: 'month', date: '2027-01' } },
+        { type: 'dateDivider', attrs: { blockId: 'd_01', level: 'day', date: '2027-01-05' } },
+      ],
+    })
+
+    expect(editor.commands.reconcileDateDividers()).toBe(true)
+
+    const items: string[] = []
+    editor.state.doc.forEach((n) => items.push(`${n.type.name}:${n.attrs.date || n.attrs.blockId}`))
+    expect(items).toEqual([
+      'dateDivider:2026',
+      'dateDivider:2026-12',
+      'dateDivider:2026-12-12',
+      'boxBlock:b1',
+    ])
+
+    editor.destroy()
+  })
+
+  it('mergeNextBoxForward and mergePrevBoxBackward only merge the first box of the next date, keeping divider above remaining boxes', () => {
+    const editor = createTimelineEditor({
+      type: 'doc',
+      content: [
+        { type: 'dateDivider', attrs: { blockId: 'd_y26', level: 'year', date: '2026' } },
+        { type: 'dateDivider', attrs: { blockId: 'd_m12', level: 'month', date: '2026-12' } },
+        { type: 'dateDivider', attrs: { blockId: 'd_16', level: 'day', date: '2026-12-16' } },
+        { type: 'boxBlock', attrs: { blockId: 'b1' }, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Day16' }] }] },
+        { type: 'dateDivider', attrs: { blockId: 'd_17', level: 'day', date: '2026-12-17' } },
+        { type: 'boxBlock', attrs: { blockId: 'b2' }, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'First17' }] }] },
+        { type: 'boxBlock', attrs: { blockId: 'b3' }, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Second17' }] }] },
+      ],
+    })
+
+    // 1. Delete at end of b1 -> merges ONLY b2 into b1; d_17 remains above b3
+    let b1EndPos = 0
+    let pos = 0
+    for (let i = 0; i < editor.state.doc.childCount; i++) {
+      const child = editor.state.doc.child(i)
+      if (child.attrs.blockId === 'b1') {
+        b1EndPos = pos + 2 + 'Day16'.length
+        break
+      }
+      pos += child.nodeSize
+    }
+    editor.view.dispatch(
+      editor.state.tr.setSelection(TextSelection.create(editor.state.doc, b1EndPos))
+    )
+    expect(editor.commands.mergeNextBoxForward()).toBe(true)
+
+    const itemsAfterDelete: string[] = []
+    editor.state.doc.forEach((n) => {
+      itemsAfterDelete.push(`${n.type.name}:${n.attrs.date || n.attrs.blockId}:${n.textContent}`)
+    })
+    expect(itemsAfterDelete).toEqual([
+      'dateDivider:2026:',
+      'dateDivider:2026-12:',
+      'dateDivider:2026-12-16:',
+      'boxBlock:b1:Day16First17',
+      'dateDivider:2026-12-17:',
+      'boxBlock:b3:Second17',
+    ])
+
+    // 2. Now Backspace at start of b3 (under 2026-12-17) with another box b4 under 2026-12-17
+    const b4 = editor.state.schema.nodes.boxBlock.create(
+      { blockId: 'b4' },
+      editor.state.schema.nodes.paragraph.create(null, editor.state.schema.text('Third17'))
+    )
+    editor.view.dispatch(
+      editor.state.tr
+        .insert(editor.state.doc.content.size, b4)
+        .setMeta('skipAutoDateDivider', true)
+    )
+
+    let b3StartPos = 0
+    pos = 0
+    for (let i = 0; i < editor.state.doc.childCount; i++) {
+      const child = editor.state.doc.child(i)
+      if (child.attrs.blockId === 'b3') {
+        b3StartPos = pos + 2
+        break
+      }
+      pos += child.nodeSize
+    }
+    editor.view.dispatch(
+      editor.state.tr.setSelection(TextSelection.create(editor.state.doc, b3StartPos))
+    )
+    expect(editor.commands.mergePrevBoxBackward()).toBe(true)
+
+    const itemsAfterBackspace: string[] = []
+    editor.state.doc.forEach((n) => {
+      itemsAfterBackspace.push(`${n.type.name}:${n.attrs.date || n.attrs.blockId}:${n.textContent}`)
+    })
+    expect(itemsAfterBackspace).toEqual([
+      'dateDivider:2026:',
+      'dateDivider:2026-12:',
+      'dateDivider:2026-12-16:',
+      'boxBlock:b1:Day16First17Second17',
+      'dateDivider:2026-12-17:',
+      'boxBlock:b4:Third17',
+    ])
+
+    editor.destroy()
+  })
+
+  it('moveBoxToDate moves top-level box to new or existing date without placeholder box and auto-cleans empty old divider', () => {
+    const editor = createTimelineEditor({
+      type: 'doc',
+      content: [
+        { type: 'dateDivider', attrs: { blockId: 'd_y', level: 'year', date: '2026' } },
+        { type: 'dateDivider', attrs: { blockId: 'd_m', level: 'month', date: '2026-12' } },
+        { type: 'dateDivider', attrs: { blockId: 'd_10', level: 'day', date: '2026-12-10' } },
+        { type: 'boxBlock', attrs: { blockId: 'b10' }, content: [{ type: 'paragraph', content: [{ type: 'text', text: '10th' }] }] },
+        { type: 'dateDivider', attrs: { blockId: 'd_16', level: 'day', date: '2026-12-16' } },
+        { type: 'boxBlock', attrs: { blockId: 'b16' }, content: [{ type: 'paragraph', content: [{ type: 'text', text: '16th' }] }] },
+      ],
+    })
+
+    // 1. Move b16 to new date 2026-11-05 -> creates 2026-11 & 2026-11-05 without placeholder box, and cleans empty 2026-12-16
+    let b16Pos = 0
+    let scan = 0
+    editor.state.doc.forEach((n) => {
+      if (n.attrs.blockId === 'b16') b16Pos = scan
+      scan += n.nodeSize
+    })
+    expect(editor.commands.moveBoxToDate(b16Pos, '2026-11-05')).toBe(true)
+
+    const items1: string[] = []
+    editor.state.doc.forEach((n) => items1.push(`${n.type.name}:${n.attrs.date || n.attrs.blockId}`))
+    expect(items1).toEqual([
+      'dateDivider:2026',
+      'dateDivider:2026-11',
+      'dateDivider:2026-11-05',
+      'boxBlock:b16',
+      'dateDivider:2026-12',
+      'dateDivider:2026-12-10',
+      'boxBlock:b10',
+    ])
+
+    // 2. Move b16 to existing date 2026-12-10 -> appends into 2026-12-10 without placeholder box and cleans 2026-11 & 2026-11-05
+    b16Pos = 0
+    scan = 0
+    editor.state.doc.forEach((n) => {
+      if (n.attrs.blockId === 'b16') b16Pos = scan
+      scan += n.nodeSize
+    })
+    expect(editor.commands.moveBoxToDate(b16Pos, '2026-12-10')).toBe(true)
+
+    const items2: string[] = []
+    editor.state.doc.forEach((n) => items2.push(`${n.type.name}:${n.attrs.date || n.attrs.blockId}`))
+    expect(items2).toEqual([
+      'dateDivider:2026',
+      'dateDivider:2026-12',
+      'dateDivider:2026-12-10',
+      'boxBlock:b10',
+      'boxBlock:b16',
+    ])
+
+    editor.destroy()
+  })
+
+  it('resetting box customCreatedAt restores system timestamp while keeping box in place', () => {
+    const sysCreated = new Date(2026, 11, 16, 11, 0, 0).getTime()
+    const customTs = new Date(2026, 10, 1, 0, 0, 0).getTime()
+    const editor = createTimelineEditor({
+      type: 'doc',
+      content: [
+        { type: 'dateDivider', attrs: { blockId: 'd_y', level: 'year', date: '2026' } },
+        { type: 'dateDivider', attrs: { blockId: 'd_m', level: 'month', date: '2026-11' } },
+        { type: 'dateDivider', attrs: { blockId: 'd_1', level: 'day', date: '2026-11-01' } },
+        {
+          type: 'boxBlock',
+          attrs: {
+            blockId: 'b1',
+            createdAt: sysCreated,
+            updatedAt: sysCreated,
+            customCreatedAt: customTs,
+            customCreatedAtHasTime: false,
+            timestampSource: 'manual',
+          },
+          content: [{ type: 'paragraph', content: [{ type: 'text', text: 'kept in place' }] }],
+        },
+      ],
+    })
+
+    let b1Pos = 0
+    let scan = 0
+    editor.state.doc.forEach((n) => {
+      if (n.attrs.blockId === 'b1') b1Pos = scan
+      scan += n.nodeSize
+    })
+
+    const b1Node = editor.state.doc.nodeAt(b1Pos)!
+    const tr = editor.state.tr.setNodeMarkup(b1Pos, undefined, {
+      ...b1Node.attrs,
+      customCreatedAt: null,
+      customCreatedAtHasTime: true,
+      timestampSource: 'auto',
+    })
+    tr.setMeta('skipAutoDateDivider', true)
+    editor.view.dispatch(tr)
+
+    const items: string[] = []
+    let updatedNode: any = null
+    editor.state.doc.forEach((n) => {
+      items.push(`${n.type.name}:${n.attrs.date || n.attrs.blockId}`)
+      if (n.attrs.blockId === 'b1') updatedNode = n
+    })
+    expect(items).toEqual([
+      'dateDivider:2026',
+      'dateDivider:2026-11',
+      'dateDivider:2026-11-01',
+      'boxBlock:b1',
+    ])
+    expect(updatedNode.attrs.customCreatedAt).toBeNull()
+    expect(updatedNode.attrs.timestampSource).toBe('auto')
+    expect(updatedNode.attrs.createdAt).toBe(sysCreated)
+
+    editor.destroy()
+  })
+
+  it('auto-inserts new date divider when appending or Ctrl+Enter splitting at the end of a box whose timestamp is newer than its enclosing divider', () => {
+    const ts18 = new Date(2026, 11, 18, 1, 0, 0).getTime()
+    const editor = createTimelineEditor({
+      type: 'doc',
+      content: [
+        { type: 'dateDivider', attrs: { blockId: 'd_y', level: 'year', date: '2026' } },
+        { type: 'dateDivider', attrs: { blockId: 'd_m', level: 'month', date: '2026-12' } },
+        { type: 'dateDivider', attrs: { blockId: 'd_17', level: 'day', date: '2026-12-17' } },
+        {
+          type: 'boxBlock',
+          attrs: { blockId: 'b1', createdAt: ts18, updatedAt: ts18 },
+          content: [{ type: 'paragraph', content: [{ type: 'text', text: 'created on 18th under 17th' }] }],
+        },
+      ],
+    })
+
+    // 1. Direct end-append of a 2026-12-18 box -> must auto-insert 2026-12-18 divider because enclosing divider is 2026-12-17
+    const boxType = editor.state.schema.nodes.boxBlock
+    const pType = editor.state.schema.nodes.paragraph
+    const b2 = boxType.create(
+      { blockId: 'b2', createdAt: ts18, updatedAt: ts18 },
+      pType.create(null, editor.state.schema.text('second 18th'))
+    )
+    editor.view.dispatch(editor.state.tr.insert(editor.state.doc.content.size, b2))
+
+    const items1: string[] = []
+    editor.state.doc.forEach((n) => items1.push(`${n.type.name}:${n.attrs.date || n.attrs.blockId}`))
+    expect(items1).toEqual([
+      'dateDivider:2026',
+      'dateDivider:2026-12',
+      'dateDivider:2026-12-17',
+      'boxBlock:b1',
+      'dateDivider:2026-12-18',
+      'boxBlock:b2',
+    ])
+
+    editor.destroy()
+
+    // 2. Ctrl+Enter (insertSiblingBox) at the end of a box under yesterday's divider:
+    // clears customCreatedAt/timestampSource and auto-inserts today's divider
+    const now = Date.now()
+    const yesterday = formatDateParts(now - 86400_000)
+    const today = formatDateParts(now)
+    const editor2 = createTimelineEditor({
+      type: 'doc',
+      content: [
+        { type: 'dateDivider', attrs: { blockId: 'd_prev_y', level: 'year', date: yesterday.year } },
+        { type: 'dateDivider', attrs: { blockId: 'd_prev_m', level: 'month', date: yesterday.yearMonth } },
+        { type: 'dateDivider', attrs: { blockId: 'd_prev_d', level: 'day', date: yesterday.fullDate } },
+        {
+          type: 'boxBlock',
+          attrs: {
+            blockId: 'b_prev',
+            createdAt: now,
+            updatedAt: now,
+            customCreatedAt: now,
+            customCreatedAtHasTime: false,
+            timestampSource: 'manual',
+          },
+          content: [{ type: 'paragraph', content: [{ type: 'text', text: 'hello' }] }],
+        },
+      ],
+    })
+
+    // Put cursor at end of 'hello' inside b_prev
+    let endPos = 0
+    let pos = 0
+    editor2.state.doc.forEach((n) => {
+      if (n.attrs.blockId === 'b_prev') {
+        endPos = pos + 2 + 'hello'.length
+      }
+      pos += n.nodeSize
+    })
+    editor2.view.dispatch(
+      editor2.state.tr.setSelection(TextSelection.create(editor2.state.doc, endPos))
+    )
+    expect(editor2.commands.insertSiblingBox()).toBe(true)
+
+    const items2: string[] = []
+    let lastBoxAttrs: any = null
+    editor2.state.doc.forEach((n) => {
+      items2.push(`${n.type.name}:${n.type.name === 'dateDivider' ? n.attrs.date : n.attrs.blockId === 'b_prev' ? 'b_prev' : 'new_box'}`)
+      if (n.type.name === 'boxBlock' && n.attrs.blockId !== 'b_prev') {
+        lastBoxAttrs = n.attrs
+      }
+    })
+    const expectedDividers =
+      yesterday.year !== today.year
+        ? [
+            `dateDivider:${yesterday.year}`,
+            `dateDivider:${yesterday.yearMonth}`,
+            `dateDivider:${yesterday.fullDate}`,
+            'boxBlock:b_prev',
+            `dateDivider:${today.year}`,
+            `dateDivider:${today.yearMonth}`,
+            `dateDivider:${today.fullDate}`,
+            'boxBlock:new_box',
+          ]
+        : yesterday.yearMonth !== today.yearMonth
+          ? [
+              `dateDivider:${yesterday.year}`,
+              `dateDivider:${yesterday.yearMonth}`,
+              `dateDivider:${yesterday.fullDate}`,
+              'boxBlock:b_prev',
+              `dateDivider:${today.yearMonth}`,
+              `dateDivider:${today.fullDate}`,
+              'boxBlock:new_box',
+            ]
+          : [
+              `dateDivider:${yesterday.year}`,
+              `dateDivider:${yesterday.yearMonth}`,
+              `dateDivider:${yesterday.fullDate}`,
+              'boxBlock:b_prev',
+              `dateDivider:${today.fullDate}`,
+              'boxBlock:new_box',
+            ]
+    expect(items2).toEqual(expectedDividers)
+    expect(lastBoxAttrs?.customCreatedAt).toBeNull()
+    expect(lastBoxAttrs?.customCreatedAtHasTime).toBe(true)
+    expect(lastBoxAttrs?.timestampSource).toBe('auto')
+
+    editor2.destroy()
   })
 })
 

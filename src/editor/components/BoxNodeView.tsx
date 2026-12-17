@@ -291,12 +291,27 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
             {(ctx.showTimestamps || ctx.showUid) && (
               <span className="font-mono tracking-tight truncate">
                 {ctx.showTimestamps && (
-                  <>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault()
+                      e.stopPropagation()
+                    }}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      const pos = getPos()
+                      if (typeof pos === 'number' && pos >= 0) {
+                        ctx.onEditBoxTimestamp?.(pos)
+                      }
+                    }}
+                    className="text-left hover:underline hover:text-foreground cursor-pointer transition-colors"
+                    title="点击修改创建时间"
+                  >
                     <span>{timestampDisplay.primary}</span>
                     {timestampDisplay.secondary && (
                       <span className="opacity-70 ml-1.5">({timestampDisplay.secondary})</span>
                     )}
-                  </>
+                  </button>
                 )}
                 {ctx.showTimestamps && ctx.showUid && ' | '}
                 {ctx.showUid && <>UID: {blockId || '未分配'}</>}

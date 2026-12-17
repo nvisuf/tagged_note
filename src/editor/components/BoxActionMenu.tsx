@@ -13,7 +13,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { ChevronDown, ChevronRight, Copy, Image as ImageIcon, Sigma, Tag as TagIcon, Trash2 } from 'lucide-react'
+import { CalendarClock, ChevronDown, ChevronRight, Copy, Image as ImageIcon, Sigma, Tag as TagIcon, Trash2 } from 'lucide-react'
 import { SNAP_WIDTHS, unwrapNearestBlockquote } from '../extensions/BoxBlock'
 import { copyNodeToClipboard } from '../box-clipboard'
 import { useBoxEditorContext } from './BoxEditorContext'
@@ -234,6 +234,20 @@ export function BoxActionMenu({
           )}
 
           <DropdownMenuSeparator />
+
+          {ctx.onEditBoxTimestamp && (
+            <DropdownMenuItem
+              onSelect={() => {
+                const pos = getPos()
+                if (typeof pos === 'number' && pos >= 0) {
+                  ctx.onEditBoxTimestamp?.(pos)
+                }
+              }}
+            >
+              <CalendarClock className="w-3.5 h-3.5 mr-2 text-violet-500" />
+              <span>修改时间</span>
+            </DropdownMenuItem>
+          )}
 
           <DropdownMenuItem
             onSelect={() => {

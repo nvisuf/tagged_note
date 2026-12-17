@@ -31,7 +31,7 @@ export interface BoxEditorContextValue {
   ) => void
   onOverrideInheritedTag?: (blockId: string, item: EffectiveTagInstance) => void
   onNavigateToTag?: (tagId: string) => void
-  onEditDateDivider?: (pos: number) => void
+  onEditBoxTimestamp?: (pos: number) => void
 }
 
 const DEFAULT_CONTEXT: BoxEditorContextValue = {
@@ -45,12 +45,12 @@ const DEFAULT_CONTEXT: BoxEditorContextValue = {
   docInheritedTags: [],
   presets: [],
   allTags: [],
-  onOpenTagPicker: () => {},
-  onRemoveTag: () => {},
-  onUpdatePropertyValue: () => {},
+  onOpenTagPicker: () => { },
+  onRemoveTag: () => { },
+  onUpdatePropertyValue: () => { },
   onOverrideInheritedTag: undefined,
   onNavigateToTag: undefined,
-  onEditDateDivider: undefined,
+  onEditBoxTimestamp: undefined,
 }
 
 const BoxEditorContext = createContext<BoxEditorContextValue>(DEFAULT_CONTEXT)

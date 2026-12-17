@@ -42,20 +42,18 @@ import { BoxBlock, PreventTabFocusEscape } from '../editor/extensions/BoxBlock'
 import {
   BoxTimelineDocument,
   DateDivider,
-  getSectionStats,
-  normalizeDividerLevel,
   parseFlexibleDateString,
 } from '../editor/extensions/DateDivider'
-import {
-  DateDividerEditDialog,
-  type DateDividerEditConfirmPayload,
-} from '../editor/components/DateDividerEditDialog'
 import { EditorOutline } from '../editor/components/EditorOutline'
+import {
+  BoxTimestampEditDialog,
+  type BoxTimestampEditConfirmPayload,
+} from '../editor/components/BoxTimestampEditDialog'
 import {
   applyDateToTimestamp,
   formatDateOnly,
   getEffectiveBoxTimestamp,
-  type DateDividerLevel,
+  type TimestampSource,
 } from '../utils/box-timestamp'
 import { BoxImage, InlineImage } from '../editor/extensions/InlineImage'
 import { BoxEditorProvider } from '../editor/components/BoxEditorContext'
@@ -157,7 +155,7 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
   const [schemaVersion, setSchemaVersion] = useState(0)
   const [blockValuesMap, setBlockValuesMap] = useState<Record<string, BlockTagValue[]>>({})
   const [hoveredPos, setHoveredPos] = useState<number | null>(null)
-  const [editingDividerPos, setEditingDividerPos] = useState<number | null>(null)
+  const [editingBoxTimestampPos, setEditingBoxTimestampPos] = useState<number | null>(null)
   const [insertDateDialogOpen, setInsertDateDialogOpen] = useState(false)
   const [insertDateText, setInsertDateText] = useState(() => formatDateOnly(Date.now()))
   const [insertDateError, setInsertDateError] = useState<string | null>(null)
@@ -516,9 +514,10 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
 
   editorRef.current = editor
 
-  // Ensure every document has chronological dateDividers generated in the background (hidden by default)
+  // Reconcile existing dateDividers (linear, non-empty, derived year/month) and generate missing ones on load
   useEffect(() => {
     if (!editor || editor.isDestroyed) return
+    editor.commands.reconcileDateDividers()
     let hasDivider = false
     let hasBox = false
     editor.state.doc.forEach((node) => {
@@ -886,77 +885,92 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
     setActivePicker(null)
   }
 
-  const editingDividerInfo = useMemo(() => {
-    if (!editor || editingDividerPos === null) return null
-    const node = editor.state.doc.nodeAt(editingDividerPos)
-    if (!node || node.type.name !== 'dateDivider') return null
-    const stats = getSectionStats(editor.state.doc, editingDividerPos)
-    return {
-      pos: editingDividerPos,
-      level: normalizeDividerLevel(node.attrs.level) as DateDividerLevel,
-      date: String(node.attrs.date || ''),
-      affectedBoxCount: stats.boxPositions.length,
-      boxPositions: stats.boxPositions,
+  const editingBoxTimestampInfo = useMemo(() => {
+    if (!editor || editingBoxTimestampPos === null) return null
+    if (editingBoxTimestampPos < 0 || editingBoxTimestampPos >= editor.state.doc.content.size) {
+      return null
     }
-  }, [editor, editingDividerPos])
+    const node = editor.state.doc.nodeAt(editingBoxTimestampPos)
+    if (!node || node.type.name !== 'boxBlock') return null
+    const isTopLevel = editor.state.doc.resolve(editingBoxTimestampPos).depth === 0
+    return {
+      pos: editingBoxTimestampPos,
+      createdAt: node.attrs.createdAt as number | null | undefined,
+      customCreatedAt: node.attrs.customCreatedAt as number | null | undefined,
+      customCreatedAtHasTime: node.attrs.customCreatedAtHasTime as boolean | undefined,
+      timestampSource: node.attrs.timestampSource as TimestampSource | undefined,
+      isTopLevel,
+    }
+  }, [editor, editingBoxTimestampPos])
 
-  const handleEditDateDividerConfirm = useCallback(
-    (payload: DateDividerEditConfirmPayload) => {
-      if (!editor || !editingDividerInfo) return
-      const dividerNode = editor.state.doc.nodeAt(editingDividerInfo.pos)
-      if (!dividerNode || dividerNode.type.name !== 'dateDivider') {
-        setEditingDividerPos(null)
+  const handleEditBoxTimestampConfirm = useCallback(
+    (payload: BoxTimestampEditConfirmPayload) => {
+      if (!editor || !editingBoxTimestampInfo) return
+      const boxPos = editingBoxTimestampInfo.pos
+      const boxNode = editor.state.doc.nodeAt(boxPos)
+      if (!boxNode || boxNode.type.name !== 'boxBlock') {
+        setEditingBoxTimestampPos(null)
         return
       }
 
-      const tr = editor.state.tr
-      tr.setNodeMarkup(editingDividerInfo.pos, undefined, {
-        ...dividerNode.attrs,
-        level: payload.level,
-        date: payload.date,
-      })
-
-      if (payload.syncBoxes) {
-        for (const boxPos of editingDividerInfo.boxPositions) {
-          const boxNode = tr.doc.nodeAt(boxPos)
-          if (!boxNode || boxNode.type.name !== 'boxBlock') continue
-          const baseTs = getEffectiveBoxTimestamp(boxNode.attrs)
-          const nextCustomTs = applyDateToTimestamp(
-            baseTs,
-            payload.level,
-            payload.date,
-            !payload.clearTime
-          )
-          const nextSource = boxNode.attrs.timestampSource === 'imported' ? 'imported' : 'manual'
-          tr.setNodeMarkup(boxPos, undefined, {
-            ...boxNode.attrs,
-            customCreatedAt: nextCustomTs,
-            customCreatedAtHasTime: !payload.clearTime,
-            timestampSource: nextSource,
-          })
+      const baseTs = getEffectiveBoxTimestamp(boxNode.attrs)
+      let nextCustomTs = applyDateToTimestamp(
+        baseTs,
+        'day',
+        payload.date,
+        !payload.clearTime
+      )
+      if (!payload.clearTime && payload.time) {
+        const [hhStr, mmStr] = payload.time.split(':')
+        const hh = Number.parseInt(hhStr ?? '0', 10)
+        const mm = Number.parseInt(mmStr ?? '0', 10)
+        if (Number.isFinite(hh) && Number.isFinite(mm)) {
+          const d = new Date(nextCustomTs)
+          d.setHours(hh, mm, 0, 0)
+          nextCustomTs = d.getTime()
         }
       }
+      const nextSource = boxNode.attrs.timestampSource === 'imported' ? 'imported' : 'manual'
+      const nextAttrs = {
+        ...boxNode.attrs,
+        customCreatedAt: nextCustomTs,
+        customCreatedAtHasTime: !payload.clearTime,
+        timestampSource: nextSource,
+      }
 
-      tr.setMeta('skipAutoDateDivider', true)
-      editor.view.dispatch(tr)
-      setEditingDividerPos(null)
+      const chain = editor.chain().focus().command(({ tr }) => {
+        const current = tr.doc.nodeAt(boxPos)
+        if (!current || current.type.name !== 'boxBlock') return false
+        tr.setNodeMarkup(boxPos, undefined, nextAttrs)
+        tr.setMeta('skipAutoDateDivider', true)
+        return true
+      })
+
+      if (payload.moveToDate && editingBoxTimestampInfo.isTopLevel) {
+        chain.moveBoxToDate(boxPos, payload.date)
+      }
+      chain.run()
+      setEditingBoxTimestampPos(null)
     },
-    [editor, editingDividerInfo]
+    [editor, editingBoxTimestampInfo]
   )
 
-  const handleDeleteEditingDivider = useCallback(() => {
-    if (!editor || !editingDividerInfo) return
-    const dividerNode = editor.state.doc.nodeAt(editingDividerInfo.pos)
-    if (dividerNode && dividerNode.type.name === 'dateDivider') {
-      const tr = editor.state.tr.delete(
-        editingDividerInfo.pos,
-        editingDividerInfo.pos + dividerNode.nodeSize
-      )
+  const handleResetBoxTimestamp = useCallback(() => {
+    if (!editor || !editingBoxTimestampInfo) return
+    const boxPos = editingBoxTimestampInfo.pos
+    const boxNode = editor.state.doc.nodeAt(boxPos)
+    if (boxNode && boxNode.type.name === 'boxBlock') {
+      const tr = editor.state.tr.setNodeMarkup(boxPos, undefined, {
+        ...boxNode.attrs,
+        customCreatedAt: null,
+        customCreatedAtHasTime: true,
+        timestampSource: 'auto',
+      })
       tr.setMeta('skipAutoDateDivider', true)
       editor.view.dispatch(tr)
     }
-    setEditingDividerPos(null)
-  }, [editor, editingDividerInfo])
+    setEditingBoxTimestampPos(null)
+  }, [editor, editingBoxTimestampInfo])
 
   if (!editor) {
     return (
@@ -1007,7 +1021,7 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
         onRemoveTag: handleRemoveTag,
         onUpdatePropertyValue: handleUpdatePropertyValue,
         onOverrideInheritedTag: handleOverrideInheritedTag,
-        onEditDateDivider: (pos) => setEditingDividerPos(pos),
+        onEditBoxTimestamp: (pos) => setEditingBoxTimestampPos(pos),
       }}
     >
       <div className="space-y-3 animate-in fade-in duration-150">
@@ -1183,16 +1197,18 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
           onToggleHeadings={() => toggleDocumentDisplayOption(documentId, 'showOutlineHeadings')}
         />
 
-        <DateDividerEditDialog
-          open={editingDividerInfo !== null}
+        <BoxTimestampEditDialog
+          open={editingBoxTimestampInfo !== null}
           onOpenChange={(open) => {
-            if (!open) setEditingDividerPos(null)
+            if (!open) setEditingBoxTimestampPos(null)
           }}
-          initialLevel={editingDividerInfo?.level ?? 'day'}
-          initialDate={editingDividerInfo?.date ?? ''}
-          affectedBoxCount={editingDividerInfo?.affectedBoxCount ?? 0}
-          onConfirm={handleEditDateDividerConfirm}
-          onDelete={handleDeleteEditingDivider}
+          createdAt={editingBoxTimestampInfo?.createdAt}
+          customCreatedAt={editingBoxTimestampInfo?.customCreatedAt}
+          customCreatedAtHasTime={editingBoxTimestampInfo?.customCreatedAtHasTime}
+          timestampSource={editingBoxTimestampInfo?.timestampSource}
+          isTopLevel={editingBoxTimestampInfo?.isTopLevel ?? false}
+          onConfirm={handleEditBoxTimestampConfirm}
+          onResetToSystem={handleResetBoxTimestamp}
         />
 
         <Dialog open={insertDateDialogOpen} onOpenChange={setInsertDateDialogOpen}>

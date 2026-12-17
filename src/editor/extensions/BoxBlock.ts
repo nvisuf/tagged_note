@@ -661,6 +661,9 @@ export const BoxBlock = Node.create({
                 blockId: null,
                 createdAt: null,
                 updatedAt: null,
+                customCreatedAt: null,
+                customCreatedAtHasTime: true,
+                timestampSource: 'auto',
                 tags: [],
                 tagInstances: [],
                 collapsed: false,
@@ -926,7 +929,9 @@ export const BoxBlock = Node.create({
           const curEndPos = $from.after(depth)
           let nextPos = curEndPos
           let nextNode = state.doc.nodeAt(nextPos)
+          const interveningDividers: ProseMirrorNode[] = []
           while (nextNode && nextNode.type.name === 'dateDivider') {
+            interveningDividers.push(nextNode)
             nextPos += nextNode.nodeSize
             nextNode = state.doc.nodeAt(nextPos)
           }
@@ -962,7 +967,11 @@ export const BoxBlock = Node.create({
               nextNode.content
             )
             if (dispatch) {
-              tr.replaceWith(curPos, nextPos + nextNode.nodeSize, mergedBox)
+              tr.replaceWith(
+                curPos,
+                nextPos + nextNode.nodeSize,
+                interveningDividers.length > 0 ? [mergedBox, ...interveningDividers] : mergedBox
+              )
               tr.setSelection(
                 TextSelection.near(
                   tr.doc.resolve(Math.min(curPos + 1, tr.doc.content.size)),
@@ -1017,7 +1026,11 @@ export const BoxBlock = Node.create({
           )
 
           if (dispatch) {
-            tr.replaceWith(curPos, nextPos + nextNode.nodeSize, mergedBox)
+            tr.replaceWith(
+              curPos,
+              nextPos + nextNode.nodeSize,
+              interveningDividers.length > 0 ? [mergedBox, ...interveningDividers] : mergedBox
+            )
             tr.setSelection(
               TextSelection.near(tr.doc.resolve(Math.min(savedCursorPos, tr.doc.content.size)))
             )
@@ -1125,6 +1138,11 @@ export const BoxBlock = Node.create({
             return true
           }
 
+          const interveningDividers: ProseMirrorNode[] = []
+          for (let i = prevIndex + 1; i < indexInParent; i++) {
+            interveningDividers.push(parentNode.child(i))
+          }
+
           const parentStart = depth - 1 === 0 ? 0 : $from.start(depth - 1)
           let prevBoxPos = parentStart
           for (let i = 0; i < prevIndex; i++) {
@@ -1158,7 +1176,11 @@ export const BoxBlock = Node.create({
               curBox.content
             )
             if (dispatch) {
-              tr.replaceWith(prevBoxPos, curEndPos, mergedBox)
+              tr.replaceWith(
+                prevBoxPos,
+                curEndPos,
+                interveningDividers.length > 0 ? [mergedBox, ...interveningDividers] : mergedBox
+              )
               tr.setSelection(
                 TextSelection.near(
                   tr.doc.resolve(Math.min(prevBoxPos + 1, tr.doc.content.size)),
@@ -1217,7 +1239,11 @@ export const BoxBlock = Node.create({
           )
 
           if (dispatch) {
-            tr.replaceWith(prevBoxPos, curEndPos, mergedBox)
+            tr.replaceWith(
+              prevBoxPos,
+              curEndPos,
+              interveningDividers.length > 0 ? [mergedBox, ...interveningDividers] : mergedBox
+            )
             tr.setSelection(
               TextSelection.near(
                 tr.doc.resolve(Math.min(joinCursorPos, tr.doc.content.size)),

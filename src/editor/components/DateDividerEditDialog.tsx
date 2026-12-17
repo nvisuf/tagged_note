@@ -106,11 +106,10 @@ export const DateDividerEditDialog: React.FC<DateDividerEditDialogProps> = ({
                   key={opt.value}
                   type="button"
                   onClick={() => handleLevelChange(opt.value)}
-                  className={`px-2.5 py-1.5 rounded-md border text-xs font-medium transition-colors ${
-                    level === opt.value
-                      ? 'border-primary bg-primary/15 text-primary'
-                      : 'border-border hover:bg-accent text-foreground'
-                  }`}
+                  className={`px-2.5 py-1.5 rounded-md border text-xs font-medium transition-colors ${level === opt.value
+                    ? 'border-primary bg-primary/15 text-primary'
+                    : 'border-border hover:bg-accent text-foreground'
+                    }`}
                 >
                   {opt.label}
                 </button>
@@ -167,9 +166,8 @@ export const DateDividerEditDialog: React.FC<DateDividerEditDialogProps> = ({
               </label>
 
               <label
-                className={`flex items-start gap-2 pl-5 text-xs leading-snug ${
-                  syncBoxes ? 'cursor-pointer text-muted-foreground' : 'opacity-50 cursor-not-allowed text-muted-foreground'
-                }`}
+                className={`flex items-start gap-2 pl-5 text-xs leading-snug ${syncBoxes ? 'cursor-pointer text-muted-foreground' : 'opacity-50 cursor-not-allowed text-muted-foreground'
+                  }`}
               >
                 <input
                   type="checkbox"
