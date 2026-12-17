@@ -1,7 +1,8 @@
 import React, { useRef, useState } from 'react'
 import type { Editor } from '@tiptap/core'
 import { TextSelection } from '@tiptap/pm/state'
-import { Box, Image as ImageIcon, Sigma } from 'lucide-react'
+import { Box, Copy, Image as ImageIcon, Sigma } from 'lucide-react'
+import { copyNodeToClipboard } from '../box-clipboard'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -145,6 +146,15 @@ export function BlockActionMenu({
     editor.commands.setMeta('lockDragHandle', false)
   }
 
+  const handleCopyBlock = () => {
+    const targetPos = lockedPos ?? pos
+    if (targetPos == null || targetPos < 0 || targetPos >= editor.state.doc.content.size) return
+    const targetNode = editor.state.doc.nodeAt(targetPos)
+    if (!targetNode) return
+    void copyNodeToClipboard(editor, targetNode, 'block')
+    editor.commands.setMeta('lockDragHandle', false)
+  }
+
   const insertAfterTargetBlock = (content: { type: string; attrs: Record<string, unknown> }) => {
     const targetPos = lockedPos ?? pos
     if (targetPos == null || targetPos < 0) return
@@ -219,6 +229,11 @@ export function BlockActionMenu({
               <span>转为子盒</span>
             </DropdownMenuItem>
           )}
+
+          <DropdownMenuItem onSelect={handleCopyBlock}>
+            <Copy className="w-3.5 h-3.5 mr-2 text-muted-foreground" />
+            <span>复制模块</span>
+          </DropdownMenuItem>
 
           <DropdownMenuSeparator />
 

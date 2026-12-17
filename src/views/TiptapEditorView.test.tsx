@@ -733,4 +733,162 @@ describe('TiptapEditorView Component Integration', () => {
       expect(boxEl.querySelector(`[data-testid="tag-badge-${tChar.id}"]`)?.textContent).toContain('阎魔刀')
     })
   })
+
+  it('opens and closes BoxActionMenu reliably when clicking .box-drag-handle', async () => {
+    docRepo.createDocument({ id: 'doc_box_handle_menu', title: '手柄菜单测试' })
+
+    render(
+      <TiptapEditorView
+        documentId="doc_box_handle_menu"
+        documentTitle="手柄菜单测试"
+        docRepo={docRepo}
+        blockRepo={blockRepo}
+        tagRepo={tagRepo}
+      />
+    )
+
+    const handle = await waitFor(() => {
+      const el = document.querySelector('.box-drag-handle') as HTMLElement | null
+      expect(el).not.toBeNull()
+      return el!
+    })
+
+    // Click to open
+    fireEvent.pointerDown(handle, { button: 0 })
+    fireEvent.click(handle)
+
+    await waitFor(() => {
+      expect(screen.getByText('盒子宽度')).toBeInTheDocument()
+      expect(screen.getByText('删除盒子')).toBeInTheDocument()
+    })
+
+    // Click again to close
+    fireEvent.pointerDown(handle, { button: 0 })
+    fireEvent.click(handle)
+
+    await waitFor(() => {
+      expect(screen.queryByText('盒子宽度')).not.toBeInTheDocument()
+    })
+  })
+
+  it('copies a box with tags and property values via BoxActionMenu and pastes a fresh box on Ctrl+V', async () => {
+    docRepo.createDocument({ id: 'doc_copy_paste', title: '复制粘贴盒子测试' })
+    const tag = tagRepo.createTag({ id: 'tag_cp', name: '任务' })
+    const prop = tagRepo.createProperty({ id: 'prop_cp', name: '优先级', type: 'text' })
+    tagRepo.attachPropertyToTag(tag.id, prop.id)
+
+    blockRepo.createBlock({
+      id: 'b_cp_src',
+      document_id: 'doc_copy_paste',
+      type: 'boxBlock',
+      content_json: JSON.stringify({
+        type: 'boxBlock',
+        attrs: { width: 50, collapsed: false },
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: '待复制盒子正文' }] }],
+      }),
+      content_text: '待复制盒子正文',
+      sort_order: 'a0',
+    })
+    tagRepo.setBlockTagInstances('b_cp_src', [{ instance_id: '', tag_id: tag.id }])
+    tagRepo.setBlockTagValue({
+      block_id: 'b_cp_src',
+      tag_id: tag.id,
+      instance_id: '',
+      property_id: prop.id,
+      val_json: JSON.stringify('P0'),
+    })
+
+    let copiedHtml = ''
+    let copiedText = ''
+    const originalClipboard = navigator.clipboard
+    const originalClipboardItem = (globalThis as any).ClipboardItem
+    class MockClipboardItem {
+      data: Record<string, Blob>
+      constructor(data: Record<string, Blob>) {
+        this.data = data
+      }
+    }
+    const readBlobAsText = (blob: Blob): Promise<string> => {
+      if (typeof (blob as any).text === 'function') {
+        return (blob as any).text()
+      }
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(String(reader.result ?? ''))
+        reader.onerror = () => reject(reader.error)
+        reader.readAsText(blob)
+      })
+    }
+
+    ;(globalThis as any).ClipboardItem = MockClipboardItem
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        write: async (items: MockClipboardItem[]) => {
+          const htmlBlob = items[0]?.data['text/html']
+          const textBlob = items[0]?.data['text/plain']
+          copiedHtml = htmlBlob ? await readBlobAsText(htmlBlob) : ''
+          copiedText = textBlob ? await readBlobAsText(textBlob) : ''
+        },
+        writeText: async (txt: string) => {
+          copiedText = txt
+        },
+      },
+    })
+
+    try {
+      render(
+        <TiptapEditorView
+          documentId="doc_copy_paste"
+          documentTitle="复制粘贴盒子测试"
+          docRepo={docRepo}
+          blockRepo={blockRepo}
+          tagRepo={tagRepo}
+        />
+      )
+
+      await waitFor(() => {
+        expect(screen.getByText('待复制盒子正文')).toBeInTheDocument()
+      })
+
+      const handle = document.querySelector('.box-drag-handle') as HTMLElement
+      fireEvent.pointerDown(handle, { button: 0 })
+      fireEvent.click(handle)
+
+      const copyBtn = await screen.findByText('复制盒子')
+      fireEvent.click(copyBtn)
+
+      await waitFor(() => {
+        expect(copiedHtml).toContain('data-tagged-note-clipboard=')
+        expect(copiedText).toContain('待复制盒子正文')
+      })
+
+      // Toggle showTags so we can observe the pasted box also renders the tag & property value
+      fireEvent.click(screen.getByTitle('切换正文中显示标签'))
+
+      const editorSurface = document.querySelector('.tiptap') as HTMLElement
+      const pasteEvent = new Event('paste', { bubbles: true, cancelable: true }) as any
+      pasteEvent.clipboardData = {
+        files: [],
+        getData: (type: string) => (type === 'text/html' ? copiedHtml : copiedText),
+      }
+      editorSurface.dispatchEvent(pasteEvent)
+
+      await waitFor(() => {
+        const boxes = document.querySelectorAll('[data-type="box-block"]')
+        expect(boxes.length).toBe(2)
+        const ids = Array.from(boxes).map((el) => el.getAttribute('data-block-id'))
+        expect(ids[0]).toBe('b_cp_src')
+        expect(ids[1]).toBeTruthy()
+        expect(ids[1]).not.toBe('b_cp_src')
+        expect(screen.getAllByText('P0')).toHaveLength(2)
+      })
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: originalClipboard,
+      })
+      ;(globalThis as any).ClipboardItem = originalClipboardItem
+    }
+  })
 })

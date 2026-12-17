@@ -13,11 +13,11 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { ChevronDown, ChevronRight, Image as ImageIcon, Sigma, Tag as TagIcon, Trash2 } from 'lucide-react'
-import { SNAP_WIDTHS } from '../extensions/BoxBlock'
+import { ChevronDown, ChevronRight, Copy, Image as ImageIcon, Sigma, Tag as TagIcon, Trash2 } from 'lucide-react'
+import { SNAP_WIDTHS, unwrapNearestBlockquote } from '../extensions/BoxBlock'
+import { copyNodeToClipboard } from '../box-clipboard'
+import { useBoxEditorContext } from './BoxEditorContext'
 import { uploadImageFile } from '../../services/asset-storage'
-
-const DRAG_THRESHOLD_PX = 5
 
 export interface BoxActionMenuProps {
   editor: Editor
@@ -44,11 +44,11 @@ export function BoxActionMenu({
   onOpenChange,
   onOpenTagPicker,
 }: BoxActionMenuProps) {
+  const ctx = useBoxEditorContext()
   const [open, setOpen] = useState(false)
   const handleRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
-  const pointerStartRef = useRef<{ x: number; y: number } | null>(null)
-  const wasOpenOnPointerDownRef = useRef(false)
+  const didDragRef = useRef(false)
 
   const handleOpenChange = (nextOpen: boolean) => {
     setOpen(nextOpen)
@@ -59,31 +59,27 @@ export function BoxActionMenu({
     if (e.button !== 0) return
     e.stopPropagation()
     // 不调用 e.preventDefault()，否则浏览器会阻止 HTML5 dragstart
-    pointerStartRef.current = { x: e.clientX, y: e.clientY }
-    wasOpenOnPointerDownRef.current = open
-  }
-
-  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    e.stopPropagation()
-    if (!pointerStartRef.current) return
-    const { x, y } = pointerStartRef.current
-    pointerStartRef.current = null
-    if (Math.hypot(e.clientX - x, e.clientY - y) <= DRAG_THRESHOLD_PX) {
-      if (!wasOpenOnPointerDownRef.current) {
-        handleOpenChange(true)
-      }
-    }
-  }
-
-  const handlePointerCancel = () => {
-    pointerStartRef.current = null
+    didDragRef.current = false
   }
 
   const handleDragStart = () => {
-    pointerStartRef.current = null
+    didDragRef.current = true
     if (open) {
       handleOpenChange(false)
     }
+  }
+
+  const handleDragEnd = () => {
+    didDragRef.current = false
+  }
+
+  const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.stopPropagation()
+    if (didDragRef.current) {
+      didDragRef.current = false
+      return
+    }
+    handleOpenChange(!open)
   }
 
   const runAtBoxFirstBlock = (fn: () => void, options?: { keepBlockquote?: boolean }) => {
@@ -104,7 +100,7 @@ export function BoxActionMenu({
     }
 
     if (!options?.keepBlockquote && editor.isActive('blockquote')) {
-      editor.commands.lift('blockquote')
+      unwrapNearestBlockquote(editor)
     }
 
     fn()
@@ -150,9 +146,9 @@ export function BoxActionMenu({
         className="box-drag-handle"
         title="拖动排序，点击打开菜单"
         onPointerDown={handlePointerDown}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerCancel}
+        onClick={handleClick}
         onDragStart={handleDragStart}
+        onDragEnd={handleDragEnd}
       />
       <DropdownMenu modal={false} open={open} onOpenChange={handleOpenChange}>
         <DropdownMenuTrigger asChild>
@@ -163,6 +159,16 @@ export function BoxActionMenu({
           side="right"
           contentEditable={false}
           className="w-48"
+          onPointerDownOutside={(e) => {
+            if (handleRef.current?.contains(e.target as Node)) {
+              e.preventDefault()
+            }
+          }}
+          onInteractOutside={(e) => {
+            if (handleRef.current?.contains(e.target as Node)) {
+              e.preventDefault()
+            }
+          }}
         >
           <DropdownMenuLabel className="flex items-center justify-between text-[11px]">
             <span>盒子宽度</span>
@@ -320,6 +326,15 @@ export function BoxActionMenu({
           </DropdownMenuSub>
 
           <DropdownMenuSeparator />
+
+          <DropdownMenuItem
+            onSelect={() => {
+              void copyNodeToClipboard(editor, node, 'boxBlock', ctx.blockValuesMap)
+            }}
+          >
+            <Copy className="w-3.5 h-3.5 mr-2 text-muted-foreground" />
+            <span>复制盒子</span>
+          </DropdownMenuItem>
 
           <DropdownMenuItem
             onSelect={() => {

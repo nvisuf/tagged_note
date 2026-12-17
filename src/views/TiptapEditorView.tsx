@@ -66,6 +66,11 @@ import {
   type LightboxImageItem,
 } from '../editor/components/ImageLightbox'
 import { loadBoxDocFromSqlite, saveBoxDocToSqlite } from '../editor/box-sqlite-sync'
+import {
+  insertPastedNode,
+  parseClipboardPayloadFromHtml,
+  prepareBoxJsonForPaste,
+} from '../editor/box-clipboard'
 import { uploadImageFile } from '../services/asset-storage'
 import type { BlockRepository } from '../db/repositories/block-repo'
 import type { TagRepository } from '../db/repositories/tag-repo'
@@ -280,10 +285,12 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
   const presetsRef = useRef<TagPreset[]>(presets)
   const blockValuesMapRef = useRef<Record<string, BlockTagValue[]>>(blockValuesMap)
   const tagPropsMapRef = useRef<Record<string, EffectiveTagProperty[]>>(tagPropsMap)
+  const tagRepoRef = useRef(tagRepo)
   allTagsRef.current = allTags
   presetsRef.current = presets
   blockValuesMapRef.current = blockValuesMap
   tagPropsMapRef.current = tagPropsMap
+  tagRepoRef.current = tagRepo
 
   useEffect(() => {
     if (!blockRepo || !tagRepo || !documentId) return
@@ -395,7 +402,50 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
       }),
     ],
     editorProps: {
-      handlePaste(_view, event) {
+      handlePaste(view, event) {
+        const html = event.clipboardData?.getData('text/html') ?? ''
+        const payload = parseClipboardPayloadFromHtml(html)
+        if (payload) {
+          event.preventDefault()
+          try {
+            if (payload.kind === 'boxBlock') {
+              const { nodeJSON, newTagValues } = prepareBoxJsonForPaste(
+                payload.nodeJSON,
+                payload.tagValuesByBlockId
+              )
+              const pastedNode = view.state.schema.nodeFromJSON(nodeJSON)
+              if (insertPastedNode(view, pastedNode) && newTagValues.length > 0) {
+                const grouped: Record<string, BlockTagValue[]> = {}
+                for (const record of newTagValues) {
+                  try {
+                    tagRepoRef.current?.setBlockTagValue(record)
+                  } catch {
+                    // Ignore missing tag/property foreign keys when pasting deleted schemas
+                  }
+                  if (!grouped[record.block_id]) {
+                    grouped[record.block_id] = []
+                  }
+                  grouped[record.block_id].push(record)
+                }
+                setBlockValuesMap((prev) => {
+                  const next = { ...prev }
+                  for (const [bId, vals] of Object.entries(grouped)) {
+                    next[bId] = [...(next[bId] || []), ...vals]
+                  }
+                  blockValuesMapRef.current = next
+                  return next
+                })
+              }
+            } else {
+              const pastedNode = view.state.schema.nodeFromJSON(payload.nodeJSON)
+              insertPastedNode(view, pastedNode)
+            }
+          } catch {
+            return false
+          }
+          return true
+        }
+
         const files = Array.from(event.clipboardData?.files ?? []).filter((f) =>
           f.type.startsWith('image/')
         )

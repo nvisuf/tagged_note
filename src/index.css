@@ -263,10 +263,11 @@ ul[data-type='taskList'] ul[data-type='taskList'] {
 }
 
 .box-drag-handle {
+  position: relative;
   display: flex;
   align-items: stretch;
   justify-content: center;
-  width: 0.625rem;
+  width: 0.875rem;
   min-height: 100%;
   padding: 2px 0;
   cursor: grab;
@@ -284,11 +285,12 @@ ul[data-type='taskList'] ul[data-type='taskList'] {
   height: 100%;
   border-radius: 9999px;
   background: hsl(var(--muted-foreground) / 0.45);
-  transition: background-color 120ms ease;
+  transition: background-color 120ms ease, width 120ms ease;
 }
 
 .box-drag-handle:hover::after,
 .box-block-shell[data-menu-open="true"]>.box-left-controls .box-drag-handle::after {
+  width: 4px;
   background: hsl(var(--primary));
 }
 
