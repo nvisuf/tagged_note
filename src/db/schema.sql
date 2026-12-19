@@ -59,11 +59,13 @@ CREATE TABLE IF NOT EXISTS blocks (
     sort_order TEXT NOT NULL,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
+    deleted_at INTEGER,
     FOREIGN KEY(document_id) REFERENCES documents(id) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS idx_blocks_doc_order ON blocks(document_id, sort_order);
 CREATE INDEX IF NOT EXISTS idx_blocks_parent ON blocks(parent_block_id);
+CREATE INDEX IF NOT EXISTS idx_blocks_deleted ON blocks(document_id, deleted_at);
 
 -- 5. Assets Table
 CREATE TABLE IF NOT EXISTS assets (
@@ -249,6 +251,23 @@ CREATE TRIGGER IF NOT EXISTS trg_blocks_delete_tags AFTER DELETE ON blocks BEGIN
     DELETE FROM entity_tags WHERE entity_type = 'block' AND entity_id = OLD.id;
     DELETE FROM entity_tag_values WHERE entity_type = 'block' AND entity_id = OLD.id;
 END;
+
+-- 15. Document Snapshots Table (Schema v2)
+CREATE TABLE IF NOT EXISTS document_snapshots (
+    id TEXT PRIMARY KEY,
+    document_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    trigger TEXT NOT NULL, -- 'auto' | 'major_change' | 'manual' | 'before_restore'
+    label TEXT,
+    summary TEXT NOT NULL DEFAULT '',
+    stats_json TEXT NOT NULL DEFAULT '{}',
+    snapshot_json TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    FOREIGN KEY(document_id) REFERENCES documents(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_doc_snapshots_doc_time
+    ON document_snapshots(document_id, created_at DESC);
 
 CREATE TRIGGER IF NOT EXISTS trg_assets_delete_tags AFTER DELETE ON assets BEGIN
     DELETE FROM entity_tags WHERE entity_type = 'asset' AND entity_id = OLD.id;

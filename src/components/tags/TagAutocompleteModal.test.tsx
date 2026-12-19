@@ -84,5 +84,38 @@ describe('TagAutocompleteModal with Presets', () => {
     // '但丁' should be filtered out
     expect(screen.queryByText('但丁')).toBeNull()
   })
+
+  it('supports keyboard ArrowDown/ArrowUp/Enter navigation and filter mode options', () => {
+    const onSelectTag = vi.fn()
+    const onSelectPreset = vi.fn()
+    const onClose = vi.fn()
+
+    render(
+      <TagAutocompleteModal
+        existingTags={mockTags}
+        presets={mockPresets}
+        currentTagIds={[]}
+        allowCreate={false}
+        keepOpenOnSelect
+        onSelectTag={onSelectTag}
+        onSelectPreset={onSelectPreset}
+        onClose={onClose}
+      />
+    )
+
+    const searchInput = screen.getByPlaceholderText(/搜索标签或快捷别名/i)
+    // Order: preset 3v (0) -> tag_vergil (1) -> tag_dante (2)
+    fireEvent.keyDown(searchInput, { key: 'ArrowDown' })
+    fireEvent.keyDown(searchInput, { key: 'ArrowDown' })
+    fireEvent.keyDown(searchInput, { key: 'Enter' })
+
+    expect(onSelectTag).toHaveBeenCalledWith(mockTags[1])
+    // keepOpenOnSelect=true keeps modal open after Enter
+    expect(onClose).not.toHaveBeenCalled()
+
+    // allowCreate=false hides create option even for unknown query
+    fireEvent.change(searchInput, { target: { value: '不存在的标签' } })
+    expect(screen.queryByTestId('create-tag-option')).toBeNull()
+  })
 })
 

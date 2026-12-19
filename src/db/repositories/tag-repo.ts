@@ -619,7 +619,7 @@ export class TagRepository {
 
     if (sourceType === 'document') {
       const blocks = this.db.query<{ id: string }>(
-        `SELECT id FROM blocks WHERE document_id = ?`,
+        `SELECT id FROM blocks WHERE document_id = ? AND deleted_at IS NULL`,
         [sourceId]
       )
       if (blocks.length > 0) {
@@ -664,7 +664,7 @@ export class TagRepository {
       targets.set('document', docIds)
       const docPlaceholders = docIds.map(() => '?').join(',')
       const blocks = this.db.query<{ id: string }>(
-        `SELECT id FROM blocks WHERE document_id IN (${docPlaceholders})`,
+        `SELECT id FROM blocks WHERE document_id IN (${docPlaceholders}) AND deleted_at IS NULL`,
         docIds
       )
       if (blocks.length > 0) {

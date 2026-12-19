@@ -1,11 +1,11 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { NodeViewContent, NodeViewWrapper, type NodeViewProps } from '@tiptap/react'
-import { TextSelection } from '@tiptap/pm/state'
 import { ChevronDown, ChevronRight, Plus } from 'lucide-react'
 import { TagBadge } from '../../components/tags/TagBadge'
 import type { Tag } from '../../types/domain'
 import { formatBoxTimestampDisplay, type TimestampSource } from '../../utils/box-timestamp'
 import { getBoxSummaryText, snapBoxWidth } from '../extensions/BoxBlock'
+import { removeNodeAtPos } from '../box-clipboard'
 import { BoxActionMenu } from './BoxActionMenu'
 import { useBoxEditorContext } from './BoxEditorContext'
 import { getBoxTagBindings } from '../../utils/tag-instance'
@@ -126,42 +126,10 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
 
   const handleDelete = () => {
     const pos = getPos()
-    let topLevelBoxCount = 0
-    let isCurrentTopLevel = false
-    let scanPos = 0
-    for (let i = 0; i < editor.state.doc.childCount; i++) {
-      const child = editor.state.doc.child(i)
-      if (child.type.name === 'boxBlock') {
-        topLevelBoxCount += 1
-        if (typeof pos === 'number' && scanPos === pos) {
-          isCurrentTopLevel = true
-        }
-      }
-      scanPos += child.nodeSize
-    }
-
-    if (isCurrentTopLevel && topLevelBoxCount <= 1 && typeof pos === 'number') {
-      editor
-        .chain()
-        .focus()
-        .command(({ state, tr, dispatch }) => {
-          const boxType = state.schema.nodes.boxBlock
-          const paragraphType = state.schema.nodes.paragraph
-          if (!boxType || !paragraphType) return false
-          if (dispatch) {
-            const emptyBox = boxType.create(
-              { width: 100, collapsed: false },
-              paragraphType.create()
-            )
-            tr.replaceWith(pos, pos + node.nodeSize, emptyBox)
-            tr.setSelection(TextSelection.near(tr.doc.resolve(pos + 2)))
-          }
-          return true
-        })
-        .run()
+    if (typeof pos === 'number') {
+      removeNodeAtPos(editor, pos, 'boxBlock')
       return
     }
-
     deleteNode()
   }
 

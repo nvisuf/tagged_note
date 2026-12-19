@@ -12,15 +12,22 @@ import {
   FlaskConical,
   Trash2,
   Calendar,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react'
-import { Button, Input } from '@/components/ui'
+import { Button } from '@/components/ui'
+import {
+  closeSidebarPeekImmediately,
+  openSidebarPeek,
+  scheduleCloseSidebarPeek,
+} from './sidebar-hover'
 
 interface HeaderProps {
   onTitleChange?: (newTitle: string) => void
   isSaving?: boolean
 }
 
-const VIEW_META: Record<string, { icon: React.ComponentType<{ className?: string }>; iconClass: string; title: string }> = {
+export const VIEW_META: Record<string, { icon: React.ComponentType<{ className?: string }>; iconClass: string; title: string }> = {
   editor: { icon: FileText, iconClass: 'text-muted-foreground', title: '文档编辑' },
   home: { icon: Home, iconClass: 'text-emerald-500', title: '主页' },
   calendar: { icon: Calendar, iconClass: 'text-yellow-500', title: '日历' },
@@ -33,65 +40,97 @@ const VIEW_META: Record<string, { icon: React.ComponentType<{ className?: string
   trash: { icon: Trash2, iconClass: 'text-rose-500', title: '回收站' },
 }
 
-export const Header: React.FC<HeaderProps> = ({ onTitleChange, isSaving }) => {
-  const { activeView, activeDocumentId, documents, isSidebarCollapsed, toggleSidebar } = useAppStore()
+export const Header: React.FC<HeaderProps> = ({ isSaving }) => {
+  const {
+    activeView,
+    activeDocumentId,
+    documents,
+    isSidebarCollapsed,
+    toggleSidebar,
+    navHistory,
+    navHistoryIndex,
+    navigateBack,
+    navigateForward,
+  } = useAppStore()
   const activeDoc = documents.find((d) => d.id === activeDocumentId)
 
-  const renderTitleContent = () => {
-    if (activeView === 'editor' && activeDoc) {
-      return (
-        <div className="flex items-center gap-2 w-full">
-          <FileText className="w-5 h-5 text-muted-foreground shrink-0" />
-          <Input
-            type="text"
-            variant="ghost"
-            value={activeDoc.title}
-            onChange={(e) => onTitleChange?.(e.target.value)}
-            placeholder="无标题文档"
-            className="h-auto px-0 py-0 rounded-none border-0 border-b border-transparent font-semibold text-lg"
-          />
-        </div>
-      )
-    }
+  const canGoBack = Array.isArray(navHistory) && navHistoryIndex > 0
+  const canGoForward = Array.isArray(navHistory) && navHistoryIndex < navHistory.length - 1
 
-    const meta = VIEW_META[activeView] ?? VIEW_META.search
-    const Icon = meta.icon
-    return (
-      <div className="flex items-center gap-2 text-foreground font-semibold text-lg">
-        <Icon className={`w-5 h-5 ${meta.iconClass}`} />
-        <span>{meta.title}</span>
-      </div>
-    )
-  }
+  const meta = VIEW_META[activeView] ?? VIEW_META.search
+  const Icon = meta.icon
+  const tabTitle = activeView === 'editor' && activeDoc ? activeDoc.title || '无标题文档' : meta.title
 
   return (
-    <header className="h-14 border-b border-border bg-background px-6 flex items-center justify-between">
-      <div className="flex items-center gap-3 flex-1 max-w-xl">
+    <header
+      data-testid="app-header"
+      className="h-9 border-b border-border bg-background/95 px-3 flex items-center justify-between shrink-0 select-none"
+    >
+      {/* Left: Sidebar expand + Back/Forward + Compact Tab Slot */}
+      <div className="flex items-center gap-1 min-w-0 flex-1">
         {isSidebarCollapsed && (
           <Button
             variant="ghost"
             size="icon"
             data-testid="sidebar-expand-btn"
-            onClick={toggleSidebar}
-            title="展开侧边栏"
-            className="h-8 w-8 -ml-2 text-muted-foreground hover:text-foreground shrink-0"
+            onMouseEnter={openSidebarPeek}
+            onMouseLeave={() => scheduleCloseSidebarPeek()}
+            onClick={() => {
+              closeSidebarPeekImmediately()
+              toggleSidebar()
+            }}
+            title="展开侧边栏（悬停预览，点击固定）"
+            className="h-6 w-6 text-muted-foreground hover:text-foreground shrink-0"
           >
-            <PanelLeft className="w-4 h-4" />
+            <PanelLeft className="w-3.5 h-3.5" />
           </Button>
         )}
-        {renderTitleContent()}
+
+        <div className="flex items-center gap-0.5 shrink-0 mr-1">
+          <Button
+            variant="ghost"
+            size="icon"
+            disabled={!canGoBack}
+            onClick={navigateBack}
+            data-testid="nav-back-btn"
+            title="后退 (Alt + ←)"
+            className="h-6 w-6 text-muted-foreground hover:text-foreground disabled:opacity-30"
+          >
+            <ChevronLeft className="w-3.5 h-3.5" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            disabled={!canGoForward}
+            onClick={navigateForward}
+            data-testid="nav-forward-btn"
+            title="前进 (Alt + →)"
+            className="h-6 w-6 text-muted-foreground hover:text-foreground disabled:opacity-30"
+          >
+            <ChevronRight className="w-3.5 h-3.5" />
+          </Button>
+        </div>
+
+        <div
+          data-testid="header-active-tab"
+          className="inline-flex items-center gap-1.5 h-6 px-2.5 rounded-md bg-accent/60 text-foreground text-xs font-medium max-w-[16rem]"
+        >
+          <Icon className={`w-3.5 h-3.5 shrink-0 ${meta.iconClass}`} />
+          <span className="truncate">{tabTitle}</span>
+        </div>
       </div>
 
-      <div className="flex items-center gap-3 text-xs text-muted-foreground">
+      {/* Right: Minimal Sync Indicator */}
+      <div className="flex items-center gap-2 text-[11px] text-muted-foreground shrink-0">
         {isSaving ? (
           <span className="flex items-center gap-1.5 text-amber-500">
-            <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
-            保存中...
+            <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
+            保存中
           </span>
         ) : (
-          <span className="flex items-center gap-1.5 text-emerald-500">
-            <span className="w-2 h-2 rounded-full bg-emerald-500" />
-            本地已同步
+          <span className="flex items-center gap-1.5 text-emerald-500/90" title="本地已同步">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+            <span className="hidden sm:inline">已同步</span>
           </span>
         )}
       </div>

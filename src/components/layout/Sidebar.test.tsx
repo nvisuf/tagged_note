@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { Sidebar } from './Sidebar'
 import { Header } from './Header'
@@ -368,5 +368,184 @@ describe('Sidebar Navigation and Controls', () => {
     expect(screen.getByTestId('global-context-menu')).toBeDefined()
     fireEvent.keyDown(document, { key: 'Escape' })
     expect(screen.queryByTestId('global-context-menu')).toBeNull()
+  })
+
+  it('accepts dropped asset payloads on sidebar asset folders and invokes onMoveAssetsToFolder', () => {
+    const onMoveAssetsToFolder = vi.fn()
+    useAppStore.setState({
+      folders: [
+        {
+          id: 'f_asset_target',
+          parent_id: null,
+          root_id: 'root_1',
+          relative_path: 'Target',
+          name: 'Target',
+          sort_order: 'a0',
+          created_at: 1,
+          updated_at: 1,
+        },
+      ],
+    })
+
+    render(
+      <ContextMenuProvider>
+        <Sidebar onMoveAssetsToFolder={onMoveAssetsToFolder} />
+      </ContextMenuProvider>
+    )
+
+    const targetRow = screen.getByTestId('sidebar-folder-row-f_asset_target')
+    const dataTransfer = {
+      types: ['application/x-tagged-note-tree'],
+      getData: (type: string) =>
+        type === 'application/x-tagged-note-tree'
+          ? JSON.stringify({ type: 'asset', assetIds: ['asset_1', 'asset_2'], rootId: 'root_1' })
+          : '',
+    }
+
+    fireEvent.dragOver(targetRow, { dataTransfer })
+    fireEvent.drop(targetRow, { dataTransfer })
+
+    expect(onMoveAssetsToFolder).toHaveBeenCalledWith(['asset_1', 'asset_2'], 'f_asset_target')
+  })
+
+  it('auto-expands a collapsed folder after drag hovering for 450ms and cancels on dragLeave', () => {
+    vi.useFakeTimers()
+    try {
+      useAppStore.setState({
+        folders: [
+          {
+            id: 'f_root',
+            parent_id: null,
+            root_id: 'root_1',
+            relative_path: '',
+            name: 'Pic',
+            sort_order: 'a0',
+            created_at: 1,
+            updated_at: 1,
+          },
+          {
+            id: 'f_collapsed_parent',
+            parent_id: 'f_root',
+            root_id: 'root_1',
+            relative_path: 'Characters',
+            name: 'Characters',
+            sort_order: 'a0',
+            created_at: 1,
+            updated_at: 1,
+          },
+          {
+            id: 'f_nested_child',
+            parent_id: 'f_collapsed_parent',
+            root_id: 'root_1',
+            relative_path: 'Characters/Dante',
+            name: 'Dante',
+            sort_order: 'a0',
+            created_at: 1,
+            updated_at: 1,
+          },
+        ],
+      })
+
+      render(
+        <ContextMenuProvider>
+          <Sidebar onMoveAssetsToFolder={vi.fn()} />
+        </ContextMenuProvider>
+      )
+
+      // depth > 0 folder starts collapsed, so nested child is hidden
+      expect(screen.queryByTestId('sidebar-folder-row-f_nested_child')).toBeNull()
+
+      const parentRow = screen.getByTestId('sidebar-folder-row-f_collapsed_parent')
+      const dataTransfer = {
+        types: ['application/x-tagged-note-tree'],
+        getData: () => JSON.stringify({ type: 'asset', assetIds: ['asset_1'], rootId: 'root_1' }),
+      }
+
+      // Leaving early cancels expansion
+      fireEvent.dragOver(parentRow, { dataTransfer })
+      act(() => {
+        vi.advanceTimersByTime(300)
+      })
+      fireEvent.dragLeave(parentRow, { relatedTarget: null })
+      act(() => {
+        vi.advanceTimersByTime(300)
+      })
+      expect(screen.queryByTestId('sidebar-folder-row-f_nested_child')).toBeNull()
+
+      // Hovering >= 450ms expands the collapsed folder and reveals nested child
+      fireEvent.dragOver(parentRow, { dataTransfer })
+      act(() => {
+        vi.advanceTimersByTime(460)
+      })
+      expect(screen.getByTestId('sidebar-folder-row-f_nested_child')).toBeDefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows floating peek sidebar on hover over expand button when collapsed and hides on leave', () => {
+    vi.useFakeTimers()
+    try {
+      useAppStore.setState({
+        isSidebarCollapsed: true,
+        isSidebarHoverOpen: false,
+        sidebarWidth: 256,
+      })
+
+      render(
+        <div>
+          <Sidebar />
+          <Header />
+        </div>
+      )
+
+      const sidebar = screen.getByTestId('sidebar')
+      const expandBtn = screen.getByTestId('sidebar-expand-btn')
+
+      expect(sidebar.getAttribute('data-sidebar-mode')).toBe('collapsed')
+      expect(sidebar.style.width).toBe('0px')
+
+      // Hover expand button -> floating peek opens
+      fireEvent.mouseEnter(expandBtn)
+      expect(useAppStore.getState().isSidebarHoverOpen).toBe(true)
+      expect(sidebar.getAttribute('data-sidebar-mode')).toBe('peek')
+      expect(sidebar.style.width).toBe('256px')
+      expect(sidebar.className).toContain('fixed')
+
+      // Leave expand button and enter sidebar -> stays open
+      fireEvent.mouseLeave(expandBtn)
+      fireEvent.mouseEnter(sidebar)
+      act(() => {
+        vi.advanceTimersByTime(300)
+      })
+      expect(useAppStore.getState().isSidebarHoverOpen).toBe(true)
+      expect(sidebar.getAttribute('data-sidebar-mode')).toBe('peek')
+
+      // Leave sidebar -> transitions to floating peek-closing (stays fixed, slides out), then hidden
+      fireEvent.mouseLeave(sidebar)
+      act(() => {
+        vi.advanceTimersByTime(220)
+      })
+      expect(useAppStore.getState().isSidebarHoverOpen).toBe(false)
+      expect(sidebar.getAttribute('data-sidebar-mode')).toBe('peek-closing')
+      expect(sidebar.className).toContain('fixed')
+      expect(sidebar.className).toContain('-translate-x-full')
+
+      act(() => {
+        vi.advanceTimersByTime(200)
+      })
+      expect(sidebar.getAttribute('data-sidebar-mode')).toBe('collapsed')
+      expect(sidebar.style.width).toBe('0px')
+
+      // Hover then click expand button -> pins sidebar permanently
+      fireEvent.mouseEnter(expandBtn)
+      expect(sidebar.getAttribute('data-sidebar-mode')).toBe('peek')
+      fireEvent.click(expandBtn)
+      expect(useAppStore.getState().isSidebarCollapsed).toBe(false)
+      expect(useAppStore.getState().isSidebarHoverOpen).toBe(false)
+      expect(sidebar.getAttribute('data-sidebar-mode')).toBe('docked')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

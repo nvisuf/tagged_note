@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react'
+import React, { useMemo, useRef, useState } from 'react'
 import type { Editor } from '@tiptap/core'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { TextSelection } from '@tiptap/pm/state'
@@ -13,11 +13,26 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { CalendarClock, ChevronDown, ChevronRight, Copy, Image as ImageIcon, Sigma, Tag as TagIcon, Trash2 } from 'lucide-react'
-import { SNAP_WIDTHS, unwrapNearestBlockquote } from '../extensions/BoxBlock'
-import { copyNodeToClipboard } from '../box-clipboard'
+import { CalendarClock, ChevronDown, ChevronRight, Copy, Image as ImageIcon, Scissors, Sigma, Tag as TagIcon, Trash2 } from 'lucide-react'
+import { unwrapNearestBlockquote } from '../extensions/BoxBlock'
+import { copyNodeToClipboard, cutNodeAtPosToClipboard } from '../box-clipboard'
+import {
+  buildCrossEditorDragPayload,
+  clearActiveCrossEditorDrag,
+  CROSS_EDITOR_DRAG_MIME,
+  setActiveCrossEditorDrag,
+} from '../editor-registry'
 import { useBoxEditorContext } from './BoxEditorContext'
 import { uploadImageFile } from '../../services/asset-storage'
+import { TagBadge } from '../../components/tags/TagBadge'
+import type { Tag } from '../../types/domain'
+import { formatBoxTimestampDisplay, type TimestampSource } from '../../utils/box-timestamp'
+import { getBoxTagBindings } from '../../utils/tag-instance'
+import {
+  formatSpatialSourceLabel,
+  resolveEffectiveTags,
+  type EffectiveTagInstance,
+} from '../../services/tag-inheritance'
 
 export interface BoxActionMenuProps {
   editor: Editor
@@ -25,7 +40,7 @@ export interface BoxActionMenuProps {
   getPos: () => number | undefined
   width: number
   collapsed: boolean
-  onUpdateWidth: (width: number) => void
+  onUpdateWidth?: (width: number) => void
   onToggleCollapse: () => void
   onDelete: () => void
   onOpenChange: (open: boolean) => void
@@ -38,7 +53,6 @@ export function BoxActionMenu({
   getPos,
   width,
   collapsed,
-  onUpdateWidth,
   onToggleCollapse,
   onDelete,
   onOpenChange,
@@ -62,15 +76,35 @@ export function BoxActionMenu({
     didDragRef.current = false
   }
 
-  const handleDragStart = () => {
+  const handleDragStart = (e: React.DragEvent<HTMLDivElement>) => {
     didDragRef.current = true
     if (open) {
       handleOpenChange(false)
+    }
+    const pos = getPos()
+    if (ctx.editorId && ctx.documentId && typeof pos === 'number' && pos >= 0) {
+      const payload = buildCrossEditorDragPayload({
+        sourceEditorId: ctx.editorId,
+        sourceDocumentId: ctx.documentId,
+        sourcePos: pos,
+        node,
+        blockValuesMap: ctx.blockValuesMap,
+      })
+      setActiveCrossEditorDrag(payload)
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = 'copyMove'
+        try {
+          e.dataTransfer.setData(CROSS_EDITOR_DRAG_MIME, JSON.stringify(payload))
+        } catch {
+          // Ignore dataTransfer errors in headless environments
+        }
+      }
     }
   }
 
   const handleDragEnd = () => {
     didDragRef.current = false
+    clearActiveCrossEditorDrag()
   }
 
   const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -131,6 +165,64 @@ export function BoxActionMenu({
 
   const hasBlockMath = Boolean(editor.schema.nodes.blockMath)
 
+  const blockId = (node.attrs.blockId as string) || ''
+  const timestampDisplay = formatBoxTimestampDisplay({
+    createdAt: node.attrs.createdAt as number | undefined,
+    updatedAt: node.attrs.updatedAt as number | undefined,
+    customCreatedAt: node.attrs.customCreatedAt as number | null | undefined,
+    customCreatedAtHasTime: node.attrs.customCreatedAtHasTime as boolean | undefined,
+    timestampSource: node.attrs.timestampSource as TimestampSource | undefined,
+  })
+
+  const effectiveTags: EffectiveTagInstance[] = useMemo(() => {
+    if (!open) return []
+    const tagBindings = getBoxTagBindings(node.attrs)
+    const blockValues = blockId ? ctx.blockValuesMap[blockId] || [] : []
+    const pos = getPos()
+    let ancestorEffective = ctx.docInheritedTags || []
+
+    if (typeof pos === 'number') {
+      const $pos = editor.state.doc.resolve(pos)
+      for (let d = 1; d <= $pos.depth; d++) {
+        const ancestor = $pos.node(d)
+        if (ancestor.type.name === 'boxBlock') {
+          const ancestorBlockId = (ancestor.attrs.blockId as string) || ''
+          const ancestorBindings = getBoxTagBindings(ancestor.attrs)
+          const ancestorBlockValues = ancestorBlockId ? ctx.blockValuesMap[ancestorBlockId] || [] : []
+          ancestorEffective = resolveEffectiveTags(
+            ancestorEffective,
+            ancestorBindings,
+            ancestorBlockValues,
+            { entityType: 'block', entityId: ancestorBlockId || `depth_${d}` },
+            ctx.tagProperties
+          )
+        }
+      }
+    }
+
+    return resolveEffectiveTags(
+      ancestorEffective,
+      tagBindings,
+      blockValues,
+      { entityType: 'block', entityId: blockId },
+      ctx.tagProperties
+    )
+  }, [
+    open,
+    node.attrs,
+    blockId,
+    ctx.blockValuesMap,
+    ctx.docInheritedTags,
+    ctx.tagProperties,
+    editor.state.doc,
+    getPos,
+  ])
+
+  const ownOrMergedTags = effectiveTags.filter(
+    (item) => item.origin === 'own' || item.origin === 'merged'
+  )
+  const inheritedOnlyTags = effectiveTags.filter((item) => item.origin === 'inherited')
+
   return (
     <div ref={handleRef} className="relative flex items-stretch self-stretch" contentEditable={false}>
       <input
@@ -158,7 +250,7 @@ export function BoxActionMenu({
           align="start"
           side="right"
           contentEditable={false}
-          className="w-48"
+          className="w-60"
           onPointerDownOutside={(e) => {
             if (handleRef.current?.contains(e.target as Node)) {
               e.preventDefault()
@@ -174,28 +266,122 @@ export function BoxActionMenu({
             <span>盒子宽度</span>
             <span className="font-mono text-foreground">{Math.round(width)}%</span>
           </DropdownMenuLabel>
-          <div className="grid grid-cols-3 gap-1 px-1.5 pb-1.5">
-            {SNAP_WIDTHS.map((w) => {
-              const isActive = Math.round(width) === w
-              return (
-                <button
-                  key={w}
-                  type="button"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => {
-                    onUpdateWidth(w)
+
+          <div className="px-2 pb-1.5 text-[11px] text-muted-foreground">
+            {ctx.onEditBoxTimestamp ? (
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  const pos = getPos()
+                  if (typeof pos === 'number' && pos >= 0) {
+                    ctx.onEditBoxTimestamp?.(pos)
                     handleOpenChange(false)
-                  }}
-                  className={`px-1.5 py-1 rounded text-[11px] font-mono transition-colors ${isActive
-                    ? 'bg-primary text-primary-foreground font-semibold'
-                    : 'bg-muted/60 hover:bg-accent text-foreground'
-                    }`}
-                >
-                  {w}%
-                </button>
-              )
-            })}
+                  }
+                }}
+                className="w-full text-left font-mono tracking-tight hover:text-foreground hover:underline transition-colors truncate"
+                title="点击修改创建时间"
+              >
+                <span>{timestampDisplay.primary}</span>
+                {timestampDisplay.secondary && (
+                  <span className="opacity-70 ml-1.5">({timestampDisplay.secondary})</span>
+                )}
+              </button>
+            ) : (
+              <div className="font-mono tracking-tight truncate">
+                <span>{timestampDisplay.primary}</span>
+                {timestampDisplay.secondary && (
+                  <span className="opacity-70 ml-1.5">({timestampDisplay.secondary})</span>
+                )}
+              </div>
+            )}
           </div>
+
+          {(ownOrMergedTags.length > 0 || inheritedOnlyTags.length > 0) && (
+            <>
+              <DropdownMenuSeparator />
+              <div className="px-2 py-1.5 space-y-1.5">
+                {ownOrMergedTags.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="text-[10px] font-medium text-muted-foreground">标签</div>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {ownOrMergedTags.map((item) => {
+                        const tagDef: Tag = ctx.tagDefinitions[item.tagId] || {
+                          id: item.tagId,
+                          name: item.tagId,
+                          color: '#8b5cf6',
+                          created_at: 0,
+                          updated_at: 0,
+                          deleted_at: null,
+                        }
+                        return (
+                          <TagBadge
+                            key={`${item.tagId}::${item.instanceId}`}
+                            tag={tagDef}
+                            presetId={item.presetId}
+                            properties={ctx.tagProperties[item.tagId] || []}
+                            values={item.values}
+                            propertySources={item.propertySources}
+                            presets={ctx.presets}
+                            allTags={ctx.allTags}
+                            onNavigateToTag={ctx.onNavigateToTag}
+                            onUpdateValue={(propId, rawVal, numMin, numMax) =>
+                              ctx.onUpdatePropertyValue(
+                                blockId,
+                                item.tagId,
+                                propId,
+                                rawVal,
+                                numMin,
+                                numMax,
+                                item.instanceId
+                              )
+                            }
+                            onRemove={() => ctx.onRemoveTag(blockId, item.tagId, item.instanceId)}
+                          />
+                        )
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {inheritedOnlyTags.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="text-[10px] font-medium text-muted-foreground">继承标签</div>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {inheritedOnlyTags.map((item) => {
+                        const tagDef: Tag = ctx.tagDefinitions[item.tagId] || {
+                          id: item.tagId,
+                          name: item.tagId,
+                          color: '#8b5cf6',
+                          created_at: 0,
+                          updated_at: 0,
+                          deleted_at: null,
+                        }
+                        return (
+                          <TagBadge
+                            key={`menu-inherited-${item.source.entityType}-${item.source.entityId}-${item.tagId}::${item.instanceId}`}
+                            tag={tagDef}
+                            presetId={item.presetId}
+                            properties={ctx.tagProperties[item.tagId] || []}
+                            values={item.values}
+                            presets={ctx.presets}
+                            allTags={ctx.allTags}
+                            inherited
+                            inheritedSourceLabel={formatSpatialSourceLabel(item.inheritedFrom ?? item.source)}
+                            onOverride={
+                              item.instanceId !== '' && ctx.onOverrideInheritedTag && blockId
+                                ? () => ctx.onOverrideInheritedTag!(blockId, item)
+                                : undefined
+                            }
+                          />
+                        )
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
 
           <DropdownMenuSeparator />
 
@@ -348,6 +534,20 @@ export function BoxActionMenu({
           >
             <Copy className="w-3.5 h-3.5 mr-2 text-muted-foreground" />
             <span>复制盒子</span>
+          </DropdownMenuItem>
+
+          <DropdownMenuItem
+            onSelect={() => {
+              const pos = getPos()
+              if (typeof pos === 'number' && pos >= 0) {
+                void cutNodeAtPosToClipboard(editor, pos, 'boxBlock', ctx.blockValuesMap, {
+                  sourceDocumentId: ctx.documentId,
+                })
+              }
+            }}
+          >
+            <Scissors className="w-3.5 h-3.5 mr-2 text-muted-foreground" />
+            <span>剪切盒子</span>
           </DropdownMenuItem>
 
           <DropdownMenuItem

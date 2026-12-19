@@ -1,6 +1,11 @@
 export interface UploadedImageAsset {
   src: string
   mediaId: string | null
+  matched?: boolean
+}
+
+export interface UploadImageOptions {
+  targetFolderId?: string | null
 }
 
 /**
@@ -42,7 +47,8 @@ function readBlobAsDataUrl(file: Blob): Promise<string> {
 async function postBlobToAssets(
   blob: Blob,
   contentType: string,
-  filename?: string
+  filename?: string,
+  targetFolderId?: string | null
 ): Promise<UploadedImageAsset | null> {
   if (typeof fetch !== 'function') return null
 
@@ -53,6 +59,9 @@ async function postBlobToAssets(
     if (filename) {
       headers['X-Filename'] = encodeURIComponent(filename)
     }
+    if (targetFolderId && targetFolderId.trim()) {
+      headers['X-Target-Folder-Id'] = targetFolderId.trim()
+    }
 
     const res = await fetch('/api/assets', {
       method: 'POST',
@@ -62,8 +71,18 @@ async function postBlobToAssets(
     if (!res.ok) return null
 
     const data = await res.json()
-    if (typeof data?.url === 'string' && data.url && typeof data?.id === 'string' && data.id) {
-      return { src: data.url, mediaId: data.id }
+    const resolvedId =
+      typeof data?.assetId === 'string' && data.assetId
+        ? data.assetId
+        : typeof data?.id === 'string' && data.id
+        ? data.id
+        : null
+    if (typeof data?.url === 'string' && data.url && resolvedId) {
+      const result: UploadedImageAsset = { src: data.url, mediaId: resolvedId }
+      if (data?.matched === true) {
+        result.matched = true
+      }
+      return result
     }
     return null
   } catch {
@@ -72,15 +91,21 @@ async function postBlobToAssets(
 }
 
 /**
- * Upload an image file to `/api/assets` (SHA-256 deduplicated local storage).
+ * Upload an image file to `/api/assets` (SHA-256 deduplicated local storage or user-selected folder).
  * Falls back to Base64 data URL when the local asset server is unavailable.
  */
 export async function uploadImageFile(
   file: File | Blob,
-  filename?: string
+  filename?: string,
+  options?: UploadImageOptions
 ): Promise<UploadedImageAsset> {
   const name = filename ?? (typeof File !== 'undefined' && file instanceof File ? file.name : undefined)
-  const uploaded = await postBlobToAssets(file, file.type || 'application/octet-stream', name)
+  const uploaded = await postBlobToAssets(
+    file,
+    file.type || 'application/octet-stream',
+    name,
+    options?.targetFolderId
+  )
   if (uploaded) {
     return uploaded
   }

@@ -4,11 +4,13 @@ import crypto from 'node:crypto'
 import { execFileSync, spawn, type ChildProcessByStdio } from 'node:child_process'
 import type { Readable, Writable } from 'node:stream'
 import chokidar, { type FSWatcher } from 'chokidar'
+import { DEFAULT_STORAGE_ROOT_ID } from '../db/migrations'
 import type { DatabaseAdapter } from '../db/adapter'
 import type { AssetRepository } from '../db/repositories/asset-repo'
 import type { FolderRepository } from '../db/repositories/folder-repo'
 import type { StorageRootRepository } from '../db/repositories/storage-root-repo'
 import type { Asset, AssetKind, Folder, StorageRoot, StorageRootType } from '../types/domain'
+import { readImageDimensions } from './image-dimensions'
 
 export const ROOT_MARKER_FILENAME = '.tagged_note_root.json'
 
@@ -356,6 +358,28 @@ export function classifyFile(filename: string): {
   return { ext: ext || 'bin', mimeType, assetKind }
 }
 
+export function computeQuickHashFromBuffer(buffer: Buffer): string {
+  const chunkSize = 65536
+  const sizeBytes = buffer.byteLength
+  const hash = crypto.createHash('sha256')
+  const sizeBuf = Buffer.allocUnsafe(8)
+  sizeBuf.writeBigUInt64LE(BigInt(Math.max(0, sizeBytes)))
+  hash.update(sizeBuf)
+
+  if (sizeBytes <= 0) {
+    return hash.digest('hex').slice(0, 32)
+  }
+
+  if (sizeBytes <= chunkSize * 2) {
+    hash.update(buffer)
+  } else {
+    hash.update(buffer.subarray(0, chunkSize))
+    hash.update(buffer.subarray(sizeBytes - chunkSize))
+  }
+
+  return hash.digest('hex').slice(0, 32)
+}
+
 export function computeQuickHash(absPath: string, sizeBytes: number): string {
   const chunkSize = 65536
   const hash = crypto.createHash('sha256')
@@ -394,14 +418,61 @@ function getFsFileMeta(absPath: string): {
   sizeBytes: number
   isDir: boolean
   isFile: boolean
+  mtimeMs: number
+  birthtimeMs: number
 } {
   const stat = fs.statSync(absPath, { bigint: true })
+  const mtimeMs = Math.floor(Number(stat.mtimeMs))
+  const birthtimeRaw = Math.floor(Number(stat.birthtimeMs))
   return {
     fsFileId: stat.ino > 0n ? String(stat.ino) : '',
     sizeBytes: Number(stat.size),
     isDir: stat.isDirectory(),
     isFile: stat.isFile(),
+    mtimeMs,
+    birthtimeMs: birthtimeRaw > 0 ? birthtimeRaw : mtimeMs,
   }
+}
+
+function hasImageDimensions(metaJson?: string): boolean {
+  if (!metaJson) return false
+  try {
+    const parsed = JSON.parse(metaJson)
+    return (
+      typeof parsed?.width === 'number' &&
+      parsed.width > 0 &&
+      typeof parsed?.height === 'number' &&
+      parsed.height > 0
+    )
+  } catch {
+    return false
+  }
+}
+
+function mergeDimensionsMeta(
+  existingMetaJson: string | undefined,
+  absPath: string,
+  ext: string,
+  assetKind: AssetKind,
+  forceRefresh: boolean
+): string {
+  let meta: Record<string, any> = {}
+  if (existingMetaJson) {
+    try {
+      const parsed = JSON.parse(existingMetaJson)
+      if (parsed && typeof parsed === 'object') meta = { ...parsed }
+    } catch {
+      meta = {}
+    }
+  }
+  if (assetKind === 'image' && (forceRefresh || !(meta.width > 0 && meta.height > 0))) {
+    const dims = readImageDimensions(absPath, ext)
+    if (dims) {
+      meta.width = dims.width
+      meta.height = dims.height
+    }
+  }
+  return JSON.stringify(meta)
 }
 
 function movePathOnDisk(oldAbs: string, newAbs: string): void {
@@ -431,15 +502,18 @@ export class FileSyncService {
   private suppressedPaths = new Map<string, number>()
   private listeners = new Set<(ev: SyncChangeEvent) => void>()
   private osActions: OsShellActions
+  private dataDir: string
 
   constructor(
     private db: DatabaseAdapter,
     private storageRootRepo: StorageRootRepository,
     private folderRepo: FolderRepository,
     private assetRepo: AssetRepository,
-    osActions?: OsShellActions
+    osActions?: OsShellActions,
+    dataDir: string = path.resolve(process.cwd(), 'data')
   ) {
     this.osActions = osActions ?? DEFAULT_OS_ACTIONS
+    this.dataDir = path.resolve(dataDir)
   }
 
   subscribe(listener: (ev: SyncChangeEvent) => void): () => void {
@@ -683,6 +757,8 @@ export class FileSyncService {
       name: string
       fsFileId: string
       sizeBytes: number
+      mtimeMs: number
+      birthtimeMs: number
     }
 
     const rootMeta = getFsFileMeta(mountPath)
@@ -728,6 +804,8 @@ export class FileSyncService {
               name: entry.name,
               fsFileId: meta.fsFileId,
               sizeBytes: meta.sizeBytes,
+              mtimeMs: meta.mtimeMs,
+              birthtimeMs: meta.birthtimeMs,
             })
           }
         } catch {
@@ -873,6 +951,7 @@ export class FileSyncService {
           this.assetRepo.deleteAsset(staleTrashedAsset.id)
         }
         const targetFolderId = resolvedFolderIdByRel.get(file.parentRelPath) ?? null
+        const needsImageDims = existing.asset_kind === 'image' && !hasImageDimensions(existing.meta_json)
         const contentOrFileChanged =
           existing.deleted_at !== null ||
           existing.size_bytes !== file.sizeBytes ||
@@ -880,14 +959,24 @@ export class FileSyncService {
           !existing.quick_hash ||
           existing.missing_at !== null ||
           (existing.folder_id ?? null) !== targetFolderId ||
-          existing.original_name !== file.name
+          existing.original_name !== file.name ||
+          existing.updated_at !== file.mtimeMs ||
+          needsImageDims
 
         if (contentOrFileChanged) {
           const { ext, mimeType, assetKind } = classifyFile(file.name)
+          const sizeChanged = existing.size_bytes !== file.sizeBytes
           const quickHash =
-            existing.size_bytes !== file.sizeBytes || !existing.quick_hash
+            sizeChanged || !existing.quick_hash
               ? computeQuickHash(file.absPath, file.sizeBytes)
               : existing.quick_hash
+          const nextMetaJson = mergeDimensionsMeta(
+            existing.meta_json,
+            file.absPath,
+            ext,
+            assetKind,
+            sizeChanged
+          )
 
           this.assetRepo.updateAsset(existing.id, {
             folder_id: targetFolderId,
@@ -899,6 +988,9 @@ export class FileSyncService {
             mime_type: mimeType,
             asset_kind: assetKind,
             size_bytes: file.sizeBytes,
+            meta_json: nextMetaJson,
+            created_at: file.birthtimeMs,
+            updated_at: file.mtimeMs,
             missing_at: null,
             deleted_at: null,
           })
@@ -944,6 +1036,13 @@ export class FileSyncService {
 
         if (matched) {
           seenAssetIds.add(matched.id)
+          const nextMetaJson = mergeDimensionsMeta(
+            matched.meta_json,
+            file.absPath,
+            ext,
+            assetKind,
+            false
+          )
           this.assetRepo.updateAsset(matched.id, {
             root_id: rootId,
             folder_id: targetFolderId,
@@ -955,11 +1054,15 @@ export class FileSyncService {
             mime_type: mimeType,
             asset_kind: assetKind,
             size_bytes: file.sizeBytes,
+            meta_json: nextMetaJson,
+            created_at: file.birthtimeMs,
+            updated_at: file.mtimeMs,
             missing_at: null,
           })
           movedAssets++
         } else {
           const quickHash = computedQuickHash ?? computeQuickHash(file.absPath, file.sizeBytes)
+          const nextMetaJson = mergeDimensionsMeta(undefined, file.absPath, ext, assetKind, true)
           const created = this.assetRepo.createAsset({
             root_id: rootId,
             folder_id: targetFolderId,
@@ -971,6 +1074,9 @@ export class FileSyncService {
             mime_type: mimeType,
             asset_kind: assetKind,
             size_bytes: file.sizeBytes,
+            meta_json: nextMetaJson,
+            created_at: file.birthtimeMs,
+            updated_at: file.mtimeMs,
           })
           seenAssetIds.add(created.id)
           addedAssets++
@@ -1126,11 +1232,100 @@ export class FileSyncService {
     const asset = this.assetRepo.getAsset(assetId, true)
     if (!asset) throw new Error('找不到目标文件记录')
     const root = this.storageRootRepo.getStorageRoot(asset.root_id)
-    if (!root || !root.last_mount_path) throw new Error('该文件不属于已挂载的本地文件夹')
+    if (!root) throw new Error('找不到关联的存储根目录')
+
+    if (asset.root_id === DEFAULT_STORAGE_ROOT_ID || root.root_type === 'local_managed') {
+      const rel = normalizeRelPath(asset.relative_path)
+      const resolvedDataDir = path.resolve(this.dataDir)
+      const absPath = path.resolve(resolvedDataDir, ...rel.split('/'))
+      if (absPath !== resolvedDataDir && !absPath.startsWith(resolvedDataDir + path.sep)) {
+        throw new Error('非法本地托管文件路径')
+      }
+      return { root, asset, absPath }
+    }
+
+    if (!root.last_mount_path) throw new Error('该文件不属于已挂载的本地文件夹')
     if (!this.checkRootOnline(root)) throw new Error(`存储根目录「${root.name}」当前离线，无法操作磁盘文件`)
     const rel = normalizeRelPath(asset.relative_path)
     const absPath = path.join(root.last_mount_path, ...rel.split('/'))
     return { root, asset, absPath }
+  }
+
+  writeUploadedBufferToFolder(params: {
+    buffer: Buffer
+    targetFolderId: string
+    originalName?: string
+    ext: string
+    mimeType: string
+    sha256: string
+    quickHash: string
+  }): Asset {
+    const { root: dstRoot, folder: dstFolder, absPath: dstDirAbs } = this.resolveFolderAbsPath(
+      params.targetFolderId
+    )
+    if (!fs.existsSync(dstDirAbs)) {
+      fs.mkdirSync(dstDirAbs, { recursive: true })
+    }
+
+    const cleanExt = (params.ext || 'png').replace(/^\.+/, '').toLowerCase() || 'png'
+    let baseRaw = params.originalName
+      ? path.basename(params.originalName).replace(/[/\\:*?"<>|\x00-\x1f]/g, '_').trim()
+      : ''
+    if (!baseRaw || baseRaw === '.' || baseRaw === '..') {
+      const now = new Date()
+      const pad = (n: number) => String(n).padStart(2, '0')
+      const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
+      baseRaw = `img_${stamp}_${params.sha256.slice(0, 8)}.${cleanExt}`
+    }
+
+    const dotIdx = baseRaw.lastIndexOf('.')
+    const hasValidExt = dotIdx > 0 && dotIdx < baseRaw.length - 1
+    const stem = hasValidExt ? baseRaw.slice(0, dotIdx) : baseRaw
+    const finalExt = hasValidExt ? baseRaw.slice(dotIdx + 1).toLowerCase() : cleanExt
+
+    let candidateName = `${stem}.${finalExt}`
+    let destAbs = path.join(dstDirAbs, candidateName)
+    let suffixIdx = 1
+    while (fs.existsSync(destAbs)) {
+      candidateName = `${stem}_${suffixIdx}.${finalExt}`
+      destAbs = path.join(dstDirAbs, candidateName)
+      suffixIdx += 1
+    }
+
+    this.suppressPath(destAbs)
+    const tmpAbs = path.join(
+      dstDirAbs,
+      `.${candidateName}.${process.pid}.${Date.now()}.tmp`
+    )
+    fs.writeFileSync(tmpAbs, params.buffer)
+    fs.renameSync(tmpAbs, destAbs)
+
+    const meta = getFsFileMeta(destAbs)
+    const { ext, mimeType, assetKind } = classifyFile(candidateName)
+    const dims = assetKind === 'image' ? readImageDimensions(destAbs, ext) : null
+    const dstParentRel = normalizeRelPath(dstFolder.relative_path ?? '')
+    const relative_path = dstParentRel ? `${dstParentRel}/${candidateName}` : candidateName
+
+    const asset = this.assetRepo.createAsset({
+      root_id: dstRoot.id,
+      folder_id: dstFolder.id,
+      relative_path,
+      fs_file_id: meta.fsFileId || null,
+      quick_hash: params.quickHash,
+      sha256: params.sha256,
+      original_name: candidateName,
+      ext,
+      mime_type: params.mimeType || mimeType,
+      asset_kind: assetKind,
+      size_bytes: meta.sizeBytes,
+      preview_status: 'ready',
+      meta_json: dims ? JSON.stringify(dims) : '{}',
+      created_at: meta.birthtimeMs,
+      updated_at: meta.mtimeMs,
+    })
+
+    this.emitChange({ type: 'db_mutated', scope: 'assets' })
+    return asset
   }
 
   createFolder(params: { name: string; parentId?: string | null }): Folder {

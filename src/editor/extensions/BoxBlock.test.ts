@@ -1,11 +1,13 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { Editor } from '@tiptap/core'
 import { GapCursor } from '@tiptap/pm/gapcursor'
+import { TextSelection } from '@tiptap/pm/state'
 import StarterKit from '@tiptap/starter-kit'
 import Image from '@tiptap/extension-image'
 import Mathematics from '@tiptap/extension-mathematics'
 import { RawHtmlBlock } from './RawHtmlBlock'
 import { BlockMetadata } from './block-metadata'
+import { DateDivider, BoxTimelineDocument } from './DateDivider'
 import { createSqliteAdapter } from '../../db/sqlite-adapter'
 import { DocumentRepository } from '../../db/repositories/document-repo'
 import { BlockRepository } from '../../db/repositories/block-repo'
@@ -1199,6 +1201,273 @@ describe('BoxBlock TipTap schema and commands', () => {
       expect(rootAfterSecond.firstChild?.textContent).toBe('最内层')
     } finally {
       editor.destroy()
+    }
+  })
+})
+
+function dispatchComposition(target: HTMLElement, type: 'compositionstart' | 'compositionend', data = '') {
+  let ev: Event
+  if (typeof CompositionEvent !== 'undefined') {
+    ev = new CompositionEvent(type, { bubbles: true, cancelable: true, data })
+  } else {
+    ev = new Event(type, { bubbles: true, cancelable: true })
+    Object.defineProperty(ev, 'data', { value: data })
+  }
+  target.dispatchEvent(ev)
+}
+
+describe('Chinese IME composition & Backspace cursor guards', () => {
+  it('restores cursor position when compositionend cancels with empty data and selection jumps spuriously', () => {
+    const editor = createBoxEditor(`
+      <div data-type="box-block"><p>第一段内容</p></div>
+      <div data-type="box-block"><p>第二段内容</p></div>
+    `)
+
+    try {
+      let secondStartPos = -1
+      editor.state.doc.descendants((node, pos) => {
+        if (node.isText && node.text === '第二段内容') {
+          secondStartPos = pos + 2
+          return false
+        }
+        return true
+      })
+      expect(secondStartPos).toBeGreaterThan(0)
+
+      editor.commands.setTextSelection(secondStartPos)
+      const expectedBeforePos = editor.state.selection.from
+
+      dispatchComposition(editor.view.dom, 'compositionstart', '')
+      // Simulate temporary pinyin insertion & deletion back to original doc size
+      editor.view.dispatch(editor.state.tr.insertText('ni', expectedBeforePos))
+      editor.view.dispatch(editor.state.tr.delete(expectedBeforePos, expectedBeforePos + 2))
+      dispatchComposition(editor.view.dom, 'compositionend', '')
+
+      // Simulate Chrome/ProseMirror spurious selection jump to start of box 1
+      editor.view.dispatch(
+        editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 2))
+      )
+
+      expect(editor.state.selection.from).toBe(expectedBeforePos)
+      expect(editor.state.selection.to).toBe(expectedBeforePos)
+    } finally {
+      editor.destroy()
+    }
+  })
+
+  it('does not trigger mergePrevBoxBackward on Backspace immediately after compositionend', () => {
+    const editor = new Editor({
+      extensions: [
+        BoxTimelineDocument,
+        BoxBlock,
+        DateDivider,
+        StarterKit.configure({ document: false }),
+      ],
+      content: `
+        <div data-type="box-block"><p>第一盒</p></div>
+        <div data-type="date-divider" data-level="day" data-date="2026-12-18"></div>
+        <div data-type="box-block"><p>第二盒</p></div>
+      `,
+    })
+
+    try {
+      let secondStartPos = -1
+      editor.state.doc.descendants((node, pos) => {
+        if (node.isText && node.text === '第二盒') {
+          secondStartPos = pos
+          return false
+        }
+        return true
+      })
+      editor.commands.setTextSelection(secondStartPos)
+
+      dispatchComposition(editor.view.dom, 'compositionstart', '')
+      dispatchComposition(editor.view.dom, 'compositionend', '')
+
+      editor.view.someProp('handleKeyDown', (fn) =>
+        fn(
+          editor.view,
+          new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true })
+        )
+      )
+
+      // Within the post-compositionend guard window, boxes must NOT merge
+      let boxCount = 0
+      editor.state.doc.forEach((n) => {
+        if (n.type.name === 'boxBlock') boxCount += 1
+      })
+      expect(boxCount).toBe(2)
+      expect(editor.state.doc.textContent).toContain('第一盒')
+      expect(editor.state.doc.textContent).toContain('第二盒')
+    } finally {
+      editor.destroy()
+    }
+  })
+
+  it('does not pull cursor back when compositionend commits text or user clicks/presses a real key', () => {
+    const editor = createBoxEditor(`
+      <div data-type="box-block"><p>第一段内容</p></div>
+      <div data-type="box-block"><p>第二段内容</p></div>
+    `)
+
+    try {
+      let secondStartPos = -1
+      editor.state.doc.descendants((node, pos) => {
+        if (node.isText && node.text === '第二段内容') {
+          secondStartPos = pos + 2
+          return false
+        }
+        return true
+      })
+      editor.commands.setTextSelection(secondStartPos)
+
+      // Case 1: real Chinese text committed -> compositionend has non-empty data
+      dispatchComposition(editor.view.dom, 'compositionstart', '')
+      editor.view.dispatch(editor.state.tr.insertText('你好', secondStartPos))
+      dispatchComposition(editor.view.dom, 'compositionend', '你好')
+
+      editor.view.dispatch(
+        editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 2))
+      )
+      expect(editor.state.selection.from).toBe(2)
+
+      // Case 2: cancelled compositionend followed by pointerdown clears pending restore
+      editor.commands.setTextSelection(secondStartPos)
+      dispatchComposition(editor.view.dom, 'compositionstart', '')
+      dispatchComposition(editor.view.dom, 'compositionend', '')
+      editor.view.dom.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+      editor.view.dispatch(
+        editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 2))
+      )
+      expect(editor.state.selection.from).toBe(2)
+
+      // Case 3: cancelled compositionend followed by non-IME keydown clears pending restore
+      editor.commands.setTextSelection(secondStartPos)
+      dispatchComposition(editor.view.dom, 'compositionstart', '')
+      dispatchComposition(editor.view.dom, 'compositionend', '')
+      editor.view.dom.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })
+      )
+      editor.view.dispatch(
+        editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 2))
+      )
+      expect(editor.state.selection.from).toBe(2)
+    } finally {
+      editor.destroy()
+    }
+  })
+
+  it('skips BlockMetadata updatedAt mutation while editor.view.composing is true and updates once composing ends', () => {
+    const oldTs = Date.now() - 10_000
+    const editor = new Editor({
+      extensions: [
+        BoxDocument,
+        BoxBlock,
+        BlockMetadata.configure({ types: ['boxBlock'] }),
+        StarterKit.configure({ document: false }),
+      ],
+      content: `<div data-type="box-block" data-block-id="b_ime_meta" data-created-at="${oldTs}" data-updated-at="${oldTs}"><p>初始文本</p></div>`,
+    })
+
+    try {
+      const boxView = editor.view as unknown as { input: { composing: boolean } }
+      boxView.input.composing = true
+
+      editor.view.dispatch(editor.state.tr.insertText('a', 2))
+      expect(editor.state.doc.child(0).attrs.updatedAt).toBe(oldTs)
+
+      boxView.input.composing = false
+      editor.view.dispatch(editor.state.tr.insertText('b', 3))
+      expect(editor.state.doc.child(0).attrs.updatedAt).toBeGreaterThan(oldTs)
+    } finally {
+      editor.destroy()
+    }
+  })
+
+  it('recovers DOM focus and caret when cancelled compositionend blurs view.dom and clears native selection', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const editor = new Editor({
+      element: host,
+      extensions: [
+        BoxDocument,
+        BoxBlock,
+        StarterKit.configure({ document: false }),
+      ],
+      content: `<div data-type="box-block"><p>第一段内容</p></div>`,
+    })
+
+    const hasFocusSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+
+    try {
+      let targetPos = -1
+      editor.state.doc.descendants((node, pos) => {
+        if (node.isText && node.text === '第一段内容') {
+          targetPos = pos + 2
+          return false
+        }
+        return true
+      })
+      expect(targetPos).toBeGreaterThan(0)
+
+      editor.view.dom.focus()
+      editor.commands.setTextSelection(targetPos)
+      expect(document.activeElement).toBe(editor.view.dom)
+
+      dispatchComposition(editor.view.dom, 'compositionstart', '')
+      editor.view.dispatch(editor.state.tr.insertText('ni', targetPos))
+      editor.view.dispatch(editor.state.tr.delete(targetPos, targetPos + 2))
+      dispatchComposition(editor.view.dom, 'compositionend', '')
+
+      // Simulate Chrome losing native DOM focus & clearing Selection after Backspace cancels IME
+      window.getSelection()?.removeAllRanges()
+      editor.view.dom.blur()
+      expect(document.activeElement).not.toBe(editor.view.dom)
+
+      await new Promise((resolve) => setTimeout(resolve, 60))
+
+      expect(document.activeElement).toBe(editor.view.dom)
+      const sel = window.getSelection()
+      expect(sel?.rangeCount).toBe(1)
+      expect(sel?.focusNode && editor.view.dom.contains(sel.focusNode)).toBe(true)
+    } finally {
+      hasFocusSpy.mockRestore()
+      editor.destroy()
+      host.remove()
+    }
+  })
+
+  it('does not steal focus back when user deliberately clicks an external input during IME composition', async () => {
+    const host = document.createElement('div')
+    const externalInput = document.createElement('input')
+    document.body.appendChild(host)
+    document.body.appendChild(externalInput)
+
+    const editor = new Editor({
+      element: host,
+      extensions: [
+        BoxDocument,
+        BoxBlock,
+        StarterKit.configure({ document: false }),
+      ],
+      content: `<div data-type="box-block"><p>正文内容</p></div>`,
+    })
+
+    try {
+      editor.view.dom.focus()
+      editor.commands.setTextSelection(2)
+      dispatchComposition(editor.view.dom, 'compositionstart', '')
+
+      window.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+      externalInput.focus()
+      dispatchComposition(editor.view.dom, 'compositionend', '')
+
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      expect(document.activeElement).toBe(externalInput)
+    } finally {
+      editor.destroy()
+      host.remove()
+      externalInput.remove()
     }
   })
 })

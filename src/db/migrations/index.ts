@@ -12,7 +12,7 @@ export interface MigrationSqliteHandle {
   export?(): Uint8Array
 }
 
-export const LATEST_SCHEMA_VERSION = 1
+export const LATEST_SCHEMA_VERSION = 2
 export const DEFAULT_STORAGE_ROOT_ID = 'root_local_managed'
 
 export type BeforeMigrateCallback = (
@@ -501,6 +501,41 @@ function migrateV0ToV1(db: MigrationSqliteHandle): void {
 }
 
 /**
+ * Migrates a v1 database to v2 by adding soft-delete support (`blocks.deleted_at`)
+ * and the `document_snapshots` history table.
+ */
+function migrateV1ToV2(db: MigrationSqliteHandle): void {
+  ensureColumn(db, 'blocks', 'deleted_at', 'INTEGER')
+  db.run(`
+    CREATE INDEX IF NOT EXISTS idx_blocks_deleted ON blocks(document_id, deleted_at);
+
+    CREATE TABLE IF NOT EXISTS document_snapshots (
+      id TEXT PRIMARY KEY,
+      document_id TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      trigger TEXT NOT NULL,
+      label TEXT,
+      summary TEXT NOT NULL DEFAULT '',
+      stats_json TEXT NOT NULL DEFAULT '{}',
+      snapshot_json TEXT NOT NULL,
+      content_hash TEXT NOT NULL,
+      FOREIGN KEY(document_id) REFERENCES documents(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_doc_snapshots_doc_time
+      ON document_snapshots(document_id, created_at DESC);
+  `)
+
+  // Clean up any pre-existing orphan join rows in block_assets before FK verification
+  if (tableExists(db, 'block_assets')) {
+    db.run(`DELETE FROM block_assets WHERE block_id NOT IN (SELECT id FROM blocks);`)
+    if (tableExists(db, 'assets')) {
+      db.run(`DELETE FROM block_assets WHERE asset_id NOT IN (SELECT id FROM assets);`)
+    }
+  }
+}
+
+/**
  * Runs PRAGMA user_version-based schema initialization or lossless sequential migrations.
  */
 export async function runDatabaseMigrations(
@@ -566,6 +601,9 @@ export async function runDatabaseMigrations(
   try {
     if (currentVersion < 1) {
       migrateV0ToV1(db)
+    }
+    if (currentVersion < 2) {
+      migrateV1ToV2(db)
     }
 
     verifyForeignKeys(db)

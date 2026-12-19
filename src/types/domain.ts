@@ -89,6 +89,90 @@ export interface Block {
   sort_order: string
   created_at: number
   updated_at: number
+  deleted_at?: number | null
+}
+
+export interface TrashedBlockGroup {
+  rootBlock: Block
+  descendantCount: number
+  documentTitle: string | null
+  documentDeletedAt: number | null
+  tagIds: string[]
+}
+
+export type RestoreBlockResult =
+  | {
+      status: 'restored'
+      restoredIds: string[]
+      documentId: string
+      documentTitle: string | null
+      fallbackToEnd: boolean
+    }
+  | {
+      status: 'parent_doc_trashed'
+      documentId: string
+      documentTitle: string | null
+    }
+  | {
+      status: 'parent_doc_missing'
+    }
+  | {
+      status: 'not_found'
+    }
+
+export type SnapshotTrigger = 'auto' | 'major_change' | 'manual' | 'before_restore'
+
+export interface SnapshotStats {
+  added: number
+  deleted: number
+  modified: number
+  unchanged: number
+  blockCount: number
+}
+
+export interface SnapshotEntityTagRow {
+  entity_type: EntityType
+  entity_id: string
+  tag_id: string
+  instance_id: string
+  preset_id: string | null
+  created_at: number
+}
+
+export interface SnapshotEntityTagValueRow {
+  entity_type: EntityType
+  entity_id: string
+  tag_id: string
+  instance_id: string
+  property_id: string
+  val_json: string
+  val_num_min: number | null
+  val_num_max: number | null
+}
+
+export interface DocumentSnapshotPayload {
+  version: 1
+  documentId: string
+  title: string
+  blocks: Block[]
+  entityTags: SnapshotEntityTagRow[]
+  entityTagValues: SnapshotEntityTagValueRow[]
+  blockAssets: BlockAsset[]
+}
+
+export interface DocumentSnapshotMeta {
+  id: string
+  document_id: string
+  created_at: number
+  trigger: SnapshotTrigger
+  label: string | null
+  summary: string
+  stats: SnapshotStats
+  content_hash: string
+}
+
+export interface DocumentSnapshotRecord extends DocumentSnapshotMeta {
+  payload: DocumentSnapshotPayload
 }
 
 export interface Tag {

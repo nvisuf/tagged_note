@@ -1,32 +1,23 @@
-import { useEffect, useState } from 'react'
-import { FileText, Plus } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { X } from 'lucide-react'
 import { Button } from './components/ui/button'
 import { ContextMenuProvider } from './components/ui/context-menu'
 import { Sidebar } from './components/layout/Sidebar'
-import { Header } from './components/layout/Header'
-import { TagManagerView } from './views/TagManagerView'
-import { QuerySearchView } from './views/QuerySearchView'
-import { TrashView } from './views/TrashView'
-import { HomeView } from './views/HomeView'
-import { TiptapEditorView } from './views/TiptapEditorView'
-import { GalleryView } from './views/GalleryView'
-import { CalendarView } from './views/calendar_view/CalendarView'
-import { DatabaseView } from './views/DatabaseView'
-import { TestView } from './views/test_editor/TestView'
+import { WorkspaceLayout } from './components/layout/WorkspaceLayout'
 import { useAppStore } from './store/useAppStore'
+import { getActiveTab } from './store/workspace-layout'
 import { getDatabaseService, type AppRepositories } from './db/database-service'
 
 export default function App() {
   const {
-    activeView,
-    setActiveView,
     activeDocumentId,
     setActiveDocumentId,
-    documents,
     setDocuments,
     setFolders,
     setTags,
     theme,
+    workspaceNotice,
+    clearWorkspaceNotice,
   } = useAppStore()
 
   const [isLoading, setIsLoading] = useState(true)
@@ -34,7 +25,47 @@ export default function App() {
   const [isSaving] = useState(false)
   const [repos, setRepos] = useState<AppRepositories | null>(null)
   const [entityTagVersion, setEntityTagVersion] = useState(0)
+  const [editorReloadKey, setEditorReloadKey] = useState(0)
   const [missingAssetsCount, setMissingAssetsCount] = useState(0)
+  const titleUpdateSeqRef = useRef(0)
+
+  // Auto-dismiss workspace notice toast
+  useEffect(() => {
+    if (!workspaceNotice) return
+    const timer = window.setTimeout(() => clearWorkspaceNotice(), 3200)
+    return () => window.clearTimeout(timer)
+  }, [workspaceNotice, clearWorkspaceNotice])
+
+  // Global Alt+Left / Alt+Right and Mouse Back/Forward side-button navigation
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault()
+        useAppStore.getState().navigateBack()
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault()
+        useAppStore.getState().navigateForward()
+      }
+    }
+
+    const handleMouseUp = (e: MouseEvent) => {
+      if (e.button === 3) {
+        e.preventDefault()
+        useAppStore.getState().navigateBack()
+      } else if (e.button === 4) {
+        e.preventDefault()
+        useAppStore.getState().navigateForward()
+      }
+    }
+
+    window.addEventListener('keydown', handleKeyDown)
+    window.addEventListener('mouseup', handleMouseUp)
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown)
+      window.removeEventListener('mouseup', handleMouseUp)
+    }
+  }, [])
 
   // Initialize DB singleton and seed default document if empty
   useEffect(() => {
@@ -57,10 +88,18 @@ export default function App() {
         setFolders(folders)
         setTags(tags)
         setMissingAssetsCount(missingCount)
-        const currentActiveId = useAppStore.getState().activeDocumentId
+        const storeState = useAppStore.getState()
+        const currentActiveId = storeState.activeDocumentId
         const hasValidActiveDoc = currentActiveId !== null && docs.some((d) => d.id === currentActiveId)
         if (!hasValidActiveDoc) {
-          useAppStore.setState({ activeDocumentId: docs.length > 0 ? docs[0].id : null })
+          const fallbackDocId = docs.length > 0 ? docs[0].id : null
+          const activePane = storeState.panes[storeState.activePaneId]
+          const activeTab = getActiveTab(activePane)
+          if (activePane && activeTab && activeTab.view === 'editor') {
+            storeState.updateTabState(activePane.id, activeTab.id, { documentId: fallbackDocId })
+          } else {
+            useAppStore.setState({ activeDocumentId: fallbackDocId })
+          }
         }
 
         unsubscribeEvents = services.subscribeEvents(async (ev) => {
@@ -216,6 +255,23 @@ export default function App() {
     setEntityTagVersion((v) => v + 1)
   }
 
+  const handleMoveAssetsToFolder = async (assetIds: string[], targetFolderId: string) => {
+    if (!repos || assetIds.length === 0) return
+    try {
+      for (const assetId of assetIds) {
+        await repos.fileSync.moveAsset(assetId, targetFolderId)
+      }
+      const [latestFolders, latestMissing] = await Promise.all([
+        repos.folderRepo.listFolders(),
+        repos.assetRepo.countMissingAssets(),
+      ])
+      setFolders(latestFolders)
+      setMissingAssetsCount(latestMissing)
+    } catch (err: any) {
+      window.alert(err?.message || '移动素材文件失败')
+    }
+  }
+
   const handleMoveFolder = async (folderId: string, newParentId: string | null) => {
     if (!repos) return
     try {
@@ -232,19 +288,27 @@ export default function App() {
     if (!repos) return
     await repos.docRepo.trashDocument(id)
     const remaining = await repos.docRepo.listDocuments()
+    useAppStore.getState().removeDocument(id)
     setDocuments(remaining)
-    if (activeDocumentId === id) {
-      setActiveDocumentId(remaining.length > 0 ? remaining[0].id : null)
+    if (useAppStore.getState().activeDocumentId === id && remaining.length > 0) {
+      setActiveDocumentId(remaining[0].id)
     }
   }
 
-  const handleTitleChange = async (newTitle: string) => {
-    if (!repos || !activeDocumentId) return
-    await repos.docRepo.updateDocument(activeDocumentId, { title: newTitle })
-    setDocuments(await repos.docRepo.listDocuments())
+  const handleTitleChange = async (targetDocId: string, newTitle: string) => {
+    if (!repos || !targetDocId) return
+    const seq = ++titleUpdateSeqRef.current
+    setDocuments(
+      useAppStore.getState().documents.map((d) =>
+        d.id === targetDocId ? { ...d, title: newTitle } : d
+      )
+    )
+    await repos.docRepo.updateDocument(targetDocId, { title: newTitle })
+    const latestDocs = await repos.docRepo.listDocuments()
+    if (seq === titleUpdateSeqRef.current) {
+      setDocuments(latestDocs)
+    }
   }
-
-  const activeDoc = documents.find((d) => d.id === activeDocumentId)
 
   if (isLoading) {
     return (
@@ -278,6 +342,7 @@ export default function App() {
         onDeleteFolder={handleDeleteFolder}
         onMoveDocumentToFolder={handleMoveDocumentToFolder}
         onMoveFolder={handleMoveFolder}
+        onMoveAssetsToFolder={handleMoveAssetsToFolder}
         onRevealFolder={handleRevealFolder}
         onBindStorageRoot={handleBindStorageRootFromSidebar}
         onScanAllRoots={handleScanAllRootsFromSidebar}
@@ -288,162 +353,70 @@ export default function App() {
         onEntityTagsChanged={() => setEntityTagVersion((v) => v + 1)}
       />
 
-      {/* Main Workspace */}
-      <div className="flex-1 flex flex-col h-screen overflow-hidden">
-        <Header onTitleChange={handleTitleChange} isSaving={isSaving} />
+      {/* Main Multi-Pane Tabbed Workspace */}
+      <WorkspaceLayout
+        repos={repos}
+        entityTagVersion={entityTagVersion}
+        editorReloadKey={editorReloadKey}
+        isSaving={isSaving}
+        onCreateDocument={handleCreateDocument}
+        onTitleChange={handleTitleChange}
+        onDocumentsChanged={async () => {
+          if (!repos) return
+          setDocuments(await repos.docRepo.listDocuments())
+        }}
+        onFoldersChanged={async () => {
+          if (!repos) return
+          const [latestFolders, latestMissing] = await Promise.all([
+            repos.folderRepo.listFolders(),
+            repos.assetRepo.countMissingAssets(),
+          ])
+          setFolders(latestFolders)
+          setMissingAssetsCount(latestMissing)
+        }}
+        onTagsChanged={async () => {
+          if (!repos) return
+          setTags(await repos.tagRepo.listTags())
+        }}
+        onDocumentRestored={async (docId) => {
+          if (!repos) return
+          const updatedDocs = await repos.docRepo.listDocuments()
+          setDocuments(updatedDocs)
+          setActiveDocumentId(docId)
+        }}
+        onBlockRestored={async (result) => {
+          if (result.documentId === activeDocumentId) {
+            setEditorReloadKey((k) => k + 1)
+          }
+          if (!repos) return
+          const updatedDocs = await repos.docRepo.listDocuments()
+          setDocuments(updatedDocs)
+        }}
+        onTrashCleared={async () => {
+          if (!repos) return
+          setDocuments(await repos.docRepo.listDocuments())
+          setFolders(await repos.folderRepo.listFolders())
+          setTags(await repos.tagRepo.listTags())
+        }}
+      />
 
-        <main className="flex-1 overflow-y-auto">
-          {activeView === 'home' && (
-            <div data-testid="view-home" className="max-w-[86rem] mx-auto py-8 px-6">
-              <HomeView onNavigate={(view) => setActiveView(view)} />
-            </div>
-          )}
-
-          {activeView === 'calendar' && (
-            <div data-testid="view-calendar" className="max-w-[86rem] mx-auto py-8 px-6">
-              <CalendarView />
-            </div>
-          )}
-
-          {activeView === 'tiptap' && (
-            <div data-testid="view-tiptap" className="max-w-[86rem] mx-auto py-8 px-6">
-              <TiptapEditorView
-                documentId={activeDocumentId || (documents[0]?.id ?? 'doc_default')}
-                documentTitle={activeDoc?.title || (documents[0]?.title ?? 'TipTap 编辑器测试')}
-                docRepo={repos?.docRepo}
-                folderRepo={repos?.folderRepo}
-                assetRepo={repos?.assetRepo}
-                blockRepo={repos?.blockRepo}
-                tagRepo={repos?.tagRepo}
-                tagSchemaCache={repos?.tagSchemaCache}
-                externalTagVersion={entityTagVersion}
-                onNavigateToDocument={(id) => setActiveDocumentId(id)}
-                onTagClick={(tagId) => {
-                  useAppStore.getState().setSelectedTagId(tagId)
-                  setActiveView('tags')
-                }}
-              />
-            </div>
-          )}
-
-          {activeView === 'gallery' && (
-            <div data-testid="view-gallery" className="max-w-[86rem] mx-auto py-8 px-6">
-              <GalleryView />
-            </div>
-          )}
-
-          {activeView === 'database' && (
-            <div data-testid="view-database" className="max-w-[86rem] mx-auto py-8 px-6">
-              <DatabaseView
-                repos={repos}
-                onFoldersChanged={async () => {
-                  if (!repos) return
-                  const [latestFolders, latestMissing] = await Promise.all([
-                    repos.folderRepo.listFolders(),
-                    repos.assetRepo.countMissingAssets(),
-                  ])
-                  setFolders(latestFolders)
-                  setMissingAssetsCount(latestMissing)
-                }}
-              />
-            </div>
-          )}
-
-          {activeView === 'test' && (
-            <div data-testid="view-test" className="max-w-[86rem] mx-auto py-8 px-6">
-              <TestView />
-            </div>
-          )}
-
-          {activeView === 'editor' && activeDocumentId && repos && (
-            <div data-testid="view-editor" className="max-w-[86rem] mx-auto py-8 px-6">
-              <TiptapEditorView
-                key={activeDocumentId}
-                documentId={activeDocumentId}
-                documentTitle={activeDoc?.title}
-                docRepo={repos.docRepo}
-                folderRepo={repos.folderRepo}
-                assetRepo={repos.assetRepo}
-                blockRepo={repos.blockRepo}
-                tagRepo={repos.tagRepo}
-                tagSchemaCache={repos.tagSchemaCache}
-                externalTagVersion={entityTagVersion}
-                onNavigateToDocument={(id) => setActiveDocumentId(id)}
-                onTagClick={(tagId) => {
-                  useAppStore.getState().setSelectedTagId(tagId)
-                  setActiveView('tags')
-                }}
-              />
-            </div>
-          )}
-
-          {activeView === 'editor' && !activeDocumentId && (
-            <div className="flex flex-col items-center justify-center h-full text-muted-foreground p-8 text-center space-y-3">
-              <FileText className="w-10 h-10 opacity-30" />
-              <p className="text-sm font-medium">暂无打开的文档</p>
-              <p className="text-xs text-muted-foreground/80">可在左侧新建文档，或在回收站中恢复已删除的文档</p>
-              <Button size="sm" onClick={() => handleCreateDocument(null)} className="gap-1.5 text-xs">
-                <Plus className="w-3.5 h-3.5" />
-                新建文档
-              </Button>
-            </div>
-          )}
-
-          {activeView === 'tags' && repos && (
-            <div data-testid="view-tags" className="max-w-[86rem] mx-auto py-8 px-6">
-              <TagManagerView
-                tagRepo={repos.tagRepo}
-                tagSchemaCache={repos.tagSchemaCache}
-                onSelectTagForQuery={() => setActiveView('search')}
-              />
-            </div>
-          )}
-
-          {activeView === 'search' && repos && (
-            <div data-testid="view-search" className="max-w-[86rem] mx-auto py-8 px-6">
-              <QuerySearchView
-                queryRepo={repos.queryRepo}
-                tagRepo={repos.tagRepo}
-                tagSchemaCache={repos.tagSchemaCache}
-                onNavigateToDocument={(docId) => setActiveDocumentId(docId)}
-              />
-            </div>
-          )}
-
-          {activeView === 'trash' && repos && (
-            <div data-testid="view-trash" className="max-w-[86rem] mx-auto py-8 px-6">
-              <TrashView
-                docRepo={repos.docRepo}
-                tagRepo={repos.tagRepo}
-                folderRepo={repos.folderRepo}
-                assetRepo={repos.assetRepo}
-                fileSync={repos.fileSync}
-                onDocumentRestored={async (docId) => {
-                  const updatedDocs = await repos.docRepo.listDocuments()
-                  setDocuments(updatedDocs)
-                  setActiveDocumentId(docId)
-                }}
-                onFolderRestored={async () => {
-                  setFolders(await repos.folderRepo.listFolders())
-                  setMissingAssetsCount(await repos.assetRepo.countMissingAssets())
-                }}
-                onAssetRestored={async () => {
-                  setFolders(await repos.folderRepo.listFolders())
-                  setMissingAssetsCount(await repos.assetRepo.countMissingAssets())
-                }}
-                onTagRestored={async () => {
-                  setTags(await repos.tagRepo.listTags())
-                }}
-                onTrashCleared={async () => {
-                  setDocuments(await repos.docRepo.listDocuments())
-                  setFolders(await repos.folderRepo.listFolders())
-                  setTags(await repos.tagRepo.listTags())
-                }}
-              />
-            </div>
-          )}
-        </main>
-      </div>
+      {workspaceNotice && (
+        <div
+          role="status"
+          data-testid="workspace-notice"
+          className="fixed bottom-4 right-4 z-50 flex items-center gap-2 px-3 py-2 rounded-lg bg-popover border border-border shadow-lg text-xs text-popover-foreground animate-in fade-in slide-in-from-bottom-2 duration-150"
+        >
+          <span>{workspaceNotice}</span>
+          <button
+            type="button"
+            onClick={clearWorkspaceNotice}
+            className="text-muted-foreground hover:text-foreground"
+            aria-label="关闭提示"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
     </div>
     </ContextMenuProvider>
   )

@@ -1,13 +1,13 @@
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { TiptapEditorView } from './TiptapEditorView'
-import { useAppStore } from '../store/useAppStore'
-import { createSqliteAdapter, type DatabaseAdapter } from '../db/sqlite-adapter'
-import { DocumentRepository } from '../db/repositories/document-repo'
-import { BlockRepository } from '../db/repositories/block-repo'
-import { TagRepository } from '../db/repositories/tag-repo'
-import { FolderRepository } from '../db/repositories/folder-repo'
-import { TagSchemaCache } from '../services/tag-schema-cache'
+import { useAppStore } from '../../store/useAppStore'
+import { createSqliteAdapter, type DatabaseAdapter } from '../../db/sqlite-adapter'
+import { DocumentRepository } from '../../db/repositories/document-repo'
+import { BlockRepository } from '../../db/repositories/block-repo'
+import { TagRepository } from '../../db/repositories/tag-repo'
+import { FolderRepository } from '../../db/repositories/folder-repo'
+import { TagSchemaCache } from '../../services/tag-schema-cache'
 
 describe('TiptapEditorView Component Integration', () => {
   let db: DatabaseAdapter
@@ -1011,5 +1011,33 @@ describe('TiptapEditorView Component Integration', () => {
       })
       ;(globalThis as any).ClipboardItem = originalClipboardItem
     }
+  })
+
+  it('does not commit intermediate pinyin during Chinese IME composition in the document title input', async () => {
+    const onTitleChange = vi.fn()
+    render(
+      <TiptapEditorView
+        documentId="doc_1"
+        documentTitle="初始标题"
+        onTitleChange={onTitleChange}
+        blockRepo={blockRepo}
+        tagRepo={tagRepo}
+      />
+    )
+
+    const titleInput = screen.getByTestId('editor-document-title-input') as HTMLInputElement
+    expect(titleInput.value).toBe('初始标题')
+
+    fireEvent.compositionStart(titleInput)
+    fireEvent.change(titleInput, { target: { value: '初始标题nihao' } })
+    expect(titleInput.value).toBe('初始标题nihao')
+    expect(onTitleChange).not.toHaveBeenCalled()
+
+    fireEvent.change(titleInput, { target: { value: '初始标题你好' } })
+    fireEvent.compositionEnd(titleInput, { currentTarget: { value: '初始标题你好' } })
+
+    expect(titleInput.value).toBe('初始标题你好')
+    expect(onTitleChange).toHaveBeenCalledTimes(1)
+    expect(onTitleChange).toHaveBeenCalledWith('初始标题你好')
   })
 })

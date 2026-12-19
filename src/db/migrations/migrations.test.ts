@@ -175,9 +175,9 @@ describe('Database Schema v0 -> v1 Migrations & Triggers', () => {
     expect(onBeforeMigrate.mock.calls[0][2]).toBe(LATEST_SCHEMA_VERSION)
     expect(latestPersisted).not.toBeNull()
 
-    // 2. user_version bumped to 1 and legacy tables dropped
+    // 2. user_version bumped to LATEST_SCHEMA_VERSION (2) and legacy tables dropped
     const versionRow = db.queryOne<{ user_version: number }>('PRAGMA user_version;')
-    expect(versionRow?.user_version).toBe(1)
+    expect(versionRow?.user_version).toBe(LATEST_SCHEMA_VERSION)
     expect(
       db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('block_tags', 'block_tag_values')")
     ).toEqual([])
@@ -342,5 +342,148 @@ describe('Database Schema v0 -> v1 Migrations & Triggers', () => {
     assetRepo.deleteAsset(asset.id)
     expect(db.query('SELECT * FROM entity_tags WHERE entity_id = ?', [asset.id])).toEqual([])
     expect(db.query('SELECT * FROM entity_tag_values WHERE entity_id = ?', [asset.id])).toEqual([])
+  })
+
+  it('losslessly migrates a populated v1 database to v2 (blocks.deleted_at + document_snapshots)', async () => {
+    const SQL = await initSqlJs()
+    const rawDb = new SQL.Database()
+
+    rawDb.run(`
+      PRAGMA user_version = 1;
+      CREATE TABLE storage_roots (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        root_type TEXT NOT NULL DEFAULT 'local',
+        volume_marker TEXT NOT NULL,
+        last_mount_path TEXT,
+        is_online INTEGER NOT NULL DEFAULT 1,
+        last_seen_at INTEGER NOT NULL
+      );
+      CREATE TABLE folders (
+        id TEXT PRIMARY KEY,
+        parent_id TEXT,
+        root_id TEXT,
+        relative_path TEXT,
+        fs_file_id TEXT,
+        name TEXT NOT NULL,
+        icon TEXT,
+        color TEXT,
+        sort_order TEXT NOT NULL DEFAULT 'a0',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        deleted_at INTEGER
+      );
+      CREATE TABLE documents (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        folder_id TEXT,
+        sort_order TEXT NOT NULL DEFAULT 'a0',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        deleted_at INTEGER
+      );
+      CREATE TABLE blocks (
+        id TEXT PRIMARY KEY,
+        document_id TEXT NOT NULL,
+        parent_block_id TEXT,
+        type TEXT NOT NULL DEFAULT 'paragraph',
+        content_json TEXT NOT NULL,
+        content_text TEXT NOT NULL,
+        sort_order TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        FOREIGN KEY(document_id) REFERENCES documents(id) ON DELETE CASCADE
+      );
+      CREATE TABLE tags (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        icon TEXT,
+        color TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        deleted_at INTEGER,
+        aliases TEXT
+      );
+      CREATE TABLE entity_tags (
+        entity_type TEXT NOT NULL,
+        entity_id TEXT NOT NULL,
+        tag_id TEXT NOT NULL,
+        instance_id TEXT NOT NULL DEFAULT '',
+        preset_id TEXT,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (entity_type, entity_id, tag_id, instance_id)
+      );
+      CREATE TABLE entity_tag_values (
+        entity_type TEXT NOT NULL,
+        entity_id TEXT NOT NULL,
+        tag_id TEXT NOT NULL,
+        instance_id TEXT NOT NULL DEFAULT '',
+        property_id TEXT NOT NULL,
+        val_json TEXT NOT NULL,
+        val_num_min REAL,
+        val_num_max REAL,
+        PRIMARY KEY (entity_type, entity_id, tag_id, instance_id, property_id)
+      );
+      CREATE TABLE assets (
+        id TEXT PRIMARY KEY,
+        root_id TEXT NOT NULL,
+        relative_path TEXT NOT NULL,
+        original_name TEXT NOT NULL,
+        ext TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        asset_kind TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE block_assets (
+        block_id TEXT NOT NULL,
+        asset_id TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'inline',
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (block_id, asset_id, role),
+        FOREIGN KEY(block_id) REFERENCES blocks(id) ON DELETE CASCADE,
+        FOREIGN KEY(asset_id) REFERENCES assets(id) ON DELETE CASCADE
+      );
+      INSERT INTO documents VALUES ('d_v1', 'V1 Doc', NULL, 'a0', 100, 100, NULL);
+      INSERT INTO blocks VALUES ('b_v1', 'd_v1', NULL, 'boxBlock', '{"type":"boxBlock","content":[{"type":"paragraph"}]}', 'hello v1', 'a0', 100, 100);
+      INSERT INTO tags VALUES ('t_v1', 'TagV1', NULL, NULL, 100, 100, NULL, NULL);
+      INSERT INTO entity_tags VALUES ('block', 'b_v1', 't_v1', '', NULL, 100);
+      INSERT INTO assets VALUES ('a_v1', 'root_local_managed', 'assets/a.png', 'a.png', 'png', 'image/png', 'image', 100, 100);
+      INSERT INTO block_assets VALUES ('b_v1', 'a_v1', 'inline', 100);
+      INSERT INTO block_assets VALUES ('b_missing', 'a_v1', 'inline', 100);
+    `)
+    const v1Bytes = rawDb.export()
+    rawDb.close()
+
+    const onBeforeMigrate = vi.fn()
+    const db = await createSqliteAdapter({ initialData: v1Bytes, onBeforeMigrate })
+
+    expect(onBeforeMigrate).toHaveBeenCalledTimes(1)
+    expect(onBeforeMigrate.mock.calls[0][1]).toBe(1)
+    expect(onBeforeMigrate.mock.calls[0][2]).toBe(2)
+
+    const versionRow = db.queryOne<{ user_version: number }>('PRAGMA user_version;')
+    expect(versionRow?.user_version).toBe(2)
+
+    const blockCols = db.query<{ name: string }>('PRAGMA table_info(blocks);')
+    expect(blockCols.some((c) => c.name === 'deleted_at')).toBe(true)
+
+    const snapTable = db.queryOne<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'document_snapshots';"
+    )
+    expect(snapTable?.name).toBe('document_snapshots')
+
+    // Valid block_assets row kept; orphan row cleaned up
+    expect(db.query('SELECT block_id, asset_id FROM block_assets')).toEqual([
+      { block_id: 'b_v1', asset_id: 'a_v1' },
+    ])
+    expect(db.query('PRAGMA foreign_key_check;')).toEqual([])
+
+    const blockRepo = new BlockRepository(db)
+    const tagRepo = new TagRepository(db)
+    const b = blockRepo.getBlock('b_v1')
+    expect(b?.content_text).toBe('hello v1')
+    expect(b?.deleted_at ?? null).toBeNull()
+    expect(tagRepo.getBlockTags('b_v1')).toEqual(['t_v1'])
   })
 })

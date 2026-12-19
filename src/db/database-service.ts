@@ -6,6 +6,8 @@ import type { QueryRepository } from './repositories/query-repo'
 import type { FolderRepository } from './repositories/folder-repo'
 import type { AssetRepository } from './repositories/asset-repo'
 import type { StorageRootRepository } from './repositories/storage-root-repo'
+import type { SnapshotRepository } from './repositories/snapshot-repo'
+import type { BackupService } from '../server/backup-service'
 import type { FileSyncService, SyncChangeEvent } from '../server/file-sync-service'
 import type { TagSchemaCacheReader, TagSchemaSnapshot } from '../services/tag-schema-cache'
 import { RemoteTagSchemaCache } from '../services/remote-tag-schema-cache'
@@ -31,6 +33,11 @@ export type FileSyncClientApi = Pick<
   | 'revealInExplorer'
 >
 
+export type BackupClientApi = Pick<
+  BackupService,
+  'listBackups' | 'getStatus' | 'createBackup' | 'openBackupsFolder'
+>
+
 export type AsyncDocumentRepo = AsyncRepo<DocumentRepository>
 export type AsyncBlockRepo = AsyncRepo<BlockRepository>
 export type AsyncTagRepo = AsyncRepo<TagRepository>
@@ -38,6 +45,8 @@ export type AsyncQueryRepo = AsyncRepo<QueryRepository>
 export type AsyncFolderRepo = AsyncRepo<FolderRepository>
 export type AsyncAssetRepo = AsyncRepo<AssetRepository>
 export type AsyncStorageRootRepo = AsyncRepo<StorageRootRepository>
+export type AsyncSnapshotRepo = AsyncRepo<SnapshotRepository>
+export type AsyncBackupService = AsyncRepo<BackupClientApi>
 export type AsyncFileSyncService = AsyncRepo<FileSyncClientApi>
 
 export interface AppRepositories {
@@ -49,6 +58,8 @@ export interface AppRepositories {
   folderRepo: AsyncFolderRepo
   assetRepo: AsyncAssetRepo
   storageRootRepo: AsyncStorageRootRepo
+  snapshotRepo: AsyncSnapshotRepo
+  backupService: AsyncBackupService
   fileSync: AsyncFileSyncService
   tagSchemaCache: TagSchemaCacheReader & { reload: () => Promise<void> | void }
   subscribeEvents: (listener: (ev: SyncChangeEvent) => void) => () => void
@@ -83,6 +94,7 @@ export async function getDatabaseService(): Promise<AppRepositories> {
         { FolderRepository },
         { AssetRepository },
         { StorageRootRepository },
+        { SnapshotRepository },
         { TagSchemaCache },
         { backfillBlockAssetsInDatabase },
       ] = await Promise.all([
@@ -94,6 +106,7 @@ export async function getDatabaseService(): Promise<AppRepositories> {
         import('./repositories/folder-repo'),
         import('./repositories/asset-repo'),
         import('./repositories/storage-root-repo'),
+        import('./repositories/snapshot-repo'),
         import('../services/tag-schema-cache'),
         import('./backfill-assets'),
       ])
@@ -108,6 +121,7 @@ export async function getDatabaseService(): Promise<AppRepositories> {
       const folderRepoSync = new FolderRepository(adapter)
       const assetRepoSync = new AssetRepository(adapter)
       const storageRootRepoSync = new StorageRootRepository(adapter)
+      const snapshotRepoSync = new SnapshotRepository(adapter)
 
       backfillBlockAssetsInDatabase(adapter, assetRepoSync)
 
@@ -189,6 +203,25 @@ export async function getDatabaseService(): Promise<AppRepositories> {
         revealInExplorer: () => {},
       }
 
+      const fallbackBackup: BackupClientApi = {
+        listBackups: () => [],
+        getStatus: () => ({
+          lastBackupAt: null,
+          autoIntervalMs: 15 * 60 * 1000,
+          backupDir: 'data/backups/auto',
+          count: 0,
+          totalBytes: 0,
+        }),
+        createBackup: () => ({
+          filename: `tagged_note_manual_${Date.now()}.db`,
+          absPath: ':memory:',
+          sizeBytes: 0,
+          createdAt: Date.now(),
+          kind: 'manual',
+        }),
+        openBackupsFolder: () => {},
+      }
+
       return {
         adapter,
         docRepo: wrapSyncRepoAsAsync(docRepoSync),
@@ -198,6 +231,8 @@ export async function getDatabaseService(): Promise<AppRepositories> {
         folderRepo: wrapSyncRepoAsAsync(folderRepoSync),
         assetRepo: wrapSyncRepoAsAsync(assetRepoSync),
         storageRootRepo: wrapSyncRepoAsAsync(storageRootRepoSync),
+        snapshotRepo: wrapSyncRepoAsAsync(snapshotRepoSync),
+        backupService: wrapSyncRepoAsAsync(fallbackBackup),
         fileSync: wrapSyncRepoAsAsync(fallbackSync),
         tagSchemaCache,
         subscribeEvents: () => () => {},
@@ -264,6 +299,8 @@ export async function getDatabaseService(): Promise<AppRepositories> {
       folderRepo: createRpcRepo<FolderRepository>('folderRepo'),
       assetRepo: createRpcRepo<AssetRepository>('assetRepo'),
       storageRootRepo: createRpcRepo<StorageRootRepository>('storageRootRepo'),
+      snapshotRepo: createRpcRepo<SnapshotRepository>('snapshotRepo'),
+      backupService: createRpcRepo<BackupClientApi>('backupService'),
       fileSync: createRpcRepo<FileSyncClientApi>('fileSync'),
       tagSchemaCache,
       subscribeEvents: (listener: (ev: SyncChangeEvent) => void) => {

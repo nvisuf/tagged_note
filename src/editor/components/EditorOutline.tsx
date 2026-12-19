@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { Editor } from '@tiptap/core'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { CalendarDays, Heading as HeadingIcon } from 'lucide-react'
@@ -128,7 +129,17 @@ export const EditorOutline: React.FC<EditorOutlineProps> = ({
   const [isHovered, setIsHovered] = useState(false)
   const [docVersion, setDocVersion] = useState(0)
   const [activeId, setActiveId] = useState<string | null>(null)
+  const [paneBodyEl, setPaneBodyEl] = useState<HTMLElement | null>(null)
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useLayoutEffect(() => {
+    if (!editor || editor.isDestroyed) {
+      setPaneBodyEl(null)
+      return
+    }
+    const found = editor.view?.dom?.closest?.('[data-pane-body]') as HTMLElement | null
+    setPaneBodyEl(found ?? null)
+  }, [editor])
 
   useEffect(() => {
     const bump = () => setDocVersion((v) => v + 1)
@@ -158,9 +169,17 @@ export const EditorOutline: React.FC<EditorOutlineProps> = ({
       return
     }
 
+    const scrollContainer = findScrollContainer(editor.view.dom)
+    const isPaneScroller =
+      scrollContainer &&
+      scrollContainer !== document.documentElement &&
+      scrollContainer !== document.body
+
     const updateActive = () => {
       let bestId: string | null = items[0]?.id ?? null
-      const thresholdY = 180
+      const thresholdY = isPaneScroller
+        ? scrollContainer.getBoundingClientRect().top + 140
+        : 180
 
       for (const item of items) {
         try {
@@ -189,13 +208,7 @@ export const EditorOutline: React.FC<EditorOutlineProps> = ({
     }
 
     updateActive()
-    const scrollContainer = findScrollContainer(editor.view.dom)
-    const target: HTMLElement | Window =
-      scrollContainer &&
-      scrollContainer !== document.documentElement &&
-      scrollContainer !== document.body
-        ? scrollContainer
-        : window
+    const target: HTMLElement | Window = isPaneScroller ? scrollContainer : window
 
     target.addEventListener('scroll', updateActive, { passive: true })
     return () => {
@@ -300,11 +313,16 @@ export const EditorOutline: React.FC<EditorOutlineProps> = ({
     [editor]
   )
 
-  return (
+  const outlineNode = (
     <div
+      data-testid="editor-outline-root"
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
-      className="fixed right-4 top-1/2 -translate-y-1/2 z-40 flex items-center justify-end"
+      className={
+        paneBodyEl
+          ? 'absolute right-3 top-1/2 -translate-y-1/2 z-40 flex items-center justify-end'
+          : 'fixed right-4 top-1/2 -translate-y-1/2 z-40 flex items-center justify-end'
+      }
     >
       {!isHovered ? (
         <div
@@ -339,7 +357,9 @@ export const EditorOutline: React.FC<EditorOutlineProps> = ({
       ) : (
         <div
           data-testid="outline-panel"
-          className="w-64 max-h-[65vh] flex flex-col rounded-xl border border-border bg-popover/95 backdrop-blur shadow-xl p-2.5 animate-in fade-in duration-100"
+          className={`w-64 flex flex-col rounded-xl border border-border bg-popover/95 backdrop-blur shadow-xl p-2.5 animate-in fade-in duration-100 ${
+            paneBodyEl ? 'max-h-[min(65vh,calc(100%-1.5rem))]' : 'max-h-[65vh]'
+          }`}
         >
           <div className="flex items-center justify-between gap-2 pb-2 mb-1.5 border-b border-border/60">
             <span className="text-xs font-semibold text-foreground px-1">目录</span>
@@ -412,4 +432,6 @@ export const EditorOutline: React.FC<EditorOutlineProps> = ({
       )}
     </div>
   )
+
+  return paneBodyEl ? createPortal(outlineNode, paneBodyEl) : outlineNode
 }

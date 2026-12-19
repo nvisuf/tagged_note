@@ -9,6 +9,8 @@ import { QueryRepository } from '../db/repositories/query-repo'
 import { FolderRepository } from '../db/repositories/folder-repo'
 import { AssetRepository } from '../db/repositories/asset-repo'
 import { StorageRootRepository } from '../db/repositories/storage-root-repo'
+import { SnapshotRepository } from '../db/repositories/snapshot-repo'
+import { BackupService } from './backup-service'
 import { TagSchemaCache } from '../services/tag-schema-cache'
 import { backfillBlockAssetsInDatabase } from '../db/backfill-assets'
 
@@ -22,6 +24,8 @@ export interface NodeDbContext {
   folderRepo: FolderRepository
   assetRepo: AssetRepository
   storageRootRepo: StorageRootRepository
+  snapshotRepo: SnapshotRepository
+  backupService: BackupService
   tagSchemaCache: TagSchemaCache
   fileSync: FileSyncService
 }
@@ -64,12 +68,17 @@ export async function createNodeDbContext(
   const folderRepo = new FolderRepository(adapter)
   const assetRepo = new AssetRepository(adapter)
   const storageRootRepo = new StorageRootRepository(adapter)
+  const snapshotRepo = new SnapshotRepository(adapter)
+  const backupService = new BackupService({ adapter, dbPath, backupsDir })
+  const dataDir =
+    dbPath !== ':memory:' ? path.dirname(dbPath) : path.resolve(process.cwd(), 'data')
   const fileSync = new FileSyncService(
     adapter,
     storageRootRepo,
     folderRepo,
     assetRepo,
-    options.osActions
+    options.osActions,
+    dataDir
   )
 
   tagRepo.setOnSchemaChange(() => {
@@ -154,6 +163,13 @@ export async function createNodeDbContext(
     } catch (err) {
       console.error('Initial storage root scan failed:', err)
     }
+    if (dbPath !== ':memory:') {
+      try {
+        backupService.startAutoBackup()
+      } catch (err) {
+        console.error('Failed to start auto-backup service:', err)
+      }
+    }
   }
 
   return {
@@ -166,6 +182,8 @@ export async function createNodeDbContext(
     folderRepo,
     assetRepo,
     storageRootRepo,
+    snapshotRepo,
+    backupService,
     tagSchemaCache,
     fileSync,
   }

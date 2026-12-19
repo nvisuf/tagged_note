@@ -13,6 +13,7 @@ import {
   Moon,
   Sun,
   Trash2,
+  PanelLeft,
   PanelLeftClose,
   Home,
   PenTool,
@@ -28,7 +29,18 @@ import {
   ExternalLink,
   AlertTriangle,
   Layers,
+  Paperclip,
+  Upload,
+  Table2,
+  Columns2,
+  Rows2,
 } from 'lucide-react'
+import { DEFAULT_STORAGE_ROOT_ID } from '../../db/migrations'
+import {
+  cancelCloseSidebarPeek,
+  closeSidebarPeekImmediately,
+  scheduleCloseSidebarPeek,
+} from './sidebar-hover'
 import {
   useAppStore,
   SIDEBAR_DEFAULT_WIDTH,
@@ -54,6 +66,7 @@ interface SidebarProps {
   onDeleteFolder?: (id: string) => void
   onMoveDocumentToFolder?: (docId: string, folderId: string | null) => void
   onMoveFolder?: (folderId: string, newParentId: string | null) => void
+  onMoveAssetsToFolder?: (assetIds: string[], targetFolderId: string) => void | Promise<void>
   onRevealFolder?: (folderId: string) => void
   onBindStorageRoot?: () => void
   onScanAllRoots?: () => void
@@ -67,6 +80,7 @@ interface SidebarProps {
 type DragPayload =
   | { type: 'doc'; id: string; parentFolderId: string | null }
   | { type: 'folder'; id: string; parentFolderId: string | null; rootId?: string | null }
+  | { type: 'asset'; assetIds: string[]; rootId?: string | null }
 
 interface TaggingTargetState {
   type: 'folder' | 'document'
@@ -78,6 +92,7 @@ interface TaggingTargetState {
 
 const POPOVER_WIDTH = 320
 const POPOVER_ESTIMATED_HEIGHT = 220
+const AUTO_EXPAND_HOVER_MS = 450
 
 const NAV_ITEMS: {
   id: ActiveView
@@ -105,6 +120,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onDeleteFolder,
   onMoveDocumentToFolder,
   onMoveFolder,
+  onMoveAssetsToFolder,
   onRevealFolder,
   onBindStorageRoot,
   onScanAllRoots,
@@ -124,6 +140,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     theme,
     toggleTheme,
     isSidebarCollapsed,
+    isSidebarHoverOpen,
+    setSidebarCollapsed,
     toggleSidebar,
     sidebarWidth,
     setSidebarWidth,
@@ -132,9 +150,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
     setSidebarSectionOrder,
     toggleSidebarSection,
     selectedDatabaseFolderId,
+    selectedDatabaseRootId,
     databaseShowMissingOnly,
+    editorImageUploadFolderId,
+    setEditorImageUploadFolderId,
+    setDatabaseEntityScope,
+    setDatabaseViewMode,
     selectDatabaseFolder,
     setDatabaseShowMissingOnly,
+    openTab,
+    splitPane,
+    activePaneId,
   } = useAppStore()
 
   const { openContextMenu } = useContextMenu()
@@ -146,8 +172,66 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [draggingSection, setDraggingSection] = useState<SidebarSectionId | null>(null)
   const [dropSectionKey, setDropSectionKey] = useState<SidebarSectionId | null>(null)
   const [isResizing, setIsResizing] = useState(false)
+  const [peekPhase, setPeekPhase] = useState<'hidden' | 'open' | 'closing'>('hidden')
+  const peekCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const tagPopoverRef = useRef<HTMLDivElement>(null)
   const resizeStartRef = useRef<{ startX: number; startWidth: number } | null>(null)
+  const autoExpandRef = useRef<{ folderId: string; timer: ReturnType<typeof setTimeout> } | null>(null)
+
+  useEffect(() => {
+    if (peekCloseTimerRef.current) {
+      clearTimeout(peekCloseTimerRef.current)
+      peekCloseTimerRef.current = null
+    }
+    if (!isSidebarCollapsed) {
+      setPeekPhase('hidden')
+      return
+    }
+    if (isSidebarHoverOpen) {
+      setPeekPhase('open')
+      return
+    }
+    setPeekPhase((prev) => {
+      if (prev === 'open' || prev === 'closing') {
+        peekCloseTimerRef.current = setTimeout(() => {
+          peekCloseTimerRef.current = null
+          setPeekPhase('hidden')
+        }, 160)
+        return 'closing'
+      }
+      return 'hidden'
+    })
+  }, [isSidebarCollapsed, isSidebarHoverOpen])
+
+  useEffect(() => {
+    return () => {
+      if (peekCloseTimerRef.current) {
+        clearTimeout(peekCloseTimerRef.current)
+        peekCloseTimerRef.current = null
+      }
+    }
+  }, [])
+
+  const clearAutoExpandTimer = () => {
+    if (autoExpandRef.current) {
+      clearTimeout(autoExpandRef.current.timer)
+      autoExpandRef.current = null
+    }
+  }
+
+  const scheduleAutoExpand = (folderId: string) => {
+    if (autoExpandRef.current?.folderId === folderId) return
+    clearAutoExpandTimer()
+    const timer = setTimeout(() => {
+      setExpandedFolders((prev) => ({ ...prev, [folderId]: true }))
+      autoExpandRef.current = null
+    }, AUTO_EXPAND_HOVER_MS)
+    autoExpandRef.current = { folderId, timer }
+  }
+
+  useEffect(() => {
+    return () => clearAutoExpandTimer()
+  }, [])
 
   useEffect(() => {
     if (!isResizing) return
@@ -370,6 +454,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
         if (parsed && (parsed.type === 'doc' || parsed.type === 'folder') && typeof parsed.id === 'string') {
           return parsed
         }
+        if (parsed && parsed.type === 'asset' && Array.isArray(parsed.assetIds)) {
+          return parsed
+        }
       } catch { }
     }
     return draggingItem
@@ -381,7 +468,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
       e.dataTransfer.effectAllowed = 'move'
       try {
         e.dataTransfer.setData('application/x-tagged-note-tree', JSON.stringify(payload))
-        e.dataTransfer.setData('text/plain', payload.id)
+        e.dataTransfer.setData(
+          'text/plain',
+          payload.type === 'asset' ? payload.assetIds.join(',') : payload.id
+        )
       } catch { }
     }
   }
@@ -389,6 +479,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const handleDropOnDocFolder = (e: React.DragEvent, targetFolderId: string) => {
     e.preventDefault()
     e.stopPropagation()
+    clearAutoExpandTimer()
     const payload = readDragPayload(e)
     setDropTargetKey(null)
     setDraggingItem(null)
@@ -410,10 +501,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const handleDropOnAssetFolder = (e: React.DragEvent, targetFolderId: string) => {
     e.preventDefault()
     e.stopPropagation()
+    clearAutoExpandTimer()
     const payload = readDragPayload(e)
     setDropTargetKey(null)
     setDraggingItem(null)
     if (!payload) return
+
+    if (payload.type === 'asset' && payload.assetIds.length > 0) {
+      void onMoveAssetsToFolder?.(payload.assetIds, targetFolderId)
+      setExpandedFolders((prev) => ({ ...prev, [targetFolderId]: true }))
+      return
+    }
 
     if (payload.type === 'folder' && payload.rootId) {
       if (payload.id !== targetFolderId && payload.parentFolderId !== targetFolderId) {
@@ -426,6 +524,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const handleDropOnDocRoot = (e: React.DragEvent) => {
     e.preventDefault()
     e.stopPropagation()
+    clearAutoExpandTimer()
     const payload = readDragPayload(e)
     setDropTargetKey(null)
     setDraggingItem(null)
@@ -500,13 +599,45 @@ export const Sidebar: React.FC<SidebarProps> = ({
         }}
         style={{ paddingLeft: `${depth * 12 + 8}px` }}
         className={`group flex items-center justify-between pr-1.5 py-1 rounded-md text-xs cursor-pointer transition-colors ${isActive
-            ? 'bg-primary/10 text-primary font-medium'
-            : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
+          ? 'bg-primary/10 text-primary font-medium'
+          : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
           } ${isDraggingThis ? 'opacity-50' : ''}`}
-        onClick={() => setActiveDocumentId(doc.id)}
+        onClick={(e) => {
+          if (e.ctrlKey || e.metaKey) {
+            openTab({ view: 'editor', documentId: doc.id }, { forceNewTab: true })
+          } else {
+            setActiveDocumentId(doc.id)
+          }
+        }}
+        onAuxClick={(e) => {
+          if (e.button === 1) {
+            e.preventDefault()
+            openTab({ view: 'editor', documentId: doc.id }, { forceNewTab: true })
+          }
+        }}
         onContextMenu={(e) => {
           const anchor = getContextAnchorFromRow(e)
-          const items: ContextMenuItem[] = []
+          const items: ContextMenuItem[] = [
+            {
+              id: 'open-new-tab',
+              label: '在新标签页打开',
+              icon: <Plus />,
+              onSelect: () => openTab({ view: 'editor', documentId: doc.id }, { forceNewTab: true }),
+            },
+            {
+              id: 'split-right',
+              label: '向右分屏打开',
+              icon: <Columns2 />,
+              onSelect: () => splitPane(activePaneId, 'horizontal', { view: 'editor', documentId: doc.id }),
+            },
+            {
+              id: 'split-down',
+              label: '向下分屏打开',
+              icon: <Rows2 />,
+              onSelect: () => splitPane(activePaneId, 'vertical', { view: 'editor', documentId: doc.id }),
+            },
+            { type: 'separator' },
+          ]
           if (tagRepo) {
             items.push({
               id: 'tag',
@@ -565,6 +696,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             })
           }}
           onDragEnd={() => {
+            clearAutoExpandTimer()
             setDraggingItem(null)
             setDropTargetKey(null)
           }}
@@ -576,11 +708,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
             if (dropTargetKey !== `doc-folder:${folder.id}`) {
               setDropTargetKey(`doc-folder:${folder.id}`)
             }
+            if (!isExpanded && (childFolders.length > 0 || childDocs.length > 0)) {
+              scheduleAutoExpand(folder.id)
+            }
           }}
           onDragLeave={(e) => {
             e.stopPropagation()
-            if (dropTargetKey === `doc-folder:${folder.id}`) {
-              setDropTargetKey(null)
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              if (dropTargetKey === `doc-folder:${folder.id}`) {
+                setDropTargetKey(null)
+              }
+              if (autoExpandRef.current?.folderId === folder.id) {
+                clearAutoExpandTimer()
+              }
             }
           }}
           onDrop={(e) => handleDropOnDocFolder(e, folder.id)}
@@ -620,6 +760,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   }),
               })
             }
+            const isUploadTarget = editorImageUploadFolderId === folder.id
+            items.push({
+              id: 'set-upload-target',
+              label: isUploadTarget ? '取消设为文档图片上传目录' : '设为文档图片上传目录',
+              icon: <Upload />,
+              onSelect: () => setEditorImageUploadFolderId(isUploadTarget ? null : folder.id),
+            })
             if (onDeleteFolder) {
               items.push({ type: 'separator' })
               items.push({
@@ -683,35 +830,113 @@ export const Sidebar: React.FC<SidebarProps> = ({
             })
           }}
           onDragEnd={() => {
+            clearAutoExpandTimer()
             setDraggingItem(null)
             setDropTargetKey(null)
           }}
           onDragOver={(e) => {
-            if (!onMoveFolder) return
+            if (!onMoveFolder && !onMoveAssetsToFolder) return
             if (e.dataTransfer?.types.includes('application/x-tagged-note-section')) return
             e.preventDefault()
             e.stopPropagation()
             if (dropTargetKey !== `asset-folder:${folder.id}`) {
               setDropTargetKey(`asset-folder:${folder.id}`)
             }
+            if (!isExpanded && childFolders.length > 0) {
+              scheduleAutoExpand(folder.id)
+            }
           }}
           onDragLeave={(e) => {
             e.stopPropagation()
-            if (dropTargetKey === `asset-folder:${folder.id}`) {
-              setDropTargetKey(null)
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              if (dropTargetKey === `asset-folder:${folder.id}`) {
+                setDropTargetKey(null)
+              }
+              if (autoExpandRef.current?.folderId === folder.id) {
+                clearAutoExpandTimer()
+              }
             }
           }}
           onDrop={(e) => handleDropOnAssetFolder(e, folder.id)}
           style={{ paddingLeft: `${depth * 12 + 4}px` }}
           className={`group flex items-center justify-between pr-1 py-1 rounded-md text-xs cursor-pointer transition-colors ${isSelected
-              ? 'bg-cyan-500/15 text-foreground font-semibold ring-1 ring-cyan-500/30'
-              : 'text-muted-foreground hover:bg-accent/40 hover:text-foreground'
+            ? 'bg-cyan-500/15 text-foreground font-semibold ring-1 ring-cyan-500/30'
+            : 'text-muted-foreground hover:bg-accent/40 hover:text-foreground'
             } ${isDropOver ? 'bg-primary/15 ring-1 ring-primary text-foreground' : ''} ${isDraggingThis ? 'opacity-50' : ''
             }`}
-          onClick={() => selectDatabaseFolder(folder.id, folder.root_id ?? null)}
+          onClick={(e) => {
+            if (e.ctrlKey || e.metaKey) {
+              openTab(
+                {
+                  view: 'database',
+                  databaseFolderId: folder.id,
+                  databaseRootId: folder.root_id ?? null,
+                  databaseShowMissingOnly: false,
+                },
+                { forceNewTab: true }
+              )
+            } else {
+              selectDatabaseFolder(folder.id, folder.root_id ?? null)
+            }
+          }}
+          onAuxClick={(e) => {
+            if (e.button === 1) {
+              e.preventDefault()
+              openTab(
+                {
+                  view: 'database',
+                  databaseFolderId: folder.id,
+                  databaseRootId: folder.root_id ?? null,
+                  databaseShowMissingOnly: false,
+                },
+                { forceNewTab: true }
+              )
+            }
+          }}
           onContextMenu={(e) => {
             const anchor = getContextAnchorFromRow(e)
-            const items: ContextMenuItem[] = []
+            const items: ContextMenuItem[] = [
+              {
+                id: 'open-new-tab',
+                label: '在新标签页打开',
+                icon: <Plus />,
+                onSelect: () =>
+                  openTab(
+                    {
+                      view: 'database',
+                      databaseFolderId: folder.id,
+                      databaseRootId: folder.root_id ?? null,
+                      databaseShowMissingOnly: false,
+                    },
+                    { forceNewTab: true }
+                  ),
+              },
+              {
+                id: 'split-right',
+                label: '向右分屏打开',
+                icon: <Columns2 />,
+                onSelect: () =>
+                  splitPane(activePaneId, 'horizontal', {
+                    view: 'database',
+                    databaseFolderId: folder.id,
+                    databaseRootId: folder.root_id ?? null,
+                    databaseShowMissingOnly: false,
+                  }),
+              },
+              {
+                id: 'split-down',
+                label: '向下分屏打开',
+                icon: <Rows2 />,
+                onSelect: () =>
+                  splitPane(activePaneId, 'vertical', {
+                    view: 'database',
+                    databaseFolderId: folder.id,
+                    databaseRootId: folder.root_id ?? null,
+                    databaseShowMissingOnly: false,
+                  }),
+              },
+              { type: 'separator' },
+            ]
             if (onCreateFolder) {
               items.push({
                 id: 'create-subfolder',
@@ -744,6 +969,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   }),
               })
             }
+            const isUploadTarget = editorImageUploadFolderId === folder.id
+            items.push({
+              id: 'set-upload-target',
+              label: isUploadTarget ? '取消设为文档图片上传目录' : '设为文档图片上传目录',
+              icon: <Upload />,
+              onSelect: () => setEditorImageUploadFolderId(isUploadTarget ? null : folder.id),
+            })
             if (onRevealFolder) {
               items.push({
                 id: 'reveal',
@@ -798,6 +1030,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
             >
               {folder.name}
             </span>
+            {editorImageUploadFolderId === folder.id && (
+              <span
+                className="ml-auto shrink-0 px-1 rounded text-[9px] bg-emerald-500/15 text-emerald-500 font-medium"
+                title="文档粘贴/上传图片默认保存到此目录"
+              >
+                上传目录
+              </span>
+            )}
           </div>
         </div>
 
@@ -815,6 +1055,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const rootDocs = docsByFolder.get(null) || []
   const canDropToDocRoot = Boolean(
     draggingItem &&
+    draggingItem.type !== 'asset' &&
     draggingItem.parentFolderId !== null &&
     !(draggingItem.type === 'folder' && draggingItem.rootId)
   )
@@ -887,6 +1128,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <span>文档列表</span>
           </button>
           <div className="flex items-center gap-0.5">
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-5 w-5 p-0 hover:bg-accent"
+              onClick={() => {
+                setDatabaseEntityScope('documents')
+                setDatabaseViewMode('table')
+                setActiveView('database')
+              }}
+              title="在数据库表格中管理文档"
+              data-testid="sidebar-manage-docs-in-db-btn"
+            >
+              <Table2 className="w-3 h-3 text-blue-500" />
+            </Button>
             {onCreateFolder && (
               <Button
                 variant="ghost"
@@ -939,7 +1194,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const collapsed = sidebarSectionCollapsed.assets
     const isSectionDrop = dropSectionKey === 'assets' && draggingSection && draggingSection !== 'assets'
     const isAllAssetsSelected =
-      activeView === 'database' && !databaseShowMissingOnly && selectedDatabaseFolderId === null
+      activeView === 'database' &&
+      !databaseShowMissingOnly &&
+      selectedDatabaseFolderId === null &&
+      selectedDatabaseRootId === null
+    const isManagedAssetsSelected =
+      activeView === 'database' &&
+      !databaseShowMissingOnly &&
+      selectedDatabaseFolderId === null &&
+      selectedDatabaseRootId === DEFAULT_STORAGE_ROOT_ID
     const isMissingSelected = activeView === 'database' && databaseShowMissingOnly
 
     return (
@@ -1007,10 +1270,36 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {!collapsed && (
           <div className="space-y-0.5">
             <div
-              onClick={() => selectDatabaseFolder(null, null)}
+              onClick={(e) => {
+                if (e.ctrlKey || e.metaKey) {
+                  openTab(
+                    { view: 'database', databaseFolderId: null, databaseRootId: null, databaseShowMissingOnly: false },
+                    { forceNewTab: true }
+                  )
+                } else {
+                  selectDatabaseFolder(null, null)
+                }
+              }}
+              onAuxClick={(e) => {
+                if (e.button === 1) {
+                  e.preventDefault()
+                  openTab(
+                    { view: 'database', databaseFolderId: null, databaseRootId: null, databaseShowMissingOnly: false },
+                    { forceNewTab: true }
+                  )
+                }
+              }}
+              onContextMenu={(e) => {
+                const target = { view: 'database' as const, databaseFolderId: null, databaseRootId: null, databaseShowMissingOnly: false }
+                openContextMenu(e, [
+                  { id: 'open-new-tab', label: '在新标签页打开', icon: <Plus />, onSelect: () => openTab(target, { forceNewTab: true }) },
+                  { id: 'split-right', label: '向右分屏打开', icon: <Columns2 />, onSelect: () => splitPane(activePaneId, 'horizontal', target) },
+                  { id: 'split-down', label: '向下分屏打开', icon: <Rows2 />, onSelect: () => splitPane(activePaneId, 'vertical', target) },
+                ])
+              }}
               className={`flex items-center justify-between px-2 py-1 rounded-md text-xs cursor-pointer transition-colors ${isAllAssetsSelected
-                  ? 'bg-cyan-500/15 text-foreground font-semibold ring-1 ring-cyan-500/30'
-                  : 'text-muted-foreground hover:bg-accent/40 hover:text-foreground'
+                ? 'bg-cyan-500/15 text-foreground font-semibold ring-1 ring-cyan-500/30'
+                : 'text-muted-foreground hover:bg-accent/40 hover:text-foreground'
                 }`}
               data-testid="sidebar-all-assets-btn"
             >
@@ -1020,15 +1309,80 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </div>
             </div>
 
+            <div
+              onClick={(e) => {
+                if (e.ctrlKey || e.metaKey) {
+                  openTab(
+                    { view: 'database', databaseFolderId: null, databaseRootId: DEFAULT_STORAGE_ROOT_ID, databaseShowMissingOnly: false },
+                    { forceNewTab: true }
+                  )
+                } else {
+                  selectDatabaseFolder(null, DEFAULT_STORAGE_ROOT_ID)
+                }
+              }}
+              onAuxClick={(e) => {
+                if (e.button === 1) {
+                  e.preventDefault()
+                  openTab(
+                    { view: 'database', databaseFolderId: null, databaseRootId: DEFAULT_STORAGE_ROOT_ID, databaseShowMissingOnly: false },
+                    { forceNewTab: true }
+                  )
+                }
+              }}
+              onContextMenu={(e) => {
+                const target = { view: 'database' as const, databaseFolderId: null, databaseRootId: DEFAULT_STORAGE_ROOT_ID, databaseShowMissingOnly: false }
+                openContextMenu(e, [
+                  { id: 'open-new-tab', label: '在新标签页打开', icon: <Plus />, onSelect: () => openTab(target, { forceNewTab: true }) },
+                  { id: 'split-right', label: '向右分屏打开', icon: <Columns2 />, onSelect: () => splitPane(activePaneId, 'horizontal', target) },
+                  { id: 'split-down', label: '向下分屏打开', icon: <Rows2 />, onSelect: () => splitPane(activePaneId, 'vertical', target) },
+                ])
+              }}
+              className={`flex items-center justify-between px-2 py-1 rounded-md text-xs cursor-pointer transition-colors ${isManagedAssetsSelected
+                ? 'bg-cyan-500/15 text-foreground font-semibold ring-1 ring-cyan-500/30'
+                : 'text-muted-foreground hover:bg-accent/40 hover:text-foreground'
+                }`}
+              data-testid="sidebar-managed-assets-btn"
+              title="查看文档中粘贴/上传并托管在 data/assets/ 的图片"
+            >
+              <div className="flex items-center gap-1.5">
+                <Paperclip className="w-3.5 h-3.5 text-emerald-500" />
+                <span>文档附件</span>
+              </div>
+            </div>
+
             {missingAssetsCount > 0 && (
               <div
-                onClick={() => {
-                  setDatabaseShowMissingOnly(true)
-                  setActiveView('database')
+                onClick={(e) => {
+                  if (e.ctrlKey || e.metaKey) {
+                    openTab(
+                      { view: 'database', databaseFolderId: null, databaseRootId: null, databaseShowMissingOnly: true },
+                      { forceNewTab: true }
+                    )
+                  } else {
+                    setDatabaseShowMissingOnly(true)
+                    setActiveView('database')
+                  }
+                }}
+                onAuxClick={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault()
+                    openTab(
+                      { view: 'database', databaseFolderId: null, databaseRootId: null, databaseShowMissingOnly: true },
+                      { forceNewTab: true }
+                    )
+                  }
+                }}
+                onContextMenu={(e) => {
+                  const target = { view: 'database' as const, databaseFolderId: null, databaseRootId: null, databaseShowMissingOnly: true }
+                  openContextMenu(e, [
+                    { id: 'open-new-tab', label: '在新标签页打开', icon: <Plus />, onSelect: () => openTab(target, { forceNewTab: true }) },
+                    { id: 'split-right', label: '向右分屏打开', icon: <Columns2 />, onSelect: () => splitPane(activePaneId, 'horizontal', target) },
+                    { id: 'split-down', label: '向下分屏打开', icon: <Rows2 />, onSelect: () => splitPane(activePaneId, 'vertical', target) },
+                  ])
                 }}
                 className={`flex items-center justify-between px-2 py-1 rounded-md text-xs cursor-pointer transition-colors ${isMissingSelected
-                    ? 'bg-rose-500/15 text-rose-500 font-semibold ring-1 ring-rose-500/30'
-                    : 'text-rose-500/90 hover:bg-rose-500/10'
+                  ? 'bg-rose-500/15 text-rose-500 font-semibold ring-1 ring-rose-500/30'
+                  : 'text-rose-500/90 hover:bg-rose-500/10'
                   }`}
                 data-testid="sidebar-missing-assets-btn"
               >
@@ -1055,12 +1409,50 @@ export const Sidebar: React.FC<SidebarProps> = ({
     )
   }
 
+  const isFloating = isSidebarCollapsed && (peekPhase === 'open' || peekPhase === 'closing')
+  const isPeekOpen = isSidebarCollapsed && peekPhase === 'open'
+  const sidebarMode = !isSidebarCollapsed
+    ? 'docked'
+    : peekPhase === 'open'
+      ? 'peek'
+      : peekPhase === 'closing'
+        ? 'peek-closing'
+        : 'collapsed'
+
   return (
     <aside
       data-testid="sidebar"
-      style={{ width: isSidebarCollapsed ? 0 : `${sidebarWidth}px` }}
-      className={`relative h-screen border-r border-border bg-card flex flex-col select-none shrink-0 overflow-hidden ${isResizing ? 'transition-none' : 'transition-all duration-200 ease-in-out'
-        } ${isSidebarCollapsed ? 'w-0 border-r-0' : ''}`}
+      data-sidebar-mode={sidebarMode}
+      onMouseEnter={() => {
+        if (isFloating) {
+          cancelCloseSidebarPeek()
+          if (isSidebarCollapsed && peekPhase === 'closing') {
+            setPeekPhase('open')
+            useAppStore.getState().setSidebarHoverOpen(true)
+          }
+        }
+      }}
+      onMouseLeave={(e) => {
+        if (!isPeekOpen) return
+        if (taggingTarget || draggingItem) return
+        const related = e.relatedTarget
+        if (related instanceof HTMLElement && related.closest('[role="menu"]')) {
+          return
+        }
+        scheduleCloseSidebarPeek(220)
+      }}
+      style={{ width: isSidebarCollapsed && !isFloating ? 0 : `${sidebarWidth}px` }}
+      className={
+        isFloating
+          ? `fixed left-0 top-9 bottom-3 z-[70] rounded-r-xl border border-l-0 border-border bg-card shadow-2xl flex flex-col select-none overflow-hidden transition-[transform,opacity] duration-150 ease-out ${
+              peekPhase === 'open'
+                ? 'translate-x-0 opacity-100 pointer-events-auto'
+                : '-translate-x-full opacity-0 pointer-events-none'
+            }`
+          : isSidebarCollapsed
+            ? 'relative h-screen border-r-0 bg-card flex flex-col select-none shrink-0 overflow-hidden w-0'
+            : `relative h-screen border-r border-border bg-card flex flex-col select-none shrink-0 overflow-hidden ${isResizing ? 'transition-none' : 'transition-[width] duration-200 ease-in-out'}`
+      }
     >
       {/* Slim Header */}
       <div className="px-3 py-2.5 border-b border-border flex items-center justify-between min-w-[200px] shrink-0">
@@ -1068,16 +1460,32 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <span className="text-lg">🏷️</span>
           <span className="text-sm font-bold tracking-tight text-foreground truncate">Tagged Note</span>
         </div>
-        <Button
-          variant="ghost"
-          size="icon"
-          data-testid="sidebar-collapse-btn"
-          onClick={toggleSidebar}
-          title="折叠侧边栏"
-          className="h-6 w-6 text-muted-foreground hover:text-foreground shrink-0"
-        >
-          <PanelLeftClose className="w-3.5 h-3.5" />
-        </Button>
+        {isFloating ? (
+          <Button
+            variant="ghost"
+            size="icon"
+            data-testid="sidebar-pin-btn"
+            onClick={() => {
+              closeSidebarPeekImmediately()
+              setSidebarCollapsed(false)
+            }}
+            title="固定侧边栏"
+            className="h-6 w-6 text-muted-foreground hover:text-foreground shrink-0"
+          >
+            <PanelLeft className="w-3.5 h-3.5" />
+          </Button>
+        ) : (
+          <Button
+            variant="ghost"
+            size="icon"
+            data-testid="sidebar-collapse-btn"
+            onClick={toggleSidebar}
+            title="折叠侧边栏"
+            className="h-6 w-6 text-muted-foreground hover:text-foreground shrink-0"
+          >
+            <PanelLeftClose className="w-3.5 h-3.5" />
+          </Button>
+        )}
       </div>
 
       {/* Unified Whole-Sidebar Scrollable Body (Eagle-style) */}
@@ -1088,7 +1496,41 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <Button
               key={id}
               variant="ghost"
-              onClick={() => setActiveView(id)}
+              onClick={(e) => {
+                if (e.ctrlKey || e.metaKey) {
+                  openTab({ view: id }, { forceNewTab: true })
+                } else {
+                  setActiveView(id)
+                }
+              }}
+              onAuxClick={(e) => {
+                if (e.button === 1) {
+                  e.preventDefault()
+                  openTab({ view: id }, { forceNewTab: true })
+                }
+              }}
+              onContextMenu={(e) => {
+                openContextMenu(e, [
+                  {
+                    id: 'open-new-tab',
+                    label: '在新标签页打开',
+                    icon: <Plus />,
+                    onSelect: () => openTab({ view: id }, { forceNewTab: true }),
+                  },
+                  {
+                    id: 'split-right',
+                    label: '向右分屏打开',
+                    icon: <Columns2 />,
+                    onSelect: () => splitPane(activePaneId, 'horizontal', { view: id }),
+                  },
+                  {
+                    id: 'split-down',
+                    label: '向下分屏打开',
+                    icon: <Rows2 />,
+                    onSelect: () => splitPane(activePaneId, 'vertical', { view: id }),
+                  },
+                ])
+              }}
               className={`w-full justify-start gap-1.5 px-2 py-1 h-7 text-xs font-medium ${id === 'tiptap' ? 'col-span-2' : ''
                 } ${activeView === id
                   ? 'bg-accent text-accent-foreground font-semibold'
@@ -1154,7 +1596,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               top: `${popoverCoords.top}px`,
               width: `${POPOVER_WIDTH}px`,
             }}
-            className="fixed z-50 rounded-lg border border-border bg-card shadow-xl p-3 space-y-2.5 animate-in fade-in duration-100"
+            className="fixed z-[90] rounded-lg border border-border bg-card shadow-xl p-3 space-y-2.5 animate-in fade-in duration-100"
           >
             <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-border/70">
               <div className="flex items-center gap-1.5 min-w-0">
@@ -1213,8 +1655,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
         >
           <div
             className={`w-[2px] h-full transition-colors duration-150 ${isResizing
-                ? 'bg-primary/60'
-                : 'bg-transparent group-hover:bg-primary/40 group-focus-visible:bg-primary/50'
+              ? 'bg-primary/60'
+              : 'bg-transparent group-hover:bg-primary/40 group-focus-visible:bg-primary/50'
               }`}
           />
         </div>

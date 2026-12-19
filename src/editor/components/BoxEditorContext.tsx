@@ -8,6 +8,8 @@ export type ContextTagProperty = TagProperty & {
 }
 
 export interface BoxEditorContextValue {
+  editorId?: string
+  documentId?: string
   showTags: boolean
   showInheritedTags: boolean
   showTimestamps: boolean
@@ -32,9 +34,12 @@ export interface BoxEditorContextValue {
   onOverrideInheritedTag?: (blockId: string, item: EffectiveTagInstance) => void
   onNavigateToTag?: (tagId: string) => void
   onEditBoxTimestamp?: (pos: number) => void
+  onOpenAssetById?: (assetId: string) => void
 }
 
 const DEFAULT_CONTEXT: BoxEditorContextValue = {
+  editorId: undefined,
+  documentId: undefined,
   showTags: false,
   showInheritedTags: false,
   showTimestamps: false,
@@ -51,6 +56,7 @@ const DEFAULT_CONTEXT: BoxEditorContextValue = {
   onOverrideInheritedTag: undefined,
   onNavigateToTag: undefined,
   onEditBoxTimestamp: undefined,
+  onOpenAssetById: undefined,
 }
 
 const BoxEditorContext = createContext<BoxEditorContextValue>(DEFAULT_CONTEXT)

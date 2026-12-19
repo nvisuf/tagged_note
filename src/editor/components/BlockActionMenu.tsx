@@ -1,8 +1,8 @@
 import React, { useRef, useState } from 'react'
 import type { Editor } from '@tiptap/core'
 import { TextSelection } from '@tiptap/pm/state'
-import { Box, Copy, Download, Image as ImageIcon, Sigma } from 'lucide-react'
-import { copyNodeToClipboard } from '../box-clipboard'
+import { Box, Copy, Download, Image as ImageIcon, Scissors, Sigma } from 'lucide-react'
+import { copyNodeToClipboard, cutNodeAtPosToClipboard } from '../box-clipboard'
 import { exportRawHtmlBlock } from '../raw-html-export'
 import {
   DropdownMenu,
@@ -160,6 +160,16 @@ export function BlockActionMenu({
     editor.commands.setMeta('lockDragHandle', false)
   }
 
+  const handleCutBlock = () => {
+    const targetPos = lockedPos ?? pos
+    if (targetPos == null || targetPos < 0 || targetPos >= editor.state.doc.content.size) return
+    const targetNode = editor.state.doc.nodeAt(targetPos)
+    if (!targetNode) return
+    const kind = targetNode.type.name === 'boxBlock' ? 'boxBlock' : 'block'
+    void cutNodeAtPosToClipboard(editor, targetPos, kind)
+    editor.commands.setMeta('lockDragHandle', false)
+  }
+
   const handleExportRawHtml = (mode: 'sanitized' | 'raw') => {
     const targetPos = lockedPos ?? pos
     if (targetPos == null || targetPos < 0 || targetPos >= editor.state.doc.content.size) return
@@ -247,6 +257,11 @@ export function BlockActionMenu({
           <DropdownMenuItem onSelect={handleCopyBlock}>
             <Copy className="w-3.5 h-3.5 mr-2 text-muted-foreground" />
             <span>复制模块</span>
+          </DropdownMenuItem>
+
+          <DropdownMenuItem onSelect={handleCutBlock}>
+            <Scissors className="w-3.5 h-3.5 mr-2 text-muted-foreground" />
+            <span>剪切模块</span>
           </DropdownMenuItem>
 
           {isRawHtmlBlock && (

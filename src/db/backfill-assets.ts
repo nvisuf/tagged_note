@@ -3,15 +3,23 @@ import { DEFAULT_STORAGE_ROOT_ID } from './migrations'
 import { AssetRepository } from './repositories/asset-repo'
 import type { BlockAssetRole } from '../types/domain'
 
-export interface ExtractedAssetRef {
-  src: string
-  relativePath: string
-  originalName: string
-  ext: string
-  mimeType: string
-  sha256: string | null
-  role: BlockAssetRole
-}
+export type ExtractedAssetRef =
+  | {
+      kind: 'managedPath'
+      src: string
+      relativePath: string
+      originalName: string
+      ext: string
+      mimeType: string
+      sha256: string | null
+      role: BlockAssetRole
+    }
+  | {
+      kind: 'assetId'
+      assetId: string
+      src: string
+      role: BlockAssetRole
+    }
 
 export interface BackfillAssetsResult {
   scannedBlocks: number
@@ -31,7 +39,24 @@ const EXT_TO_MIME: Record<string, string> = {
   ico: 'image/x-icon',
 }
 
-function parseLocalAssetSrc(src: string): Omit<ExtractedAssetRef, 'role'> | null {
+export function extractAssetIdFromSrc(src: string): string | null {
+  if (!src) return null
+  const trimmed = src.trim()
+  if (!trimmed.includes('/api/fs-file') && !trimmed.includes('/api/fs-thumb')) {
+    return null
+  }
+  try {
+    const parsed = new URL(trimmed, 'http://127.0.0.1')
+    const assetId = parsed.searchParams.get('assetId')?.trim()
+    return assetId ? assetId : null
+  } catch {
+    return null
+  }
+}
+
+function parseLocalAssetSrc(
+  src: string
+): Omit<Extract<ExtractedAssetRef, { kind: 'managedPath' }>, 'kind' | 'role'> | null {
   const cleanSrc = src.split(/[?#]/)[0].trim()
   if (!cleanSrc.startsWith('/api/assets/') && !cleanSrc.startsWith('/assets/')) {
     return null
@@ -70,7 +95,14 @@ function parseLocalAssetSrc(src: string): Omit<ExtractedAssetRef, 'role'> | null
 }
 
 export function extractAssetRefsFromContentJson(contentJson: string): ExtractedAssetRef[] {
-  if (!contentJson || (!contentJson.includes('/assets/'))) {
+  if (
+    !contentJson ||
+    (!contentJson.includes('/assets/') &&
+      !contentJson.includes('/api/fs-file') &&
+      !contentJson.includes('/api/fs-thumb') &&
+      !contentJson.includes('mediaId') &&
+      !contentJson.includes('assetFile'))
+  ) {
     return []
   }
 
@@ -87,14 +119,49 @@ export function extractAssetRefsFromContentJson(contentJson: string): ExtractedA
   const visit = (node: any) => {
     if (!node || typeof node !== 'object') return
 
-    if ((node.type === 'image' || node.type === 'inlineImage') && typeof node.attrs?.src === 'string') {
-      const parsedSrc = parseLocalAssetSrc(node.attrs.src)
-      if (parsedSrc) {
-        const role: BlockAssetRole = node.type === 'inlineImage' ? 'inline' : 'embed'
-        const dedupeKey = `${parsedSrc.relativePath}::${role}`
+    if (node.type === 'assetFile' && typeof node.attrs?.assetId === 'string' && node.attrs.assetId.trim()) {
+      const assetId = node.attrs.assetId.trim()
+      const dedupeKey = `assetId:${assetId}::attachment`
+      if (!seen.has(dedupeKey)) {
+        seen.add(dedupeKey)
+        refs.push({
+          kind: 'assetId',
+          assetId,
+          src: typeof node.attrs?.src === 'string' ? node.attrs.src : '',
+          role: 'attachment',
+        })
+      }
+    }
+
+    if (node.type === 'image' || node.type === 'inlineImage') {
+      const role: BlockAssetRole = node.type === 'inlineImage' ? 'inline' : 'embed'
+      const rawSrc = typeof node.attrs?.src === 'string' ? node.attrs.src : ''
+      const assetIdFromSrc = extractAssetIdFromSrc(rawSrc)
+
+      if (assetIdFromSrc) {
+        const dedupeKey = `assetId:${assetIdFromSrc}::${role}`
         if (!seen.has(dedupeKey)) {
           seen.add(dedupeKey)
-          refs.push({ ...parsedSrc, role })
+          refs.push({ kind: 'assetId', assetId: assetIdFromSrc, src: rawSrc, role })
+        }
+      } else {
+        const parsedSrc = rawSrc ? parseLocalAssetSrc(rawSrc) : null
+        if (parsedSrc) {
+          const dedupeKey = `path:${parsedSrc.relativePath}::${role}`
+          if (!seen.has(dedupeKey)) {
+            seen.add(dedupeKey)
+            refs.push({ kind: 'managedPath', ...parsedSrc, role })
+          }
+        } else if (
+          typeof node.attrs?.mediaId === 'string' &&
+          node.attrs.mediaId.startsWith('asset_')
+        ) {
+          const mediaAssetId = node.attrs.mediaId
+          const dedupeKey = `assetId:${mediaAssetId}::${role}`
+          if (!seen.has(dedupeKey)) {
+            seen.add(dedupeKey)
+            refs.push({ kind: 'assetId', assetId: mediaAssetId, src: rawSrc, role })
+          }
         }
       }
     }
@@ -111,8 +178,8 @@ export function extractAssetRefsFromContentJson(contentJson: string): ExtractedA
 }
 
 /**
- * Idempotently backfills `assets` and `block_assets` records for existing `/api/assets/...`
- * and `/assets/...` image references inside `blocks.content_json`.
+ * Idempotently backfills `assets` and `block_assets` records for existing `/api/assets/...`,
+ * `/assets/...`, `/api/fs-file?assetId=...`, and `/api/fs-thumb?assetId=...` references inside `blocks.content_json`.
  */
 export function backfillBlockAssetsInDatabase(
   adapter: DatabaseAdapter,
@@ -120,7 +187,14 @@ export function backfillBlockAssetsInDatabase(
 ): BackfillAssetsResult {
   const repo = assetRepo ?? new AssetRepository(adapter)
   const rows = adapter.query<{ id: string; content_json: string }>(
-    `SELECT id, content_json FROM blocks WHERE content_json LIKE '%/assets/%'`
+    `SELECT id, content_json
+     FROM blocks
+     WHERE deleted_at IS NULL AND (
+       content_json LIKE '%/assets/%'
+       OR content_json LIKE '%/api/fs-file%'
+       OR content_json LIKE '%/api/fs-thumb%'
+       OR content_json LIKE '%mediaId%'
+     )`
   )
 
   let scannedBlocks = 0
@@ -133,28 +207,39 @@ export function backfillBlockAssetsInDatabase(
 
     scannedBlocks += 1
     for (const ref of refs) {
-      const { asset, created } = repo.upsertAssetByPath({
-        root_id: DEFAULT_STORAGE_ROOT_ID,
-        relative_path: ref.relativePath,
-        sha256: ref.sha256,
-        original_name: ref.originalName,
-        ext: ref.ext,
-        mime_type: ref.mimeType,
-        asset_kind: 'image',
-        preview_status: 'ready',
-      })
-      if (created) {
-        createdAssets += 1
+      let targetAssetId: string | null = null
+      if (ref.kind === 'assetId') {
+        const existing = repo.getAsset(ref.assetId, true)
+        if (existing) {
+          targetAssetId = existing.id
+        }
+      } else {
+        const { asset, created } = repo.upsertAssetByPath({
+          root_id: DEFAULT_STORAGE_ROOT_ID,
+          relative_path: ref.relativePath,
+          sha256: ref.sha256,
+          original_name: ref.originalName,
+          ext: ref.ext,
+          mime_type: ref.mimeType,
+          asset_kind: 'image',
+          preview_status: 'ready',
+        })
+        if (created) {
+          createdAssets += 1
+        }
+        targetAssetId = asset.id
       }
+
+      if (!targetAssetId) continue
 
       const existingLink = adapter.queryOne<{ cnt: number }>(
         `SELECT COUNT(*) as cnt FROM block_assets WHERE block_id = ? AND asset_id = ? AND role = ?`,
-        [row.id, asset.id, ref.role]
+        [row.id, targetAssetId, ref.role]
       )
       if (!existingLink || existingLink.cnt === 0) {
         adapter.execute(
           `INSERT OR IGNORE INTO block_assets (block_id, asset_id, role, created_at) VALUES (?, ?, ?, ?)`,
-          [row.id, asset.id, ref.role, Date.now()]
+          [row.id, targetAssetId, ref.role, Date.now()]
         )
         linkedBlockAssets += 1
       }

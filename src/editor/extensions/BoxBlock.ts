@@ -16,6 +16,7 @@ import type { EditorView } from '@tiptap/pm/view'
 import { ReactNodeViewRenderer } from '@tiptap/react'
 import { BoxNodeView } from '../components/BoxNodeView'
 import { getBoxTagBindings, getTagIdsFromBindings, mergeBoxTagBindings } from '../../utils/tag-instance'
+import { CROSS_EDITOR_DRAG_MIME, getActiveCrossEditorDrag } from '../editor-registry'
 
 export const SNAP_WIDTHS = [25, 33, 50, 66, 75, 100] as const
 const SNAP_THRESHOLD = 2.5
@@ -26,6 +27,19 @@ const AUTO_SCROLL_EDGE_PX = 80
 
 export const boxDropAssistPluginKey = new PluginKey('boxDropAssist')
 export const imageSideCursorPluginKey = new PluginKey('imageSideCursor')
+export const imeCompositionGuardPluginKey = new PluginKey('imeCompositionGuard')
+
+const IME_GUARD_WINDOW_MS = 80
+const imeViewTrackerMap = new WeakMap<EditorView, { lastCompositionEndAt: number }>()
+
+/**
+ * Returns true when ProseMirror is actively composing or within a short window after compositionend.
+ */
+export function isImeComposingOrJustEnded(view: EditorView): boolean {
+  if (view.composing) return true
+  const tracker = imeViewTrackerMap.get(view)
+  return Boolean(tracker && Date.now() - tracker.lastCompositionEndAt < IME_GUARD_WINDOW_MS)
+}
 
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
@@ -82,6 +96,11 @@ export function getBoxSummaryText(node: ProseMirrorNode): string {
   if (typeName === 'image') {
     const alt = typeof firstChild.attrs?.alt === 'string' ? firstChild.attrs.alt.trim() : ''
     return `[图片] ${alt || '未命名图片'}`
+  }
+
+  if (typeName === 'assetFile') {
+    const name = typeof firstChild.attrs?.name === 'string' ? firstChild.attrs.name.trim() : ''
+    return `[文件] ${name || '未命名文件'}`
   }
 
   if (typeName === 'rawHtmlBlock') {
@@ -164,7 +183,7 @@ function findScrollableContainer(startEl: HTMLElement): HTMLElement | null {
   return (document.scrollingElement as HTMLElement | null) ?? null
 }
 
-function resolveBoxShellTarget(
+export function resolveBoxShellTarget(
   view: EditorView,
   event: DragEvent
 ): { shellEl: HTMLElement; pos: number; placement: 'before' | 'after' | null } | null {
@@ -328,8 +347,44 @@ function createBoxDropAssistPlugin(): Plugin {
           const dragging = (view as unknown as {
             dragging?: { slice?: { content?: { firstChild?: ProseMirrorNode | null } } }
           }).dragging
+          const isOwnEditorDragging = Boolean(dragging)
           const draggedNode = dragging?.slice?.content?.firstChild
-          if (!draggedNode || draggedNode.type.name !== 'boxBlock') {
+          const hasIntraBoxDrag = Boolean(draggedNode && draggedNode.type.name === 'boxBlock')
+
+          const dtTypes = event.dataTransfer?.types ? Array.from(event.dataTransfer.types) : []
+          const hasTreeAssetDrag = dtTypes.includes('application/x-tagged-note-tree')
+          const crossDrag = !isOwnEditorDragging ? getActiveCrossEditorDrag() : null
+          const hasCrossDragMime = !isOwnEditorDragging && dtTypes.includes(CROSS_EDITOR_DRAG_MIME)
+
+          if (crossDrag && crossDrag.kind === 'boxBlock') {
+            const resolved = resolveBoxShellTarget(view, event)
+            if (resolved && resolved.placement) {
+              event.preventDefault()
+              if (event.dataTransfer) {
+                event.dataTransfer.dropEffect = event.ctrlKey || event.altKey ? 'copy' : 'move'
+              }
+              view.dom
+                .querySelectorAll('[data-drop-position]')
+                .forEach((el) => {
+                  if (el !== resolved.shellEl) el.removeAttribute('data-drop-position')
+                })
+              resolved.shellEl.setAttribute('data-drop-position', resolved.placement)
+              return true
+            }
+            event.preventDefault()
+            return false
+          }
+
+          if (hasTreeAssetDrag || hasCrossDragMime || (crossDrag && crossDrag.kind === 'block')) {
+            event.preventDefault()
+            if (event.dataTransfer) {
+              event.dataTransfer.dropEffect =
+                hasTreeAssetDrag || event.ctrlKey || event.altKey ? 'copy' : 'move'
+            }
+            return false
+          }
+
+          if (!hasIntraBoxDrag) {
             return false
           }
 
@@ -507,6 +562,214 @@ function createImageSideCursorPlugin(): Plugin {
   })
 }
 
+function createImeCompositionGuardPlugin(): Plugin {
+  let compositionStartPos: number | null = null
+  let expectedDocSizeAfterCancel: number | null = null
+  let pendingCancelledPos: number | null = null
+  let pendingCancelledUntil = 0
+  let lastWindowPointerDownAt = 0
+  let recoveryTimers: Array<ReturnType<typeof setTimeout>> = []
+
+  const clearRecoveryTimers = () => {
+    for (const timerId of recoveryTimers) {
+      clearTimeout(timerId)
+    }
+    recoveryTimers = []
+  }
+
+  const clearPendingCancel = () => {
+    clearRecoveryTimers()
+    pendingCancelledPos = null
+    pendingCancelledUntil = 0
+    expectedDocSizeAfterCancel = null
+  }
+
+  const getDomSelection = (view: EditorView): Selection | null => {
+    const rootWithSel = view.root as unknown as { getSelection?: () => Selection | null }
+    return rootWithSel.getSelection?.() ?? window.getSelection()
+  }
+
+  const restoreDomFocusAndCaretIfBroken = (
+    view: EditorView,
+    savedPos: number,
+    expectedDocSize: number | null
+  ) => {
+    if (view.isDestroyed || !view.editable || view.composing) return
+    if (typeof document !== 'undefined' && typeof document.hasFocus === 'function' && !document.hasFocus()) {
+      return
+    }
+    if (expectedDocSize !== null && view.state.doc.content.size !== expectedDocSize) {
+      return
+    }
+
+    const activeEl = document.activeElement
+    if (
+      activeEl &&
+      activeEl !== document.body &&
+      activeEl !== document.documentElement &&
+      !view.dom.contains(activeEl)
+    ) {
+      return
+    }
+
+    const targetPos = Math.max(0, Math.min(savedPos, view.state.doc.content.size))
+    const $target = view.state.doc.resolve(targetPos)
+    if (!$target.parent.isTextblock) return
+
+    const hasFocus = view.hasFocus()
+    const domSel = getDomSelection(view)
+    const focusNode = domSel?.focusNode ?? null
+    const focusEl = focusNode
+      ? focusNode.nodeType === 1
+        ? (focusNode as Element)
+        : focusNode.parentElement
+      : null
+    const isInNonEditable = Boolean(focusEl?.closest('[contenteditable="false"]'))
+    const domSelBroken =
+      !hasFocus ||
+      !domSel ||
+      domSel.rangeCount === 0 ||
+      !focusNode ||
+      !view.dom.contains(focusNode) ||
+      isInNonEditable
+    const pmSelJumped =
+      view.state.selection.from !== targetPos || view.state.selection.to !== targetPos
+
+    if (!domSelBroken && !pmSelJumped) return
+
+    try {
+      if (!hasFocus) {
+        view.dom.focus({ preventScroll: true })
+      }
+      if (pmSelJumped) {
+        view.dispatch(
+          view.state.tr
+            .setSelection(TextSelection.create(view.state.doc, targetPos))
+            .setMeta('imeSelectionRestored', true)
+        )
+      }
+      const domPos = view.domAtPos(targetPos)
+      const sel = getDomSelection(view)
+      if (sel && domPos.node && view.dom.contains(domPos.node)) {
+        const range = document.createRange()
+        range.setStart(domPos.node, domPos.offset)
+        range.collapse(true)
+        sel.removeAllRanges()
+        sel.addRange(range)
+      }
+    } catch {
+      // Ignore transient DOM errors during teardown or layout
+    }
+  }
+
+  return new Plugin({
+    key: imeCompositionGuardPluginKey,
+    view() {
+      const onWindowPointer = () => {
+        lastWindowPointerDownAt = Date.now()
+        clearPendingCancel()
+      }
+      window.addEventListener('pointerdown', onWindowPointer, true)
+      window.addEventListener('mousedown', onWindowPointer, true)
+      return {
+        destroy() {
+          window.removeEventListener('pointerdown', onWindowPointer, true)
+          window.removeEventListener('mousedown', onWindowPointer, true)
+          clearPendingCancel()
+        },
+      }
+    },
+    props: {
+      handleDOMEvents: {
+        compositionstart(view) {
+          clearRecoveryTimers()
+          compositionStartPos = view.state.selection.from
+          expectedDocSizeAfterCancel =
+            view.state.doc.content.size - (view.state.selection.to - view.state.selection.from)
+          pendingCancelledPos = null
+          pendingCancelledUntil = 0
+          return false
+        },
+        compositionend(view, event) {
+          const now = Date.now()
+          const tracker = imeViewTrackerMap.get(view)
+          if (tracker) {
+            tracker.lastCompositionEndAt = now
+          } else {
+            imeViewTrackerMap.set(view, { lastCompositionEndAt: now })
+          }
+
+          if (!event.data && compositionStartPos !== null && now - lastWindowPointerDownAt >= 200) {
+            const savedPos = compositionStartPos
+            const savedExpectedSize = expectedDocSizeAfterCancel
+            clearRecoveryTimers()
+            pendingCancelledPos = savedPos
+            pendingCancelledUntil = now + IME_GUARD_WINDOW_MS
+            recoveryTimers.push(
+              setTimeout(() => restoreDomFocusAndCaretIfBroken(view, savedPos, savedExpectedSize), 0),
+              setTimeout(() => restoreDomFocusAndCaretIfBroken(view, savedPos, savedExpectedSize), 35)
+            )
+          } else {
+            clearPendingCancel()
+          }
+          compositionStartPos = null
+          return false
+        },
+        mousedown() {
+          clearPendingCancel()
+          return false
+        },
+        pointerdown() {
+          clearPendingCancel()
+          return false
+        },
+        keydown(_view, event) {
+          if (!event.isComposing && event.keyCode !== 229) {
+            clearPendingCancel()
+          }
+          return false
+        },
+      },
+    },
+    appendTransaction(transactions, _oldState, newState) {
+      if (pendingCancelledPos === null) return null
+
+      if (Date.now() > pendingCancelledUntil) {
+        clearPendingCancel()
+        return null
+      }
+
+      if (
+        transactions.some(
+          (t) => Boolean(t.getMeta('imeSelectionRestored')) || Boolean(t.getMeta('pointer'))
+        )
+      ) {
+        return null
+      }
+
+      if (
+        expectedDocSizeAfterCancel !== null &&
+        newState.doc.content.size !== expectedDocSizeAfterCancel
+      ) {
+        return null
+      }
+
+      const targetPos = Math.max(0, Math.min(pendingCancelledPos, newState.doc.content.size))
+      const $target = newState.doc.resolve(targetPos)
+      if (
+        $target.parent.isTextblock &&
+        (newState.selection.from !== targetPos || newState.selection.to !== targetPos)
+      ) {
+        return newState.tr
+          .setSelection(TextSelection.create(newState.doc, targetPos))
+          .setMeta('imeSelectionRestored', true)
+      }
+
+      return null
+    },
+  })
+}
+
 export const BoxDocument = Document.extend({
   content: 'boxBlock+',
 })
@@ -563,7 +826,11 @@ export const BoxBlock = Node.create({
   },
 
   addProseMirrorPlugins() {
-    return [createBoxDropAssistPlugin(), createImageSideCursorPlugin()]
+    return [
+      createBoxDropAssistPlugin(),
+      createImageSideCursorPlugin(),
+      createImeCompositionGuardPlugin(),
+    ]
   },
 
   addCommands() {
@@ -1283,7 +1550,12 @@ export const BoxBlock = Node.create({
       'Alt-Enter': () => this.editor.commands.exitToParentBoxNextLine(),
       Tab: () => this.editor.commands.wrapParagraphInNestedBox(),
       Delete: () => this.editor.commands.mergeNextBoxForward(),
-      Backspace: () => this.editor.commands.mergePrevBoxBackward(),
+      Backspace: () => {
+        if (isImeComposingOrJustEnded(this.editor.view)) {
+          return false
+        }
+        return this.editor.commands.mergePrevBoxBackward()
+      },
     }
   },
 })

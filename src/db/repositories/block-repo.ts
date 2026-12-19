@@ -1,5 +1,5 @@
-import type { DatabaseAdapter } from '../adapter'
-import type { Block, BlockType } from '../../types/domain'
+import { runInTransaction, type DatabaseAdapter } from '../adapter'
+import type { Block, BlockType, RestoreBlockResult, TrashedBlockGroup } from '../../types/domain'
 
 export interface CreateBlockParams {
   id: string
@@ -9,6 +9,18 @@ export interface CreateBlockParams {
   content_json: string
   content_text: string
   sort_order: string
+  created_at?: number
+  deleted_at?: number | null
+}
+
+function nextAppendSortOrder(existingMax: string | null): string {
+  if (!existingMax) return 'a00000'
+  const match = /^([a-z])(\d+)$/.exec(existingMax)
+  if (match) {
+    const nextNum = Number(match[2]) + 1
+    return `${match[1]}${String(nextNum).padStart(match[2].length, '0')}`
+  }
+  return `${existingMax}_1`
 }
 
 export class BlockRepository {
@@ -16,6 +28,10 @@ export class BlockRepository {
 
   createBlock(params: CreateBlockParams): Block {
     const now = Date.now()
+    const createdAt =
+      typeof params.created_at === 'number' && Number.isFinite(params.created_at)
+        ? params.created_at
+        : now
     const block: Block = {
       id: params.id,
       document_id: params.document_id,
@@ -24,13 +40,14 @@ export class BlockRepository {
       content_json: params.content_json,
       content_text: params.content_text,
       sort_order: params.sort_order,
-      created_at: now,
+      created_at: createdAt,
       updated_at: now,
+      deleted_at: params.deleted_at ?? null,
     }
 
     this.db.execute(
-      `INSERT INTO blocks (id, document_id, parent_block_id, type, content_json, content_text, sort_order, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO blocks (id, document_id, parent_block_id, type, content_json, content_text, sort_order, created_at, updated_at, deleted_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         block.id,
         block.document_id,
@@ -41,30 +58,31 @@ export class BlockRepository {
         block.sort_order,
         block.created_at,
         block.updated_at,
+        block.deleted_at ?? null,
       ]
     )
 
     return block
   }
 
-  getBlock(id: string): Block | null {
+  getBlock(id: string, includeTrashed: boolean = false): Block | null {
     return this.db.queryOne<Block>(
-      `SELECT id, document_id, parent_block_id, type, content_json, content_text, sort_order, created_at, updated_at
-       FROM blocks WHERE id = ?`,
+      `SELECT id, document_id, parent_block_id, type, content_json, content_text, sort_order, created_at, updated_at, deleted_at
+       FROM blocks WHERE id = ?${includeTrashed ? '' : ' AND deleted_at IS NULL'}`,
       [id]
     )
   }
 
-  getBlocksByDocument(documentId: string): Block[] {
+  getBlocksByDocument(documentId: string, includeTrashed: boolean = false): Block[] {
     return this.db.query<Block>(
-      `SELECT id, document_id, parent_block_id, type, content_json, content_text, sort_order, created_at, updated_at
-       FROM blocks WHERE document_id = ? ORDER BY sort_order ASC`,
+      `SELECT id, document_id, parent_block_id, type, content_json, content_text, sort_order, created_at, updated_at, deleted_at
+       FROM blocks WHERE document_id = ?${includeTrashed ? '' : ' AND deleted_at IS NULL'} ORDER BY sort_order ASC`,
       [documentId]
     )
   }
 
   updateBlock(id: string, updates: Partial<Omit<Block, 'id' | 'document_id' | 'created_at'>>): Block | null {
-    const existing = this.getBlock(id)
+    const existing = this.getBlock(id, true)
     if (!existing) return null
 
     const now = Date.now()
@@ -75,7 +93,7 @@ export class BlockRepository {
     }
 
     this.db.execute(
-      `UPDATE blocks SET parent_block_id = ?, type = ?, content_json = ?, content_text = ?, sort_order = ?, updated_at = ?
+      `UPDATE blocks SET parent_block_id = ?, type = ?, content_json = ?, content_text = ?, sort_order = ?, updated_at = ?, deleted_at = ?
        WHERE id = ?`,
       [
         updated.parent_block_id,
@@ -84,6 +102,7 @@ export class BlockRepository {
         updated.content_text,
         updated.sort_order,
         now,
+        updated.deleted_at ?? null,
         id,
       ]
     )
@@ -93,5 +112,306 @@ export class BlockRepository {
 
   deleteBlock(id: string): void {
     this.db.execute(`DELETE FROM blocks WHERE id = ?`, [id])
+  }
+
+  /**
+   * Soft-deletes a single block without triggering `AFTER DELETE` cleanup,
+   * preserving `entity_tags`, `entity_tag_values`, and `block_assets`.
+   */
+  trashBlock(id: string, deletedAt: number = Date.now()): void {
+    this.db.execute(
+      `UPDATE blocks SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL`,
+      [deletedAt, id]
+    )
+  }
+
+  /**
+   * Soft-deletes a block and all its live descendants as one logical deletion batch.
+   */
+  trashBlockSubtree(rootId: string, deletedAt: number = Date.now()): string[] {
+    return runInTransaction(this.db, () => {
+      const root = this.getBlock(rootId, false)
+      if (!root) return []
+
+      const docBlocks = this.getBlocksByDocument(root.document_id, false)
+      const childrenByParent = new Map<string, string[]>()
+      for (const b of docBlocks) {
+        if (!b.parent_block_id) continue
+        const list = childrenByParent.get(b.parent_block_id) || []
+        list.push(b.id)
+        childrenByParent.set(b.parent_block_id, list)
+      }
+
+      const toTrash: string[] = []
+      const visited = new Set<string>()
+      const queue: string[] = [rootId]
+      while (queue.length > 0) {
+        const cur = queue.shift()!
+        if (visited.has(cur)) continue
+        visited.add(cur)
+        toTrash.push(cur)
+        for (const childId of childrenByParent.get(cur) || []) {
+          if (!visited.has(childId)) queue.push(childId)
+        }
+      }
+
+      const ph = toTrash.map(() => '?').join(',')
+      this.db.execute(
+        `UPDATE blocks SET deleted_at = ? WHERE id IN (${ph}) AND deleted_at IS NULL`,
+        [deletedAt, ...toTrash]
+      )
+      return toTrash
+    })
+  }
+
+  /**
+   * Restores a soft-deleted block in place (e.g. when TipTap undo resurrects a recently trashed blockId).
+   */
+  restoreBlockInPlace(id: string): void {
+    this.db.execute(
+      `UPDATE blocks SET deleted_at = NULL, updated_at = ? WHERE id = ?`,
+      [Date.now(), id]
+    )
+  }
+
+  /**
+   * Lists top-level soft-deleted block groups (a root trashed block whose parent is either null
+   * or not itself in the trashed set), with descendant counts, source document info, and tag IDs.
+   */
+  listTrashedBlockGroups(): TrashedBlockGroup[] {
+    const rows = this.db.query<
+      Block & { document_title: string | null; document_deleted_at: number | null }
+    >(
+      `SELECT b.id, b.document_id, b.parent_block_id, b.type, b.content_json, b.content_text,
+              b.sort_order, b.created_at, b.updated_at, b.deleted_at,
+              d.title AS document_title, d.deleted_at AS document_deleted_at
+       FROM blocks b
+       LEFT JOIN documents d ON b.document_id = d.id
+       WHERE b.deleted_at IS NOT NULL
+       ORDER BY b.deleted_at DESC, b.sort_order ASC`
+    )
+
+    if (rows.length === 0) return []
+
+    const trashedIds = new Set(rows.map((r) => r.id))
+    const childrenByParent = new Map<string, string[]>()
+    for (const r of rows) {
+      if (r.parent_block_id && trashedIds.has(r.parent_block_id)) {
+        const list = childrenByParent.get(r.parent_block_id) || []
+        list.push(r.id)
+        childrenByParent.set(r.parent_block_id, list)
+      }
+    }
+
+    const roots = rows.filter((r) => !r.parent_block_id || !trashedIds.has(r.parent_block_id))
+
+    const countDescendants = (rootId: string): number => {
+      let count = 0
+      const visited = new Set<string>([rootId])
+      const stack = [...(childrenByParent.get(rootId) || [])]
+      while (stack.length > 0) {
+        const cur = stack.pop()!
+        if (visited.has(cur)) continue
+        visited.add(cur)
+        count++
+        for (const next of childrenByParent.get(cur) || []) {
+          if (!visited.has(next)) stack.push(next)
+        }
+      }
+      return count
+    }
+
+    const rootIds = roots.map((r) => r.id)
+    const ph = rootIds.map(() => '?').join(',')
+    const tagRows = this.db.query<{ entity_id: string; tag_id: string }>(
+      `SELECT DISTINCT entity_id, tag_id
+       FROM entity_tags
+       WHERE entity_type = 'block' AND entity_id IN (${ph})`,
+      rootIds
+    )
+    const tagsByBlock = new Map<string, string[]>()
+    for (const tr of tagRows) {
+      const list = tagsByBlock.get(tr.entity_id) || []
+      list.push(tr.tag_id)
+      tagsByBlock.set(tr.entity_id, list)
+    }
+
+    return roots.map((r) => ({
+      rootBlock: {
+        id: r.id,
+        document_id: r.document_id,
+        parent_block_id: r.parent_block_id,
+        type: r.type,
+        content_json: r.content_json,
+        content_text: r.content_text,
+        sort_order: r.sort_order,
+        created_at: r.created_at,
+        updated_at: r.updated_at,
+        deleted_at: r.deleted_at,
+      },
+      descendantCount: countDescendants(r.id),
+      documentTitle: r.document_title ?? null,
+      documentDeletedAt: r.document_deleted_at ?? null,
+      tagIds: tagsByBlock.get(r.id) || [],
+    }))
+  }
+
+  private collectTrashedSubtreeIds(rootId: string): string[] {
+    const root = this.getBlock(rootId, true)
+    if (!root) return []
+    const allTrashed = this.db.query<{ id: string; parent_block_id: string | null }>(
+      `SELECT id, parent_block_id FROM blocks WHERE document_id = ? AND deleted_at IS NOT NULL`,
+      [root.document_id]
+    )
+    const childrenByParent = new Map<string, string[]>()
+    for (const b of allTrashed) {
+      if (!b.parent_block_id) continue
+      const list = childrenByParent.get(b.parent_block_id) || []
+      list.push(b.id)
+      childrenByParent.set(b.parent_block_id, list)
+    }
+    const result: string[] = []
+    const visited = new Set<string>()
+    const queue = [rootId]
+    while (queue.length > 0) {
+      const cur = queue.shift()!
+      if (visited.has(cur)) continue
+      visited.add(cur)
+      result.push(cur)
+      for (const childId of childrenByParent.get(cur) || []) {
+        if (!visited.has(childId)) queue.push(childId)
+      }
+    }
+    return result
+  }
+
+  restoreBlockSubtree(
+    rootId: string,
+    options?: { targetDocumentId?: string; restoreParentDocument?: boolean }
+  ): RestoreBlockResult {
+    return runInTransaction(this.db, (): RestoreBlockResult => {
+      const root = this.getBlock(rootId, true)
+      if (!root || root.deleted_at == null) {
+        return { status: 'not_found' }
+      }
+
+      const subtreeIds = this.collectTrashedSubtreeIds(rootId)
+      const now = Date.now()
+      const ph = subtreeIds.map(() => '?').join(',')
+
+      // Explicit cross-document target
+      if (options?.targetDocumentId) {
+        const targetDoc = this.db.queryOne<{ id: string; title: string; deleted_at: number | null }>(
+          `SELECT id, title, deleted_at FROM documents WHERE id = ?`,
+          [options.targetDocumentId]
+        )
+        if (!targetDoc) {
+          return { status: 'parent_doc_missing' }
+        }
+        const maxOrderRow = this.db.queryOne<{ max_order: string | null }>(
+          `SELECT MAX(sort_order) AS max_order FROM blocks WHERE document_id = ? AND deleted_at IS NULL`,
+          [targetDoc.id]
+        )
+        const appendOrder = nextAppendSortOrder(maxOrderRow?.max_order ?? null)
+        this.db.execute(
+          `UPDATE blocks SET document_id = ?, deleted_at = NULL, updated_at = ? WHERE id IN (${ph})`,
+          [targetDoc.id, now, ...subtreeIds]
+        )
+        this.db.execute(
+          `UPDATE blocks SET parent_block_id = NULL, sort_order = ? WHERE id = ?`,
+          [appendOrder, rootId]
+        )
+        this.db.execute(`UPDATE documents SET updated_at = ? WHERE id = ?`, [now, targetDoc.id])
+        return {
+          status: 'restored',
+          restoredIds: subtreeIds,
+          documentId: targetDoc.id,
+          documentTitle: targetDoc.title,
+          fallbackToEnd: true,
+        }
+      }
+
+      const parentDoc = this.db.queryOne<{ id: string; title: string; deleted_at: number | null }>(
+        `SELECT id, title, deleted_at FROM documents WHERE id = ?`,
+        [root.document_id]
+      )
+      if (!parentDoc) {
+        return { status: 'parent_doc_missing' }
+      }
+      if (parentDoc.deleted_at != null) {
+        if (!options?.restoreParentDocument) {
+          return {
+            status: 'parent_doc_trashed',
+            documentId: parentDoc.id,
+            documentTitle: parentDoc.title,
+          }
+        }
+        this.db.execute(
+          `UPDATE documents SET deleted_at = NULL, updated_at = ? WHERE id = ?`,
+          [now, parentDoc.id]
+        )
+      }
+
+      // Check whether the original parent block is still live in this document
+      let fallbackToEnd = false
+      let newParentId = root.parent_block_id
+      let newSortOrder = root.sort_order
+
+      if (root.parent_block_id) {
+        const parentBlock = this.db.queryOne<{ id: string; document_id: string; deleted_at: number | null }>(
+          `SELECT id, document_id, deleted_at FROM blocks WHERE id = ?`,
+          [root.parent_block_id]
+        )
+        if (!parentBlock || parentBlock.document_id !== parentDoc.id || parentBlock.deleted_at != null) {
+          fallbackToEnd = true
+          newParentId = null
+          const maxOrderRow = this.db.queryOne<{ max_order: string | null }>(
+            `SELECT MAX(sort_order) AS max_order FROM blocks WHERE document_id = ? AND deleted_at IS NULL`,
+            [parentDoc.id]
+          )
+          newSortOrder = nextAppendSortOrder(maxOrderRow?.max_order ?? null)
+        }
+      }
+
+      this.db.execute(
+        `UPDATE blocks SET deleted_at = NULL, updated_at = ? WHERE id IN (${ph})`,
+        [now, ...subtreeIds]
+      )
+      if (fallbackToEnd) {
+        this.db.execute(
+          `UPDATE blocks SET parent_block_id = ?, sort_order = ? WHERE id = ?`,
+          [newParentId, newSortOrder, rootId]
+        )
+      }
+      this.db.execute(`UPDATE documents SET updated_at = ? WHERE id = ?`, [now, parentDoc.id])
+
+      return {
+        status: 'restored',
+        restoredIds: subtreeIds,
+        documentId: parentDoc.id,
+        documentTitle: parentDoc.title,
+        fallbackToEnd,
+      }
+    })
+  }
+
+  deleteBlockSubtreePermanently(rootId: string): void {
+    runInTransaction(this.db, () => {
+      const subtreeIds = this.collectTrashedSubtreeIds(rootId)
+      if (subtreeIds.length === 0) return
+      const ph = subtreeIds.map(() => '?').join(',')
+      this.db.execute(`DELETE FROM blocks WHERE id IN (${ph}) AND deleted_at IS NOT NULL`, subtreeIds)
+    })
+  }
+
+  emptyTrashedBlocks(): number {
+    const row = this.db.queryOne<{ cnt: number }>(
+      `SELECT COUNT(*) AS cnt FROM blocks WHERE deleted_at IS NOT NULL`
+    )
+    const cnt = row?.cnt ?? 0
+    if (cnt > 0) {
+      this.db.execute(`DELETE FROM blocks WHERE deleted_at IS NOT NULL`)
+    }
+    return cnt
   }
 }

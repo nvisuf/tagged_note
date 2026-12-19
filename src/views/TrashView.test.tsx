@@ -3,7 +3,9 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { TrashView } from './TrashView'
 import { createSqliteAdapter } from '../db/sqlite-adapter'
 import { DocumentRepository } from '../db/repositories/document-repo'
+import { BlockRepository } from '../db/repositories/block-repo'
 import { TagRepository } from '../db/repositories/tag-repo'
+import type { BackupClientApi } from '../db/database-service'
 
 describe('TrashView Integration', () => {
   let docRepo: DocumentRepository
@@ -471,5 +473,105 @@ describe('TrashView Integration', () => {
     await waitFor(() => {
       expect(reloadedTagRepo.listTrashedPresets().length).toBe(0)
     })
+  })
+
+  it('displays trashed boxes, restores live-doc box, and prompts when parent doc is trashed', async () => {
+    const db = await createSqliteAdapter({ inMemory: true })
+    const dRepo = new DocumentRepository(db)
+    const bRepo = new BlockRepository(db)
+    const tRepo = new TagRepository(db)
+
+    const liveDoc = dRepo.createDocument({ id: 'd_live', title: '在线文档' })
+    const deadDoc = dRepo.createDocument({ id: 'd_dead', title: '已删文档' })
+    bRepo.createBlock({
+      id: 'b_live_restore',
+      document_id: liveDoc.id,
+      type: 'boxBlock',
+      content_json: '{}',
+      content_text: '待还原的盒子',
+      sort_order: 'a00000',
+    })
+    bRepo.trashBlock('b_live_restore', 1000)
+
+    bRepo.createBlock({
+      id: 'b_orphan',
+      document_id: deadDoc.id,
+      type: 'boxBlock',
+      content_json: '{}',
+      content_text: '父文档已删的盒子',
+      sort_order: 'a00000',
+    })
+    bRepo.trashBlock('b_orphan', 2000)
+    dRepo.trashDocument(deadDoc.id)
+
+    const onBlockRestored = vi.fn()
+    render(
+      <TrashView
+        docRepo={dRepo}
+        blockRepo={bRepo}
+        tagRepo={tRepo}
+        onBlockRestored={onBlockRestored}
+      />
+    )
+
+    fireEvent.click(await screen.findByTestId('tab-blocks'))
+    expect(await screen.findByTestId('trashed-block-b_live_restore')).toBeInTheDocument()
+    expect(screen.getByTestId('trashed-block-b_orphan')).toBeInTheDocument()
+
+    // Restore block whose parent doc is live
+    fireEvent.click(screen.getByTestId('restore-block-b_live_restore'))
+    await waitFor(() => expect(onBlockRestored).toHaveBeenCalledTimes(1))
+    expect(bRepo.getBlock('b_live_restore')).not.toBeNull()
+
+    // Restore block whose parent doc is trashed -> opens prompt dialog
+    fireEvent.click(screen.getByTestId('restore-block-b_orphan'))
+    expect(await screen.findByTestId('restore-with-parent-doc-btn')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('restore-with-parent-doc-btn'))
+    await waitFor(() => expect(dRepo.getDocument(deadDoc.id)?.deleted_at ?? null).toBeNull())
+    expect(bRepo.getBlock('b_orphan')).not.toBeNull()
+  })
+
+  it('renders backups tab and triggers manual backup', async () => {
+    const mockBackupService: BackupClientApi = {
+      listBackups: vi.fn().mockReturnValue([
+        {
+          filename: 'tagged_note_auto_1797650000000.db',
+          absPath: 'data/backups/auto/tagged_note_auto_1797650000000.db',
+          sizeBytes: 5 * 1024 * 1024,
+          createdAt: 1797650000000,
+          kind: 'auto',
+        },
+      ]),
+      getStatus: vi.fn().mockReturnValue({
+        lastBackupAt: 1797650000000,
+        autoIntervalMs: 15 * 60 * 1000,
+        backupDir: 'data/backups/auto',
+        count: 1,
+        totalBytes: 5 * 1024 * 1024,
+      }),
+      createBackup: vi.fn().mockReturnValue({
+        filename: 'tagged_note_manual_1797651000000.db',
+        absPath: 'data/backups/auto/tagged_note_manual_1797651000000.db',
+        sizeBytes: 5 * 1024 * 1024,
+        createdAt: 1797651000000,
+        kind: 'manual',
+      }),
+      openBackupsFolder: vi.fn(),
+    }
+
+    render(
+      <TrashView
+        docRepo={docRepo}
+        tagRepo={tagRepo}
+        backupService={mockBackupService}
+      />
+    )
+
+    fireEvent.click(await screen.findByTestId('tab-backups'))
+    expect(await screen.findByTestId('backups-panel')).toBeInTheDocument()
+    expect(screen.getByTestId('backup-entry-tagged_note_auto_1797650000000.db')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('manual-backup-btn'))
+    await waitFor(() => expect(mockBackupService.createBackup).toHaveBeenCalledWith('manual'))
   })
 })

@@ -49,3 +49,4 @@ export {
   type ContextMenuItem,
   type ContextMenuContextValue,
 } from "./context-menu"
+export { HalfStarRating } from "./half-star-rating"

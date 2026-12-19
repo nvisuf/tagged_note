@@ -91,8 +91,8 @@ function ensureSanitizeHooks(): void {
     ) {
       const href = (node as Element).getAttribute('href')?.trim() || ''
       if (/^https?:\/\//i.test(href)) {
-        ;(node as Element).setAttribute('target', '_blank')
-        ;(node as Element).setAttribute('rel', 'noopener noreferrer')
+        ; (node as Element).setAttribute('target', '_blank')
+          ; (node as Element).setAttribute('rel', 'noopener noreferrer')
       }
     }
   })
@@ -476,17 +476,15 @@ const RawHtmlNodeView: React.FC<NodeViewProps> = ({
   return (
     <NodeViewWrapper
       ref={wrapperRef}
-      className={`group/html relative my-2 w-full box-border rounded-lg border bg-background/60 overflow-hidden transition-colors ${
-        isResizing || selected ? 'border-primary ring-2 ring-primary/20' : 'border-border'
-      }`}
+      className={`group/html relative my-2 w-full box-border rounded-lg border bg-background/60 overflow-hidden transition-colors ${isResizing || selected ? 'border-primary ring-2 ring-primary/20' : 'border-border'
+        }`}
       contentEditable={false}
       data-testid="raw-html-block"
       data-width={String(activeWidth)}
     >
       <div
-        className={`flex items-center justify-between gap-2 px-2.5 py-1 bg-muted/50 text-xs text-muted-foreground select-none ${
-          collapsed ? '' : 'border-b border-border'
-        }`}
+        className={`flex items-center justify-between gap-2 px-2.5 py-1 bg-muted/50 text-xs text-muted-foreground select-none ${collapsed ? '' : 'border-b border-border'
+          }`}
       >
         <div className="flex items-center gap-1.5 min-w-0 flex-1">
           <button
@@ -516,7 +514,7 @@ const RawHtmlNodeView: React.FC<NodeViewProps> = ({
               <span>{summaryText}</span>
             </button>
           ) : (
-            <span className="truncate shrink-0">HTML 块（点击可直接编辑）</span>
+            <span className="truncate shrink-0">HTML 块</span>
           )}
         </div>
 
@@ -692,16 +690,14 @@ const RawHtmlNodeView: React.FC<NodeViewProps> = ({
         }}
         onDragStart={(e) => e.stopPropagation()}
         title="左右拖动调整宽度（按住 Alt 取消吸附，双击恢复 100%）"
-        className={`absolute top-1 bottom-1 right-0 w-2 cursor-col-resize flex items-center justify-center rounded-r transition-colors z-10 ${
-          isResizing
+        className={`absolute top-1 bottom-1 right-0 w-2 cursor-col-resize flex items-center justify-center rounded-r transition-colors z-10 ${isResizing
             ? 'bg-primary/25'
             : 'opacity-0 group-hover/html:opacity-100 hover:bg-primary/15'
-        }`}
+          }`}
       >
         <div
-          className={`w-0.5 h-6 rounded-full ${
-            isResizing ? 'bg-primary' : 'bg-border group-hover/html:bg-primary/60'
-          }`}
+          className={`w-0.5 h-6 rounded-full ${isResizing ? 'bg-primary' : 'bg-border group-hover/html:bg-primary/60'
+            }`}
         />
       </div>
     </NodeViewWrapper>
@@ -792,111 +788,111 @@ export const RawHtmlBlock = Node.create({
 
       exitRawHtmlBlockToParent:
         (pos?: number) =>
-        ({ state, tr, dispatch }) => {
-          const resolved = resolveRawHtmlBlockPos(state, pos)
-          if (!resolved) return false
+          ({ state, tr, dispatch }) => {
+            const resolved = resolveRawHtmlBlockPos(state, pos)
+            if (!resolved) return false
 
-          const paragraphType = state.schema.nodes.paragraph
-          if (!paragraphType) return false
-
-          const afterPos = resolved.pos + resolved.node.nodeSize
-          const $after = state.doc.resolve(afterPos)
-          const nextNode = $after.nodeAfter
-
-          if (dispatch) {
-            if (nextNode && nextNode.type.name === 'paragraph' && nextNode.content.size === 0) {
-              tr.setSelection(TextSelection.create(tr.doc, afterPos + 1))
-            } else {
-              tr.insert(afterPos, paragraphType.create())
-              tr.setSelection(TextSelection.create(tr.doc, afterPos + 1))
-            }
-            dispatch(tr.scrollIntoView())
-          }
-          return true
-        },
-
-      insertSiblingBoxAfterRawHtml:
-        (pos?: number) =>
-        ({ state, tr, commands }) => {
-          const resolved = resolveRawHtmlBlockPos(state, pos)
-          if (!resolved) return false
-
-          if (!state.schema.nodes.boxBlock) {
-            return commands.exitRawHtmlBlockToParent(resolved.pos)
-          }
-
-          const afterPos = resolved.pos + resolved.node.nodeSize
-          const $after = tr.doc.resolve(afterPos)
-          const nextSelection = $after.nodeAfter?.isTextblock
-            ? TextSelection.create(tr.doc, afterPos + 1)
-            : new GapCursor($after)
-          tr.setSelection(nextSelection)
-          return commands.insertSiblingBox()
-        },
-
-      deleteRawHtmlBlockAt:
-        (pos?: number) =>
-        ({ state, tr, dispatch }) => {
-          const resolved = resolveRawHtmlBlockPos(state, pos)
-          if (!resolved) return false
-
-          const { pos: targetPos, node } = resolved
-          const paragraphType = state.schema.nodes.paragraph
-          const $pos = state.doc.resolve(targetPos)
-          const parentDepth = $pos.depth
-          const parentNode = $pos.node(parentDepth)
-
-          if (parentNode.childCount === 1) {
+            const paragraphType = state.schema.nodes.paragraph
             if (!paragraphType) return false
+
+            const afterPos = resolved.pos + resolved.node.nodeSize
+            const $after = state.doc.resolve(afterPos)
+            const nextNode = $after.nodeAfter
+
             if (dispatch) {
-              tr.replaceWith(targetPos, targetPos + node.nodeSize, paragraphType.create())
-              tr.setSelection(TextSelection.create(tr.doc, targetPos + 1))
+              if (nextNode && nextNode.type.name === 'paragraph' && nextNode.content.size === 0) {
+                tr.setSelection(TextSelection.create(tr.doc, afterPos + 1))
+              } else {
+                tr.insert(afterPos, paragraphType.create())
+                tr.setSelection(TextSelection.create(tr.doc, afterPos + 1))
+              }
               dispatch(tr.scrollIntoView())
             }
             return true
-          }
+          },
 
-          if (dispatch) {
-            const parentStart = parentDepth === 0 ? 0 : $pos.start(parentDepth)
-            const parentEndAfterDelete =
-              (parentDepth === 0 ? state.doc.content.size : $pos.end(parentDepth)) -
-              node.nodeSize
+      insertSiblingBoxAfterRawHtml:
+        (pos?: number) =>
+          ({ state, tr, commands }) => {
+            const resolved = resolveRawHtmlBlockPos(state, pos)
+            if (!resolved) return false
 
-            tr.delete(targetPos, targetPos + node.nodeSize)
-
-            const clampedPos = Math.min(Math.max(targetPos, parentStart), parentEndAfterDelete)
-            const $clamped = tr.doc.resolve(clampedPos)
-
-            let nextSelection: Selection
-            const nearBack = TextSelection.near($clamped, -1)
-            if (
-              nearBack.$from.pos >= parentStart &&
-              nearBack.$from.pos <= parentEndAfterDelete
-            ) {
-              nextSelection = nearBack
-            } else {
-              const nearForward = TextSelection.near($clamped, 1)
-              if (
-                nearForward.$from.pos >= parentStart &&
-                nearForward.$from.pos <= parentEndAfterDelete
-              ) {
-                nextSelection = nearForward
-              } else if (
-                (GapCursor as unknown as { valid?: ($pos: typeof $clamped) => boolean }).valid?.(
-                  $clamped
-                )
-              ) {
-                nextSelection = new GapCursor($clamped)
-              } else {
-                nextSelection = nearBack
-              }
+            if (!state.schema.nodes.boxBlock) {
+              return commands.exitRawHtmlBlockToParent(resolved.pos)
             }
 
+            const afterPos = resolved.pos + resolved.node.nodeSize
+            const $after = tr.doc.resolve(afterPos)
+            const nextSelection = $after.nodeAfter?.isTextblock
+              ? TextSelection.create(tr.doc, afterPos + 1)
+              : new GapCursor($after)
             tr.setSelection(nextSelection)
-            dispatch(tr.scrollIntoView())
-          }
-          return true
-        },
+            return commands.insertSiblingBox()
+          },
+
+      deleteRawHtmlBlockAt:
+        (pos?: number) =>
+          ({ state, tr, dispatch }) => {
+            const resolved = resolveRawHtmlBlockPos(state, pos)
+            if (!resolved) return false
+
+            const { pos: targetPos, node } = resolved
+            const paragraphType = state.schema.nodes.paragraph
+            const $pos = state.doc.resolve(targetPos)
+            const parentDepth = $pos.depth
+            const parentNode = $pos.node(parentDepth)
+
+            if (parentNode.childCount === 1) {
+              if (!paragraphType) return false
+              if (dispatch) {
+                tr.replaceWith(targetPos, targetPos + node.nodeSize, paragraphType.create())
+                tr.setSelection(TextSelection.create(tr.doc, targetPos + 1))
+                dispatch(tr.scrollIntoView())
+              }
+              return true
+            }
+
+            if (dispatch) {
+              const parentStart = parentDepth === 0 ? 0 : $pos.start(parentDepth)
+              const parentEndAfterDelete =
+                (parentDepth === 0 ? state.doc.content.size : $pos.end(parentDepth)) -
+                node.nodeSize
+
+              tr.delete(targetPos, targetPos + node.nodeSize)
+
+              const clampedPos = Math.min(Math.max(targetPos, parentStart), parentEndAfterDelete)
+              const $clamped = tr.doc.resolve(clampedPos)
+
+              let nextSelection: Selection
+              const nearBack = TextSelection.near($clamped, -1)
+              if (
+                nearBack.$from.pos >= parentStart &&
+                nearBack.$from.pos <= parentEndAfterDelete
+              ) {
+                nextSelection = nearBack
+              } else {
+                const nearForward = TextSelection.near($clamped, 1)
+                if (
+                  nearForward.$from.pos >= parentStart &&
+                  nearForward.$from.pos <= parentEndAfterDelete
+                ) {
+                  nextSelection = nearForward
+                } else if (
+                  (GapCursor as unknown as { valid?: ($pos: typeof $clamped) => boolean }).valid?.(
+                    $clamped
+                  )
+                ) {
+                  nextSelection = new GapCursor($clamped)
+                } else {
+                  nextSelection = nearBack
+                }
+              }
+
+              tr.setSelection(nextSelection)
+              dispatch(tr.scrollIntoView())
+            }
+            return true
+          },
     }
   },
 

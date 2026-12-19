@@ -144,7 +144,7 @@ export const ContextMenuProvider: React.FC<{ children: React.ReactNode }> = ({ c
             data-testid="global-context-menu"
             style={{ left: `${coords.left}px`, top: `${coords.top}px` }}
             onContextMenu={(e) => e.preventDefault()}
-            className="fixed z-50 min-w-[10rem] overflow-hidden rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md animate-in fade-in-0 zoom-in-95 duration-100"
+            className="fixed z-[90] min-w-[10rem] overflow-hidden rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md animate-in fade-in-0 zoom-in-95 duration-100"
           >
             {menuState.items.map((item, idx) => {
               if (item.type === 'separator') {

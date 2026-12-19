@@ -161,6 +161,7 @@ export const BlockMetadata = Extension.create<BlockMetadataOptions>({
 
   addProseMirrorPlugins() {
     const types = this.options.types ?? ['blockContainer']
+    const editor = this.editor
 
     return [
       new Plugin({
@@ -169,6 +170,7 @@ export const BlockMetadata = Extension.create<BlockMetadataOptions>({
           const docChanged = transactions.some((tr) => tr.docChanged)
           if (!docChanged) return null
 
+          const isComposing = Boolean(editor.view?.composing)
           const tr = newState.tr
           let modified = false
 
@@ -218,16 +220,15 @@ export const BlockMetadata = Extension.create<BlockMetadataOptions>({
                 newBlockIdMap.set(id, pos)
 
                 // Refresh updatedAt when this block's own body content changes (throttled >1s)
-                const oldEntry = oldBlockMap.get(id)
-                const newBodyNodes = getOwnBodyNodes(node)
-                if (oldEntry && ownBodyChanged(oldEntry.bodyNodes, newBodyNodes)) {
-                  const lastUpdated = Number(node.attrs.updatedAt) || 0
-                  if (now - lastUpdated > 1000) {
-                    tr.setNodeMarkup(pos, undefined, {
-                      ...node.attrs,
-                      updatedAt: now,
-                    })
-                    modified = true
+                if (!isComposing) {
+                  const oldEntry = oldBlockMap.get(id)
+                  const newBodyNodes = getOwnBodyNodes(node)
+                  if (oldEntry && ownBodyChanged(oldEntry.bodyNodes, newBodyNodes)) {
+                    const lastUpdated = Number(node.attrs.updatedAt) || 0
+                    if (now - lastUpdated > 1000) {
+                      tr.setNodeAttribute(pos, 'updatedAt', now)
+                      modified = true
+                    }
                   }
                 }
               }
@@ -235,7 +236,7 @@ export const BlockMetadata = Extension.create<BlockMetadataOptions>({
           })
 
           // Fallback merge detection
-          if (!transactions.some((t) => t.getMeta('blockContainerMerged'))) {
+          if (!transactions.some((t) => t.getMeta('blockContainerMerged') || t.getMeta('blockExplicitlyRemoved'))) {
             for (let i = 0; i < oldOrder.length; i++) {
               const oldBlock = oldOrder[i]
               if (!newBlockIdMap.has(oldBlock.id) && oldBlock.tags.length > 0 && i > 0) {

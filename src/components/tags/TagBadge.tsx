@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useRef, useState } from 'react'
 import { TagPropertyPopover } from './TagPropertyPopover'
 import type { Tag, TagProperty, BlockTagValue, EntityTagValue, TagPreset } from '../../types/domain'
 import { parseOptionsConfig } from '../../types/domain'
@@ -74,6 +74,7 @@ export const TagBadge: React.FC<TagBadgeProps> = ({
   onOverride,
 }) => {
   const [isOpen, setIsOpen] = useState(false)
+  const triggerRef = useRef<HTMLButtonElement>(null)
 
   // Check explicit presetId binding first, then fall back to attribute matching
   const explicitPreset = presetId
@@ -251,6 +252,7 @@ export const TagBadge: React.FC<TagBadgeProps> = ({
   return (
     <div className="relative inline-block select-none">
       <button
+        ref={triggerRef}
         data-testid={`tag-badge-${tag.id}`}
         onClick={() => setIsOpen(!isOpen)}
         className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium bg-blue-500/10 text-blue-500 hover:bg-blue-500/20 border border-blue-500/30 transition-all cursor-pointer"
@@ -292,6 +294,7 @@ export const TagBadge: React.FC<TagBadgeProps> = ({
           allTags={allTags}
           presets={presets}
           onNavigateToTag={onNavigateToTag}
+          anchorRef={triggerRef}
           onUpdateValue={(propId, val, numMin, numMax) => {
             onUpdateValue?.(propId, val, numMin, numMax)
           }}

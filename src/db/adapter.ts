@@ -11,3 +11,22 @@ export interface DatabaseAdapter {
   persistNow?(): void
   close?(): void
 }
+
+export function runInTransaction<T>(db: DatabaseAdapter, fn: () => T): T {
+  if (typeof db.transaction === 'function') {
+    return db.transaction(fn)
+  }
+  db.execute('BEGIN TRANSACTION;')
+  try {
+    const result = fn()
+    db.execute('COMMIT;')
+    return result
+  } catch (err) {
+    try {
+      db.execute('ROLLBACK;')
+    } catch {
+      // Ignore rollback failure
+    }
+    throw err
+  }
+}

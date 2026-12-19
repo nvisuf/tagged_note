@@ -4,6 +4,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createNodeDbContext, type NodeDbContext } from './node-db-service'
 import { ROOT_MARKER_FILENAME, type OsShellActions } from './file-sync-service'
+import { LATEST_SCHEMA_VERSION } from '../db/migrations'
 
 describe('Node Native SQLite (WAL) & FileSyncService Integration', () => {
   let tempRoot: string
@@ -56,11 +57,11 @@ describe('Node Native SQLite (WAL) & FileSyncService Integration', () => {
     fs.rmSync(tempRoot, { recursive: true, force: true })
   })
 
-  it('opens Node SQLite in WAL mode and persists schema v1', () => {
+  it('opens Node SQLite in WAL mode and persists latest schema version', () => {
     const mode = ctx.adapter.queryOne<{ journal_mode: string }>('PRAGMA journal_mode;')
     const version = ctx.adapter.queryOne<{ user_version: number }>('PRAGMA user_version;')
     expect(mode?.journal_mode.toLowerCase()).toBe('wal')
-    expect(version?.user_version).toBe(1)
+    expect(version?.user_version).toBe(LATEST_SCHEMA_VERSION)
     expect(fs.existsSync(dbPath)).toBe(true)
   })
 

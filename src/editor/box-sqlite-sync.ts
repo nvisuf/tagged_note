@@ -2,6 +2,7 @@ import type { Editor } from '@tiptap/core'
 import type { BlockRepository } from '../db/repositories/block-repo'
 import type { TagRepository } from '../db/repositories/tag-repo'
 import type { AssetRepository, SyncBlockAssetRef } from '../db/repositories/asset-repo'
+import type { SnapshotRepository } from '../db/repositories/snapshot-repo'
 import type { MaybeAsyncRepo } from '../db/rpc-client'
 import type { Block, EntityTagInstance } from '../types/domain'
 import { generateBlockId } from './block-operations'
@@ -20,6 +21,9 @@ function extractNodeText(node: any): string {
   }
   if (node.type === 'image' || node.type === 'inlineImage') {
     return typeof node.attrs?.alt === 'string' ? node.attrs.alt : ''
+  }
+  if (node.type === 'assetFile') {
+    return typeof node.attrs?.name === 'string' ? node.attrs.name : ''
   }
   if (node.type === 'rawHtmlBlock') {
     const html = typeof node.attrs?.html === 'string' ? node.attrs.html : ''
@@ -299,6 +303,62 @@ export async function loadBoxDocFromSqlite(
   }
 }
 
+const SUBSTANTIVE_NODE_TYPES = new Set([
+  'image',
+  'inlineImage',
+  'table',
+  'blockMath',
+  'inlineMath',
+  'rawHtmlBlock',
+  'codeBlock',
+])
+
+function hasSubstantiveContentNode(node: any): boolean {
+  if (!node || typeof node !== 'object') return false
+  if (typeof node.type === 'string' && SUBSTANTIVE_NODE_TYPES.has(node.type)) return true
+  if (Array.isArray(node.content)) {
+    return node.content.some(hasSubstantiveContentNode)
+  }
+  return false
+}
+
+export function isSubstantiveBlock(block: Block, tagCount: number): boolean {
+  if (block.type === 'dateDivider') return false
+  if ((block.content_text || '').trim().length > 0) return true
+  if (tagCount > 0) return true
+  if (block.content_json) {
+    try {
+      const parsed = JSON.parse(block.content_json)
+      if (hasSubstantiveContentNode(parsed)) return true
+    } catch {
+      // Ignore malformed JSON
+    }
+  }
+  return false
+}
+
+function collectEditorBlockIdsAndTextLen(nodes: any[]): { ids: Set<string>; textLen: number } {
+  const ids = new Set<string>()
+  let textLen = 0
+  const visit = (list: any[]) => {
+    for (const node of list) {
+      if (!node || typeof node !== 'object') continue
+      if (node.type === 'boxBlock' || node.type === 'dateDivider') {
+        if (typeof node.attrs?.blockId === 'string' && node.attrs.blockId) {
+          ids.add(node.attrs.blockId)
+        }
+        if (node.type === 'boxBlock' && Array.isArray(node.content)) {
+          const ownText = extractBoxPlainText(node.content)
+          textLen += ownText.trim().length
+          visit(node.content)
+        }
+      }
+    }
+  }
+  visit(nodes)
+  return { ids, textLen }
+}
+
 /**
  * Recursively persists the `boxBlock` tree to SQLite, preserving exact interleaved order
  * of inline/block nodes and child `boxBlock`s via `{ type: 'boxRef', blockId }`.
@@ -308,7 +368,8 @@ export async function saveBoxDocToSqlite(
   editor: Editor,
   blockRepo: MaybeAsyncRepo<BlockRepository>,
   tagRepo: MaybeAsyncRepo<TagRepository>,
-  assetRepo?: MaybeAsyncRepo<AssetRepository>
+  assetRepo?: MaybeAsyncRepo<AssetRepository>,
+  snapshotRepo?: MaybeAsyncRepo<SnapshotRepository>
 ) {
   const docJson = editor.getJSON()
   const topLevelNodes = docJson.content || []
@@ -318,6 +379,37 @@ export async function saveBoxDocToSqlite(
   const batchExistingTags = await tagRepo.getBatchEntityTagsAndValues(
     existingBlocks.map((b) => ({ entityType: 'block' as const, entityId: b.id }))
   )
+
+  // Major-change pre-capture BEFORE mutating SQLite
+  if (snapshotRepo && existingBlocks.length > 0) {
+    try {
+      const { ids: incomingIds, textLen: newTextLen } = collectEditorBlockIdsAndTextLen(topLevelNodes)
+      let removedSubstantiveCount = 0
+      let oldTextLen = 0
+      for (const b of existingBlocks) {
+        if (b.type !== 'dateDivider') {
+          oldTextLen += (b.content_text || '').trim().length
+        }
+        if (!incomingIds.has(b.id)) {
+          const tagCount = (batchExistingTags.tagsByKey[`block:${b.id}`] || []).length
+          if (isSubstantiveBlock(b, tagCount)) {
+            removedSubstantiveCount++
+          }
+        }
+      }
+      const isMajorDrop =
+        removedSubstantiveCount >= 2 ||
+        (oldTextLen - newTextLen >= 50 && newTextLen <= oldTextLen * 0.7)
+      if (isMajorDrop) {
+        await snapshotRepo.captureSnapshot(documentId, {
+          trigger: 'major_change',
+          label: '大改动前自动抢拍',
+        })
+      }
+    } catch (err) {
+      console.error('Major-change pre-snapshot failed:', err)
+    }
+  }
 
   const newBlockIds = new Set<string>()
   let globalOrderCounter = 0
@@ -341,15 +433,28 @@ export async function saveBoxDocToSqlite(
         const content_text = date
 
         if (!existingMap.has(blockId)) {
-          await blockRepo.createBlock({
-            id: blockId,
-            document_id: documentId,
-            parent_block_id: parentBlockId,
-            type: 'dateDivider',
-            content_json,
-            content_text,
-            sort_order,
-          })
+          const trashedExisting = await blockRepo.getBlock(blockId, true)
+          if (trashedExisting) {
+            await blockRepo.restoreBlockInPlace(blockId)
+            await blockRepo.updateBlock(blockId, {
+              parent_block_id: parentBlockId,
+              type: 'dateDivider',
+              content_json,
+              content_text,
+              sort_order,
+              updated_at: Date.now(),
+            })
+          } else {
+            await blockRepo.createBlock({
+              id: blockId,
+              document_id: documentId,
+              parent_block_id: parentBlockId,
+              type: 'dateDivider',
+              content_json,
+              content_text,
+              sort_order,
+            })
+          }
         } else {
           const existing = existingMap.get(blockId)!
           const needsUpdate =
@@ -429,15 +534,33 @@ export async function saveBoxDocToSqlite(
       }
 
       if (!existingMap.has(blockId)) {
-        await blockRepo.createBlock({
-          id: blockId,
-          document_id: documentId,
-          parent_block_id: parentBlockId,
-          type: blockType,
-          content_json,
-          content_text,
-          sort_order,
-        })
+        const trashedExisting = await blockRepo.getBlock(blockId, true)
+        if (trashedExisting) {
+          // Resurrected by undo after a recent soft-delete: restore in place to avoid PK collision
+          await blockRepo.restoreBlockInPlace(blockId)
+          await blockRepo.updateBlock(blockId, {
+            parent_block_id: parentBlockId,
+            type: blockType,
+            content_json,
+            content_text,
+            sort_order,
+            updated_at: updatedAt,
+          })
+        } else {
+          await blockRepo.createBlock({
+            id: blockId,
+            document_id: documentId,
+            parent_block_id: parentBlockId,
+            type: blockType,
+            content_json,
+            content_text,
+            sort_order,
+            created_at:
+              typeof node.attrs?.createdAt === 'number' && Number.isFinite(node.attrs.createdAt)
+                ? node.attrs.createdAt
+                : undefined,
+          })
+        }
         if (bindings.length > 0) {
           await tagRepo.setBlockTagInstances(
             blockId,
@@ -493,17 +616,24 @@ export async function saveBoxDocToSqlite(
         const assetRefs = extractAssetRefsFromContentJson(content_json)
         const syncedRefs: SyncBlockAssetRef[] = []
         for (const ref of assetRefs) {
-          const { asset } = await assetRepo.upsertAssetByPath({
-            root_id: DEFAULT_STORAGE_ROOT_ID,
-            relative_path: ref.relativePath,
-            sha256: ref.sha256,
-            original_name: ref.originalName,
-            ext: ref.ext,
-            mime_type: ref.mimeType,
-            asset_kind: 'image',
-            preview_status: 'ready',
-          })
-          syncedRefs.push({ assetId: asset.id, role: ref.role })
+          if (ref.kind === 'assetId') {
+            const existing = await assetRepo.getAsset(ref.assetId, true)
+            if (existing) {
+              syncedRefs.push({ assetId: existing.id, role: ref.role })
+            }
+          } else {
+            const { asset } = await assetRepo.upsertAssetByPath({
+              root_id: DEFAULT_STORAGE_ROOT_ID,
+              relative_path: ref.relativePath,
+              sha256: ref.sha256,
+              original_name: ref.originalName,
+              ext: ref.ext,
+              mime_type: ref.mimeType,
+              asset_kind: 'image',
+              preview_status: 'ready',
+            })
+            syncedRefs.push({ assetId: asset.id, role: ref.role })
+          }
         }
         await assetRepo.syncBlockAssets(blockId, syncedRefs)
       }
@@ -516,9 +646,43 @@ export async function saveBoxDocToSqlite(
 
   await visitBoxes(topLevelNodes, null)
 
-  for (const b of existingBlocks) {
-    if (!newBlockIds.has(b.id)) {
-      await blockRepo.deleteBlock(b.id)
+  // Soft-delete substantive removed blocks (and their removed ancestors/subtree);
+  // hard-delete blank boxes and dateDividers with no substantive descendants.
+  const removedBlocks = existingBlocks.filter((b) => !newBlockIds.has(b.id))
+  if (removedBlocks.length > 0) {
+    const removedMap = new Map(removedBlocks.map((b) => [b.id, b]))
+    const toSoftDeleteIds = new Set<string>()
+    for (const b of removedBlocks) {
+      const tagCount = (batchExistingTags.tagsByKey[`block:${b.id}`] || []).length
+      if (isSubstantiveBlock(b, tagCount)) {
+        toSoftDeleteIds.add(b.id)
+        // Keep any removed ancestors so the subtree hierarchy stays intact in Trash
+        let parentId = b.parent_block_id
+        const guard = new Set<string>([b.id])
+        while (parentId && removedMap.has(parentId) && !guard.has(parentId)) {
+          guard.add(parentId)
+          toSoftDeleteIds.add(parentId)
+          parentId = removedMap.get(parentId)!.parent_block_id
+        }
+      }
+    }
+
+    const deleteTs = Date.now()
+    for (const b of removedBlocks) {
+      if (toSoftDeleteIds.has(b.id)) {
+        await blockRepo.trashBlock(b.id, deleteTs)
+      } else {
+        await blockRepo.deleteBlock(b.id)
+      }
+    }
+  }
+
+  // Periodic 5-minute auto-snapshot after saving
+  if (snapshotRepo) {
+    try {
+      await snapshotRepo.captureAutoSnapshotIfDue(documentId, 5 * 60 * 1000)
+    } catch (err) {
+      console.error('Auto-snapshot after save failed:', err)
     }
   }
 }

@@ -18,13 +18,27 @@ import {
 interface TagManagerViewProps {
   tagRepo: MaybeAsyncRepo<TagRepository>
   tagSchemaCache?: TagSchemaCacheReader
+  initialTagId?: string | null
+  onSelectedTagChange?: (tagId: string | null) => void
   onSelectTagForQuery?: (tagId: string) => void
 }
 
-export const TagManagerView: React.FC<TagManagerViewProps> = ({ tagRepo, tagSchemaCache, onSelectTagForQuery }) => {
+export const TagManagerView: React.FC<TagManagerViewProps> = ({
+  tagRepo,
+  tagSchemaCache,
+  initialTagId,
+  onSelectedTagChange,
+  onSelectTagForQuery,
+}) => {
   const storeSelectedTagId = useAppStore((s) => s.selectedTagId)
+  const effectiveInitialTagId = initialTagId !== undefined ? initialTagId : storeSelectedTagId
   const [tags, setTags] = useState<Tag[]>([])
-  const [selectedTagId, setSelectedTagId] = useState<string | null>(storeSelectedTagId || null)
+  const [selectedTagId, setSelectedTagId] = useState<string | null>(effectiveInitialTagId || null)
+
+  const handleSelectTag = (nextId: string | null) => {
+    setSelectedTagId(nextId)
+    onSelectedTagChange?.(nextId)
+  }
   const [properties, setProperties] = useState<TagProperty[]>([])
   const [inheritedProperties, setInheritedProperties] = useState<EffectiveTagProperty[]>([])
   const [allProperties, setAllProperties] = useState<Property[]>([])
@@ -51,9 +65,9 @@ export const TagManagerView: React.FC<TagManagerViewProps> = ({ tagRepo, tagSche
     ])
     setTags(list)
     useAppStore.getState().setTags(list)
-    const storeSelected = useAppStore.getState().selectedTagId
-    if (storeSelected && list.some((t) => t.id === storeSelected)) {
-      setSelectedTagId(storeSelected)
+    const preferredSelected = initialTagId !== undefined ? initialTagId : useAppStore.getState().selectedTagId
+    if (preferredSelected && list.some((t) => t.id === preferredSelected)) {
+      setSelectedTagId(preferredSelected)
     } else if (!selectedTagId && list.length > 0) {
       setSelectedTagId(list[0].id)
     }
@@ -118,10 +132,11 @@ export const TagManagerView: React.FC<TagManagerViewProps> = ({ tagRepo, tagSche
   }, [])
 
   useEffect(() => {
-    if (storeSelectedTagId && tags.some((t) => t.id === storeSelectedTagId)) {
-      setSelectedTagId(storeSelectedTagId)
+    const preferred = initialTagId !== undefined ? initialTagId : storeSelectedTagId
+    if (preferred && tags.some((t) => t.id === preferred)) {
+      setSelectedTagId(preferred)
     }
-  }, [storeSelectedTagId, tags])
+  }, [initialTagId, storeSelectedTagId, tags])
 
   useEffect(() => {
     if (selectedTagId) {
@@ -336,7 +351,7 @@ export const TagManagerView: React.FC<TagManagerViewProps> = ({ tagRepo, tagSche
         selectedTagId={selectedTagId}
         searchQuery={searchQuery}
         onSearchQueryChange={setSearchQuery}
-        onSelectTag={setSelectedTagId}
+        onSelectTag={handleSelectTag}
         onCreateTag={handleCreateTag}
         onDeleteTag={handleDeleteTag}
       />
@@ -351,7 +366,7 @@ export const TagManagerView: React.FC<TagManagerViewProps> = ({ tagRepo, tagSche
               tagRepo={tagRepo}
               parentTags={parentTags}
               childTags={childTags}
-              onSelectTag={setSelectedTagId}
+              onSelectTag={handleSelectTag}
               onSelectTagForQuery={onSelectTagForQuery}
               onDeleteTag={handleDeleteTag}
               onAddParentTag={handleAddParentTag}
@@ -367,7 +382,7 @@ export const TagManagerView: React.FC<TagManagerViewProps> = ({ tagRepo, tagSche
               allProperties={allProperties}
               tags={tags}
               allPresets={allPresets}
-              onSelectTag={setSelectedTagId}
+              onSelectTag={handleSelectTag}
               onAttachProperty={handleAttachProperty}
               onDetachProperty={handleDetachProperty}
               onDeleteUnattachedProperty={handleDeleteUnattachedProperty}

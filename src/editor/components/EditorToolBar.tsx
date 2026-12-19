@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { pasteHtmlBlockFromClipboard } from '../extensions/RawHtmlBlock';
 import { uploadImageFile } from '../../services/asset-storage';
+import { useAppStore } from '../../store/useAppStore';
 
 interface EditorToolbarProps {
     editor: Editor | null;
@@ -42,7 +43,8 @@ export const Toolbar = ({ editor, leadingActions, extraActions, className }: Edi
         const file = e.target.files?.[0];
         e.target.value = '';
         if (!file) return;
-        const { src, mediaId } = await uploadImageFile(file, file.name);
+        const targetFolderId = useAppStore.getState().editorImageUploadFolderId;
+        const { src, mediaId } = await uploadImageFile(file, file.name, { targetFolderId });
         if (src) {
             editor
                 .chain()

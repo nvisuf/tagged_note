@@ -62,12 +62,13 @@ export const EntityTagBar: React.FC<EntityTagBarProps> = ({
   const [localVersion, setLocalVersion] = useState(0)
   const [pickerAnchor, setPickerAnchor] = useState<{ x: number; y: number } | null>(null)
   const [overrideConfirm, setOverrideConfirm] = useState<PendingOverrideConfirm | null>(null)
+  const [createdTagsMap, setCreatedTagsMap] = useState<Record<string, Tag>>({})
 
   const tagDefinitions = useMemo(() => {
-    const map: Record<string, Tag> = {}
+    const map: Record<string, Tag> = { ...createdTagsMap }
     for (const t of allTags) map[t.id] = t
     return map
-  }, [allTags])
+  }, [allTags, createdTagsMap])
 
   const [ownInstances, setOwnInstances] = useState<EntityTagInstance[]>([])
   const [ownValues, setOwnValues] = useState<EntityTagValue[]>([])
@@ -158,6 +159,7 @@ export const EntityTagBar: React.FC<EntityTagBarProps> = ({
       name,
       color: '#8b5cf6',
     })
+    setCreatedTagsMap((prev) => ({ ...prev, [newTag.id]: newTag }))
     await handleAddTag(newTag)
   }
 

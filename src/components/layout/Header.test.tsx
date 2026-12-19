@@ -1,5 +1,5 @@
-import { render, screen, fireEvent } from '@testing-library/react'
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { render, screen, fireEvent, act } from '@testing-library/react'
+import { describe, it, expect, beforeEach } from 'vitest'
 import { Header } from './Header'
 import { useAppStore } from '../../store/useAppStore'
 
@@ -67,8 +67,7 @@ describe('Header Title and View Rendering', () => {
     expect(screen.getByText('文档编辑')).toBeDefined()
   })
 
-  it('renders editable title input when activeView is editor and document exists', () => {
-    const handleTitleChange = vi.fn()
+  it('renders active document title in header tab when activeView is editor and document exists', () => {
     useAppStore.setState({
       activeView: 'editor',
       activeDocumentId: 'doc-1',
@@ -82,11 +81,55 @@ describe('Header Title and View Rendering', () => {
       ],
     })
 
-    render(<Header onTitleChange={handleTitleChange} />)
-    const input = screen.getByDisplayValue('我的测试笔记') as HTMLInputElement
-    expect(input).toBeDefined()
+    render(<Header />)
+    expect(screen.getByText('我的测试笔记')).toBeDefined()
+  })
 
-    fireEvent.change(input, { target: { value: '更新笔记' } })
-    expect(handleTitleChange).toHaveBeenCalledWith('更新笔记')
+  it('navigates back and forward through view/folder history', () => {
+    useAppStore.setState({
+      activeView: 'home',
+      activeDocumentId: null,
+      selectedDatabaseFolderId: null,
+      selectedDatabaseRootId: null,
+      databaseShowMissingOnly: false,
+      selectedTagId: null,
+      navHistory: [
+        {
+          activeView: 'home',
+          activeDocumentId: null,
+          selectedDatabaseFolderId: null,
+          selectedDatabaseRootId: null,
+          databaseShowMissingOnly: false,
+          selectedTagId: null,
+        },
+      ],
+      navHistoryIndex: 0,
+    })
+
+    render(<Header />)
+    const backBtn = screen.getByTestId('nav-back-btn') as HTMLButtonElement
+    const forwardBtn = screen.getByTestId('nav-forward-btn') as HTMLButtonElement
+    expect(backBtn.disabled).toBe(true)
+    expect(forwardBtn.disabled).toBe(true)
+
+    act(() => {
+      useAppStore.getState().setActiveView('tags')
+      useAppStore.getState().selectDatabaseFolder('f_1', 'root_1')
+    })
+
+    expect(useAppStore.getState().activeView).toBe('database')
+    expect(useAppStore.getState().selectedDatabaseFolderId).toBe('f_1')
+    expect(backBtn.disabled).toBe(false)
+
+    fireEvent.click(backBtn)
+    expect(useAppStore.getState().activeView).toBe('tags')
+    expect(forwardBtn.disabled).toBe(false)
+
+    fireEvent.click(backBtn)
+    expect(useAppStore.getState().activeView).toBe('home')
+    expect(backBtn.disabled).toBe(true)
+
+    fireEvent.click(forwardBtn)
+    expect(useAppStore.getState().activeView).toBe('tags')
   })
 })

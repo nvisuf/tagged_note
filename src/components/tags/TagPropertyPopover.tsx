@@ -1,4 +1,5 @@
-import React, { useRef, useEffect, useState } from 'react'
+import React, { useRef, useEffect, useLayoutEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { X, ExternalLink, Zap, Tag as TagIcon, Trash2 } from 'lucide-react'
 import type { Tag, TagProperty, BlockTagValue, EntityTagValue, TagPreset } from '../../types/domain'
 import { parseOptionsConfig } from '../../types/domain'
@@ -22,6 +23,7 @@ interface TagPropertyPopoverProps {
   allTags?: Tag[]
   presets?: TagPreset[]
   onNavigateToTag?: (tagId: string) => void
+  anchorRef?: React.RefObject<HTMLElement | null>
 }
 
 interface UnifiedTagPickerProps {
@@ -190,20 +192,53 @@ export const TagPropertyPopover: React.FC<TagPropertyPopoverProps> = ({
   allTags = [],
   presets = [],
   onNavigateToTag,
+  anchorRef,
 }) => {
   const popoverRef = useRef<HTMLDivElement>(null)
+  const [coords, setCoords] = useState<{ left: number; top: number }>(() => {
+    const rect = anchorRef?.current?.getBoundingClientRect()
+    return {
+      left: rect ? rect.left : 16,
+      top: rect ? rect.bottom + 6 : 64,
+    }
+  })
+
+  useLayoutEffect(() => {
+    if (typeof window === 'undefined' || !popoverRef.current) return
+    const popRect = popoverRef.current.getBoundingClientRect()
+    const anchorRect = anchorRef?.current?.getBoundingClientRect()
+    const popW = popRect.width > 0 ? popRect.width : 288
+    const popH = popRect.height > 0 ? popRect.height : 240
+    const pad = 8
+
+    let rawLeft = anchorRect ? anchorRect.left : 16
+    let rawTop = anchorRect ? anchorRect.bottom + 6 : 64
+
+    if (rawTop + popH > window.innerHeight - pad && anchorRect && anchorRect.top - popH - 6 >= pad) {
+      rawTop = anchorRect.top - popH - 6
+    }
+
+    const maxLeft = Math.max(pad, window.innerWidth - popW - pad)
+    const maxTop = Math.max(pad, window.innerHeight - popH - pad)
+    setCoords({
+      left: Math.min(Math.max(pad, rawLeft), maxLeft),
+      top: Math.min(Math.max(pad, rawTop), maxTop),
+    })
+  }, [anchorRef, properties.length])
 
   useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
-      if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
-        onClose()
-      }
+      const target = e.target as Node | null
+      if (!target) return
+      if (popoverRef.current?.contains(target)) return
+      if (anchorRef?.current?.contains(target)) return
+      onClose()
     }
     document.addEventListener('mousedown', handleClickOutside)
     return () => {
       document.removeEventListener('mousedown', handleClickOutside)
     }
-  }, [onClose])
+  }, [onClose, anchorRef])
 
   const getValueForProp = (propId: string): BlockTagValue | EntityTagValue | undefined => {
     return values.find((v) => v.property_id === propId)
@@ -218,10 +253,19 @@ export const TagPropertyPopover: React.FC<TagPropertyPopoverProps> = ({
     }
   }
 
-  return (
+  const content = (
     <div
       ref={popoverRef}
-      className="absolute top-7 left-0 z-50 w-72 bg-popover text-popover-foreground rounded-xl shadow-xl border border-border p-3.5 text-xs space-y-3 animate-in fade-in zoom-in-95 duration-150"
+      data-tag-popover-portal="true"
+      style={
+        typeof document !== 'undefined'
+          ? { left: `${coords.left}px`, top: `${coords.top}px` }
+          : undefined
+      }
+      onMouseDown={(e) => e.stopPropagation()}
+      className={`${
+        typeof document !== 'undefined' ? 'fixed z-[75]' : 'absolute top-7 left-0 z-50'
+      } w-72 max-w-[calc(100vw-16px)] max-h-[calc(100vh-16px)] overflow-y-auto bg-popover text-popover-foreground rounded-xl shadow-xl border border-border p-3.5 text-xs space-y-3 animate-in fade-in zoom-in-95 duration-150`}
     >
       {/* Header */}
       <div className="flex items-center justify-between border-b border-border pb-2">
@@ -594,4 +638,6 @@ export const TagPropertyPopover: React.FC<TagPropertyPopoverProps> = ({
       </div>
     </div>
   )
+
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content
 }

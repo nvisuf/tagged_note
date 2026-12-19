@@ -1,18 +1,20 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
-import { ChevronLeft, ChevronRight, X, ZoomIn, ZoomOut } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Database, X, ZoomIn, ZoomOut } from 'lucide-react'
 
 export interface LightboxImageItem {
   src: string
   alt?: string
   isInline: boolean
+  mediaId?: string | null
 }
 
 interface ImageLightboxProps {
   images: LightboxImageItem[]
   initialIndex: number | null
   onClose: () => void
+  onOpenInDatabase?: (item: LightboxImageItem) => void
 }
 
 const MIN_SCALE = 0.25
@@ -32,6 +34,10 @@ export function collectDocumentImages(doc: ProseMirrorNode): LightboxImageItem[]
     if (node.type.name === 'image' || node.type.name === 'inlineImage') {
       const src = typeof node.attrs.src === 'string' ? node.attrs.src : ''
       if (src) {
+        const mediaId =
+          typeof node.attrs.mediaId === 'string' && node.attrs.mediaId
+            ? node.attrs.mediaId
+            : undefined
         items.push({
           src,
           alt:
@@ -39,6 +45,7 @@ export function collectDocumentImages(doc: ProseMirrorNode): LightboxImageItem[]
               ? node.attrs.alt
               : undefined,
           isInline: node.type.name === 'inlineImage',
+          ...(mediaId ? { mediaId } : {}),
         })
       }
     }
@@ -51,6 +58,7 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({
   images,
   initialIndex,
   onClose,
+  onOpenInDatabase,
 }) => {
   const [scale, setScale] = useState(1)
   const [excludeInline, setExcludeInline] = useState(false)
@@ -193,6 +201,26 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({
         </button>
 
         <div className="w-px h-4 bg-white/20 mx-0.5" />
+
+        {onOpenInDatabase &&
+          activeEntry &&
+          (Boolean(activeEntry.item.mediaId) ||
+            activeEntry.item.src.startsWith('/api/fs-file') ||
+            activeEntry.item.src.startsWith('/api/assets/')) && (
+            <>
+              <button
+                type="button"
+                data-testid="lightbox-open-in-database-btn"
+                onClick={() => onOpenInDatabase(activeEntry.item)}
+                className="flex items-center gap-1 px-2 py-0.5 rounded hover:bg-white/15 text-xs text-cyan-300 transition-colors"
+                title="在素材库中定位此图片"
+              >
+                <Database className="w-3.5 h-3.5" />
+                <span>在素材库查看</span>
+              </button>
+              <div className="w-px h-4 bg-white/20 mx-0.5" />
+            </>
+          )}
 
         <button
           type="button"

@@ -122,13 +122,14 @@ export class QueryRepository {
         SELECT b.id, b.document_id, b.id, 0, ',' || b.id || ','
         FROM blocks b
         JOIN documents d ON b.document_id = d.id
-        WHERE d.deleted_at IS NULL
+        WHERE d.deleted_at IS NULL AND b.deleted_at IS NULL
         UNION ALL
         SELECT ba.block_id, ba.document_id, p.id, ba.depth + 1, ba.path || p.id || ','
         FROM block_ancestors ba
         JOIN blocks cur ON ba.ancestor_block_id = cur.id
         JOIN blocks p ON cur.parent_block_id = p.id
-        WHERE ba.depth < 32
+        WHERE p.deleted_at IS NULL
+          AND ba.depth < 32
           AND instr(ba.path, ',' || p.id || ',') = 0
       ),
       target_entities(target_type, target_id, updated_at) AS (
@@ -136,7 +137,7 @@ export class QueryRepository {
         UNION ALL
         SELECT 'document', id, updated_at FROM documents WHERE deleted_at IS NULL
         UNION ALL
-        SELECT 'block', b.id, b.updated_at FROM blocks b JOIN documents d ON b.document_id = d.id WHERE d.deleted_at IS NULL
+        SELECT 'block', b.id, b.updated_at FROM blocks b JOIN documents d ON b.document_id = d.id WHERE d.deleted_at IS NULL AND b.deleted_at IS NULL
         UNION ALL
         SELECT 'asset', id, updated_at FROM assets WHERE deleted_at IS NULL
       ),
@@ -327,7 +328,7 @@ export class QueryRepository {
       const ph = idsByType.block.map(() => '?').join(',')
       for (const b of this.db.query<Block>(
         `SELECT id, document_id, parent_block_id, type, content_json, content_text, sort_order, created_at, updated_at
-         FROM blocks WHERE id IN (${ph})`,
+         FROM blocks WHERE id IN (${ph}) AND deleted_at IS NULL`,
         idsByType.block
       )) {
         blockMap.set(b.id, b)
@@ -431,7 +432,7 @@ export class QueryRepository {
       JOIN documents d ON b.document_id = d.id
       JOIN entity_tags et ON et.entity_type = 'block' AND b.id = et.entity_id
       JOIN tags t ON et.tag_id = t.id
-      WHERE et.tag_id IN (${placeholders}) AND d.deleted_at IS NULL AND t.deleted_at IS NULL
+      WHERE et.tag_id IN (${placeholders}) AND d.deleted_at IS NULL AND b.deleted_at IS NULL AND t.deleted_at IS NULL
     `
     const args: any[] = [...targetTagIds]
     if (textMatch) {
@@ -452,7 +453,7 @@ export class QueryRepository {
       JOIN documents d ON b.document_id = d.id
       JOIN entity_tags et ON et.entity_type = 'block' AND b.id = et.entity_id
       JOIN tags t ON et.tag_id = t.id
-      WHERE et.tag_id = ? AND d.deleted_at IS NULL AND t.deleted_at IS NULL
+      WHERE et.tag_id = ? AND d.deleted_at IS NULL AND b.deleted_at IS NULL AND t.deleted_at IS NULL
     `
     const args: any[] = [preset.tag_id]
 
@@ -527,7 +528,7 @@ export class QueryRepository {
       JOIN entity_tag_values etv ON etv.entity_type = 'block' AND b.id = etv.entity_id
       JOIN properties p ON etv.property_id = p.id
       LEFT JOIN tags t ON etv.tag_id = t.id
-      WHERE etv.property_id = ? AND d.deleted_at IS NULL AND (t.deleted_at IS NULL OR etv.tag_id IS NULL)
+      WHERE etv.property_id = ? AND d.deleted_at IS NULL AND b.deleted_at IS NULL AND (t.deleted_at IS NULL OR etv.tag_id IS NULL)
     `
     const args: any[] = [params.property_id]
     if (params.tag_id) {
@@ -580,7 +581,7 @@ export class QueryRepository {
       `SELECT b.id, b.document_id, b.parent_block_id, b.type, b.content_json, b.content_text, b.sort_order, b.created_at, b.updated_at
        FROM blocks b
        JOIN documents d ON b.document_id = d.id
-       WHERE b.content_text LIKE ? AND d.deleted_at IS NULL
+       WHERE b.content_text LIKE ? AND d.deleted_at IS NULL AND b.deleted_at IS NULL
        ORDER BY b.updated_at DESC LIMIT 50`,
       [`%${trimmed}%`]
     )
@@ -613,7 +614,7 @@ export class QueryRepository {
       JOIN entity_tag_values etv ON etv.entity_type = 'block' AND b.id = etv.entity_id
       JOIN properties p ON etv.property_id = p.id
       LEFT JOIN tags t ON etv.tag_id = t.id
-      WHERE d.deleted_at IS NULL
+      WHERE d.deleted_at IS NULL AND b.deleted_at IS NULL
         AND (
           etv.val_json = ? OR
           etv.val_json = ? OR
@@ -692,7 +693,7 @@ export class QueryRepository {
       JOIN entity_tag_values etv ON etv.entity_type = 'block' AND b.id = etv.entity_id
       JOIN properties p ON etv.property_id = p.id
       LEFT JOIN tags t ON etv.tag_id = t.id
-      WHERE d.deleted_at IS NULL
+      WHERE d.deleted_at IS NULL AND b.deleted_at IS NULL
         AND (
           etv.val_json LIKE ? OR
           etv.val_json LIKE ? OR
@@ -761,7 +762,7 @@ export class QueryRepository {
           `SELECT b.id, b.document_id, b.parent_block_id, b.type, b.content_json, b.content_text, b.sort_order, b.created_at, b.updated_at
            FROM blocks b
            JOIN documents d ON b.document_id = d.id
-           WHERE b.content_text LIKE ? AND d.deleted_at IS NULL
+           WHERE b.content_text LIKE ? AND d.deleted_at IS NULL AND b.deleted_at IS NULL
            ORDER BY b.updated_at DESC`,
           [`%[[${trimmed}]]%`]
         ).map((b) => ({ ...b, refType: 'wikilink' as const }))
