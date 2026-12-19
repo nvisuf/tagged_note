@@ -89,6 +89,13 @@ function findScrollContainer(el: HTMLElement | null): HTMLElement | null {
   return (document.scrollingElement as HTMLElement | null) ?? document.documentElement
 }
 
+function resolveOutlineItemElement(editor: Editor, pos: number): HTMLElement | null {
+  const dom = editor.view.nodeDOM(pos)
+  if (dom instanceof HTMLElement) return dom
+  const resolved = editor.view.domAtPos(Math.min(pos + 1, editor.state.doc.content.size)).node
+  return resolved instanceof HTMLElement ? resolved : resolved?.parentElement ?? null
+}
+
 function getTickWidthClass(item: OutlineItem): string {
   if (item.kind === 'date') {
     if (item.level === 'year') return 'w-4'
@@ -183,15 +190,7 @@ export const EditorOutline: React.FC<EditorOutlineProps> = ({
 
       for (const item of items) {
         try {
-          const dom = editor.view.nodeDOM(item.pos)
-          const resolvedNode =
-            dom instanceof HTMLElement
-              ? dom
-              : editor.view.domAtPos(Math.min(item.pos + 1, editor.state.doc.content.size)).node
-          const targetEl =
-            resolvedNode instanceof HTMLElement
-              ? resolvedNode
-              : resolvedNode?.parentElement ?? null
+          const targetEl = resolveOutlineItemElement(editor, item.pos)
           if (!targetEl) continue
           const rect = targetEl.getBoundingClientRect()
           if (rect.height === 0 && rect.width === 0) continue
@@ -290,15 +289,10 @@ export const EditorOutline: React.FC<EditorOutlineProps> = ({
 
       const scrollTarget = () => {
         try {
-          const dom = editor.view.nodeDOM(item.pos)
-          let el: HTMLElement | null = dom instanceof HTMLElement ? dom : null
-          if (!el) {
-            const resolved = editor.view.domAtPos(
-              Math.min(item.pos + 1, editor.state.doc.content.size)
-            ).node
-            el = resolved instanceof HTMLElement ? resolved : resolved.parentElement
-          }
-          el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+          resolveOutlineItemElement(editor, item.pos)?.scrollIntoView({
+            behavior: 'smooth',
+            block: 'center',
+          })
         } catch {
           // ignore if node moved concurrently
         }

@@ -1,19 +1,18 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import React, { useMemo, useRef, useState } from 'react'
 import { NodeViewContent, NodeViewWrapper, type NodeViewProps } from '@tiptap/react'
 import { ChevronDown, ChevronRight, Plus } from 'lucide-react'
-import { TagBadge } from '../../components/tags/TagBadge'
-import type { Tag } from '../../types/domain'
 import { formatBoxTimestampDisplay, type TimestampSource } from '../../utils/box-timestamp'
-import { getBoxSummaryText, snapBoxWidth } from '../extensions/BoxBlock'
+import { getBoxSummaryText } from '../extensions/BoxBlock'
 import { removeNodeAtPos } from '../box-clipboard'
 import { BoxActionMenu } from './BoxActionMenu'
 import { useBoxEditorContext } from './BoxEditorContext'
-import { getBoxTagBindings } from '../../utils/tag-instance'
 import {
-  formatSpatialSourceLabel,
-  resolveEffectiveTags,
-  type EffectiveTagInstance,
-} from '../../services/tag-inheritance'
+  BoxInheritedTagBadges,
+  BoxOwnTagBadges,
+  resolveBoxEffectiveTags,
+} from './BoxTagList'
+import { useResizableNodeWidth } from './useResizableNodeWidth'
+import type { EffectiveTagInstance } from '../../services/tag-inheritance'
 
 export const BoxNodeView: React.FC<NodeViewProps> = ({
   editor,
@@ -25,9 +24,6 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
 }) => {
   const ctx = useBoxEditorContext()
   const wrapperRef = useRef<HTMLDivElement>(null)
-  const cleanupResizeRef = useRef<(() => void) | null>(null)
-  const [previewWidth, setPreviewWidth] = useState<number | null>(null)
-  const [isResizing, setIsResizing] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
 
   const blockId = (node.attrs.blockId as string) || ''
@@ -43,61 +39,30 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
     customCreatedAtHasTime,
     timestampSource,
   })
-  const tagBindings = getBoxTagBindings(node.attrs)
-
   const attrWidth =
     typeof node.attrs.width === 'number'
       ? node.attrs.width
       : Number(node.attrs.width) || 100
-  const activeWidth = previewWidth ?? attrWidth
+  const { activeWidth, isResizing, handleResizePointerDown } = useResizableNodeWidth({
+    wrapperRef,
+    attrWidth,
+    onCommitWidth: (width) => updateAttributes({ width }),
+  })
   const collapsed = Boolean(node.attrs.collapsed)
   const summaryText = collapsed ? getBoxSummaryText(node) : ''
 
   const hasMetaBar = ctx.showTags || ctx.showTimestamps || ctx.showUid
-  const blockValues = ctx.blockValuesMap[blockId] || []
 
   const effectiveTags: EffectiveTagInstance[] = useMemo(() => {
     if (!ctx.showTags) return []
-    const pos = getPos()
-    let ancestorEffective = ctx.docInheritedTags || []
-
-    if (typeof pos === 'number') {
-      const $pos = editor.state.doc.resolve(pos)
-      for (let d = 1; d <= $pos.depth; d++) {
-        const ancestor = $pos.node(d)
-        if (ancestor.type.name === 'boxBlock') {
-          const ancestorBlockId = (ancestor.attrs.blockId as string) || ''
-          const ancestorBindings = getBoxTagBindings(ancestor.attrs)
-          const ancestorBlockValues = ancestorBlockId ? ctx.blockValuesMap[ancestorBlockId] || [] : []
-          ancestorEffective = resolveEffectiveTags(
-            ancestorEffective,
-            ancestorBindings,
-            ancestorBlockValues,
-            { entityType: 'block', entityId: ancestorBlockId || `depth_${d}` },
-            ctx.tagProperties
-          )
-        }
-      }
-    }
-
-    return resolveEffectiveTags(
-      ancestorEffective,
-      tagBindings,
-      blockValues,
-      { entityType: 'block', entityId: blockId },
-      ctx.tagProperties
-    )
-  }, [
-    ctx.showTags,
-    ctx.docInheritedTags,
-    ctx.blockValuesMap,
-    ctx.tagProperties,
-    editor.state.doc,
-    getPos,
-    tagBindings,
-    blockValues,
-    blockId,
-  ])
+    return resolveBoxEffectiveTags({
+      editor,
+      node,
+      pos: getPos(),
+      blockId,
+      ctx,
+    })
+  }, [ctx, editor, node, getPos, blockId])
 
   const ownOrMergedTags = effectiveTags.filter(
     (item) => item.origin === 'own' || item.origin === 'merged'
@@ -106,24 +71,6 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
     ? effectiveTags.filter((item) => item.origin === 'inherited')
     : []
 
-  useLayoutEffect(() => {
-    const wrapper = wrapperRef.current
-    if (!wrapper) return
-    const outer = wrapper.parentElement
-    if (outer && outer.classList.contains('react-renderer')) {
-      outer.style.width = `${activeWidth}%`
-      outer.style.flex = `0 0 ${activeWidth}%`
-      outer.style.boxSizing = 'border-box'
-      outer.style.minWidth = '0'
-    }
-  }, [activeWidth])
-
-  useEffect(() => {
-    return () => {
-      cleanupResizeRef.current?.()
-    }
-  }, [])
-
   const handleDelete = () => {
     const pos = getPos()
     if (typeof pos === 'number') {
@@ -131,59 +78,6 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
       return
     }
     deleteNode()
-  }
-
-  const handleResizePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return
-    e.preventDefault()
-    e.stopPropagation()
-
-    const wrapper = wrapperRef.current
-    if (!wrapper) return
-    const outer = wrapper.parentElement
-    const rowContainer = outer?.classList.contains('react-renderer')
-      ? outer.parentElement
-      : outer
-    const containerWidth = rowContainer?.getBoundingClientRect().width ?? 0
-    if (containerWidth <= 0) return
-
-    cleanupResizeRef.current?.()
-
-    const startX = e.clientX
-    const startWidth = attrWidth
-    let latestWidth = startWidth
-
-    setIsResizing(true)
-    setPreviewWidth(startWidth)
-
-    const onPointerMove = (moveEvent: PointerEvent) => {
-      const deltaPercent = ((moveEvent.clientX - startX) / containerWidth) * 100
-      const nextWidth = snapBoxWidth(startWidth + deltaPercent, moveEvent.altKey)
-      latestWidth = nextWidth
-      setPreviewWidth(nextWidth)
-    }
-
-    const finish = () => {
-      window.removeEventListener('pointermove', onPointerMove)
-      window.removeEventListener('pointerup', finish)
-      window.removeEventListener('pointercancel', finish)
-      cleanupResizeRef.current = null
-      setIsResizing(false)
-      setPreviewWidth(null)
-      if (latestWidth !== attrWidth) {
-        updateAttributes({ width: latestWidth })
-      }
-    }
-
-    cleanupResizeRef.current = () => {
-      window.removeEventListener('pointermove', onPointerMove)
-      window.removeEventListener('pointerup', finish)
-      window.removeEventListener('pointercancel', finish)
-    }
-
-    window.addEventListener('pointermove', onPointerMove)
-    window.addEventListener('pointerup', finish)
-    window.addEventListener('pointercancel', finish)
   }
 
   return (
@@ -208,7 +102,6 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
           getPos={getPos}
           width={activeWidth}
           collapsed={collapsed}
-          onUpdateWidth={(w) => updateAttributes({ width: w })}
           onToggleCollapse={() => updateAttributes({ collapsed: !collapsed })}
           onDelete={handleDelete}
           onOpenChange={setMenuOpen}
@@ -288,70 +181,13 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
 
             {ctx.showTags && (
               <div className="flex flex-wrap items-center gap-1">
-                {ownOrMergedTags.map((item) => {
-                  const tagDef: Tag = ctx.tagDefinitions[item.tagId] || {
-                    id: item.tagId,
-                    name: item.tagId,
-                    color: '#8b5cf6',
-                    created_at: 0,
-                    updated_at: 0,
-                    deleted_at: null,
-                  }
-                  return (
-                    <TagBadge
-                      key={`${item.tagId}::${item.instanceId}`}
-                      tag={tagDef}
-                      presetId={item.presetId}
-                      properties={ctx.tagProperties[item.tagId] || []}
-                      values={item.values}
-                      propertySources={item.propertySources}
-                      presets={ctx.presets}
-                      allTags={ctx.allTags}
-                      onNavigateToTag={ctx.onNavigateToTag}
-                      onUpdateValue={(propId, rawVal, numMin, numMax) =>
-                        ctx.onUpdatePropertyValue(
-                          blockId,
-                          item.tagId,
-                          propId,
-                          rawVal,
-                          numMin,
-                          numMax,
-                          item.instanceId
-                        )
-                      }
-                      onRemove={() => ctx.onRemoveTag(blockId, item.tagId, item.instanceId)}
-                    />
-                  )
-                })}
-
-                {inheritedOnlyTags.map((item) => {
-                  const tagDef: Tag = ctx.tagDefinitions[item.tagId] || {
-                    id: item.tagId,
-                    name: item.tagId,
-                    color: '#8b5cf6',
-                    created_at: 0,
-                    updated_at: 0,
-                    deleted_at: null,
-                  }
-                  return (
-                    <TagBadge
-                      key={`inherited-${item.source.entityType}-${item.source.entityId}-${item.tagId}::${item.instanceId}`}
-                      tag={tagDef}
-                      presetId={item.presetId}
-                      properties={ctx.tagProperties[item.tagId] || []}
-                      values={item.values}
-                      presets={ctx.presets}
-                      allTags={ctx.allTags}
-                      inherited
-                      inheritedSourceLabel={formatSpatialSourceLabel(item.inheritedFrom ?? item.source)}
-                      onOverride={
-                        item.instanceId !== '' && ctx.onOverrideInheritedTag && blockId
-                          ? () => ctx.onOverrideInheritedTag!(blockId, item)
-                          : undefined
-                      }
-                    />
-                  )
-                })}
+                <BoxOwnTagBadges items={ownOrMergedTags} blockId={blockId} ctx={ctx} />
+                <BoxInheritedTagBadges
+                  items={inheritedOnlyTags}
+                  blockId={blockId}
+                  ctx={ctx}
+                  keyPrefix="inherited"
+                />
 
                 {blockId && (
                   <button

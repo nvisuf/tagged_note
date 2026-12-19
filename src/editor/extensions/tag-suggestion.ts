@@ -34,20 +34,21 @@ export const TagSuggestion = Extension.create<TagSuggestionOptions>({
           const q = query.trim().toLowerCase()
           const tags = this.options.getTags()
           const presets = this.options.getPresets()
+          const tagById = new Map(tags.map((t) => [t.id, t]))
 
           const presetItems: SuggestionItem[] = presets
             .filter((p) => {
               if (!q) return true
-              const host = tags.find((t) => t.id === p.tag_id)
+              const host = tagById.get(p.tag_id)
               return (
                 p.name.toLowerCase().includes(q) ||
-                (host && host.name.toLowerCase().includes(q))
+                Boolean(host && host.name.toLowerCase().includes(q))
               )
             })
             .map((p) => ({
               kind: 'preset',
               preset: p,
-              hostTag: tags.find((t) => t.id === p.tag_id),
+              hostTag: tagById.get(p.tag_id),
               label: p.name,
             }))
 
@@ -140,6 +141,13 @@ export const TagSuggestion = Extension.create<TagSuggestionOptions>({
             })
           }
 
+          const positionPopup = (coords?: DOMRect | null) => {
+            if (coords && popup) {
+              popup.style.left = `${coords.left}px`
+              popup.style.top = `${coords.bottom + 6}px`
+            }
+          }
+
           return {
             onStart: (props) => {
               currentProps = props
@@ -148,12 +156,7 @@ export const TagSuggestion = Extension.create<TagSuggestionOptions>({
               popup.className =
                 'tiptap-tag-suggestion-popup fixed z-50 bg-popover text-popover-foreground border border-border rounded-lg shadow-lg w-60 text-sm overflow-hidden'
               document.body.appendChild(popup)
-
-              const coords = props.clientRect?.()
-              if (coords) {
-                popup.style.left = `${coords.left}px`
-                popup.style.top = `${coords.bottom + 6}px`
-              }
+              positionPopup(props.clientRect?.())
               updatePopup()
             },
             onUpdate: (props) => {
@@ -161,11 +164,7 @@ export const TagSuggestion = Extension.create<TagSuggestionOptions>({
               if (selectedIndex >= (props.items?.length || 0)) {
                 selectedIndex = 0
               }
-              const coords = props.clientRect?.()
-              if (coords && popup) {
-                popup.style.left = `${coords.left}px`
-                popup.style.top = `${coords.bottom + 6}px`
-              }
+              positionPopup(props.clientRect?.())
               updatePopup()
             },
             onKeyDown: ({ event }) => {

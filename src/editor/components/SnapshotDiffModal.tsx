@@ -39,6 +39,49 @@ function escapeHtmlAttr(str: string): string {
     .replace(/>/g, '&gt;')
 }
 
+const DIFF_STATUS_META: Record<
+  BlockDiffItem['status'],
+  { label: string; className: string }
+> = {
+  added: { label: '新增', className: 'border-emerald-500/40 bg-emerald-500/5' },
+  deleted: { label: '删除', className: 'border-rose-500/40 bg-rose-500/5' },
+  modified: { label: '修改', className: 'border-amber-500/40 bg-amber-500/5' },
+  unchanged: { label: '未变', className: 'border-border bg-background' },
+}
+
+function renderDiffTextSegments(segments: BlockDiffItem['textSegments']) {
+  if (segments.length === 0) {
+    return (
+      <span className="text-muted-foreground italic">
+        （无纯文本，可能包含图片/表格/公式/空行）
+      </span>
+    )
+  }
+  return segments.map((seg, idx) => {
+    if (seg.kind === 'del') {
+      return (
+        <del
+          key={idx}
+          className="bg-rose-500/20 text-rose-700 dark:text-rose-300 line-through px-0.5 rounded"
+        >
+          {seg.text}
+        </del>
+      )
+    }
+    if (seg.kind === 'add') {
+      return (
+        <ins
+          key={idx}
+          className="bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 no-underline px-0.5 rounded"
+        >
+          {seg.text}
+        </ins>
+      )
+    }
+    return <span key={idx}>{seg.text}</span>
+  })
+}
+
 async function copySnapshotBlockToClipboard(
   snapshot: DocumentSnapshotPayload,
   block: Block
@@ -196,22 +239,7 @@ export const SnapshotDiffModal: React.FC<SnapshotDiffModalProps> = ({
 
   const renderDiffItem = (item: BlockDiffItem) => {
     const targetBlock = item.afterBlock ?? item.beforeBlock
-    const statusStyle =
-      item.status === 'added'
-        ? 'border-emerald-500/40 bg-emerald-500/5'
-        : item.status === 'deleted'
-          ? 'border-rose-500/40 bg-rose-500/5'
-          : item.status === 'modified'
-            ? 'border-amber-500/40 bg-amber-500/5'
-            : 'border-border bg-background'
-    const statusLabel =
-      item.status === 'added'
-        ? '新增'
-        : item.status === 'deleted'
-          ? '删除'
-          : item.status === 'modified'
-            ? '修改'
-            : '未变'
+    const { label: statusLabel, className: statusStyle } = DIFF_STATUS_META[item.status]
 
     return (
       <div
@@ -263,33 +291,7 @@ export const SnapshotDiffModal: React.FC<SnapshotDiffModalProps> = ({
         </div>
 
         <div className="whitespace-pre-wrap break-words leading-relaxed text-foreground">
-          {item.textSegments.length > 0 ? (
-            item.textSegments.map((seg, idx) => {
-              if (seg.kind === 'del') {
-                return (
-                  <del
-                    key={idx}
-                    className="bg-rose-500/20 text-rose-700 dark:text-rose-300 line-through px-0.5 rounded"
-                  >
-                    {seg.text}
-                  </del>
-                )
-              }
-              if (seg.kind === 'add') {
-                return (
-                  <ins
-                    key={idx}
-                    className="bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 no-underline px-0.5 rounded"
-                  >
-                    {seg.text}
-                  </ins>
-                )
-              }
-              return <span key={idx}>{seg.text}</span>
-            })
-          ) : (
-            <span className="text-muted-foreground italic">（无纯文本，可能包含图片/表格/公式/空行）</span>
-          )}
+          {renderDiffTextSegments(item.textSegments)}
         </div>
       </div>
     )

@@ -15,6 +15,11 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { uploadImageFile } from '../../services/asset-storage'
+import {
+  BlockConvertSubmenu,
+  liftOutOfLists,
+  promptBlockMathLatex,
+} from './menu-shared'
 
 export function BlockActionMenu({
   editor,
@@ -100,13 +105,7 @@ export function BlockActionMenu({
     }
 
     // 如果是列表项，使用专用的 liftListItem 将其逐层脱离列表
-    let maxDepth = 10
-    while (
-      maxDepth-- > 0 &&
-      (editor.commands.liftListItem('listItem') || editor.commands.liftListItem('taskItem'))
-    ) {
-      // 循环直到完全脱离列表
-    }
+    liftOutOfLists(editor)
 
     if (!options?.keepBlockquote && editor.isActive('blockquote')) {
       editor.commands.lift('blockquote')
@@ -199,9 +198,9 @@ export function BlockActionMenu({
   }
 
   const handleInsertBlockMath = () => {
-    const latex = window.prompt('输入块级 LaTeX 公式', '\\sum_{i=1}^{n} x_i = X')
-    if (!latex || !latex.trim()) return
-    insertAfterTargetBlock({ type: 'blockMath', attrs: { latex: latex.trim() } })
+    const latex = promptBlockMathLatex()
+    if (!latex) return
+    insertAfterTargetBlock({ type: 'blockMath', attrs: { latex } })
   }
 
   const hasBlockMath = Boolean(editor.schema.nodes.blockMath)
@@ -289,35 +288,7 @@ export function BlockActionMenu({
 
           <DropdownMenuSeparator />
 
-          <DropdownMenuSub>
-            <DropdownMenuSubTrigger>转换为</DropdownMenuSubTrigger>
-            <DropdownMenuSubContent>
-              <DropdownMenuItem onSelect={() => runAtBlock(() => editor.chain().focus().setParagraph().run())}>
-                正文 (Text)
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => runAtBlock(() => editor.chain().focus().setHeading({ level: 1 }).run())}>
-                标题 1 (H1)
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => runAtBlock(() => editor.chain().focus().setHeading({ level: 2 }).run())}>
-                标题 2 (H2)
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => runAtBlock(() => editor.chain().focus().toggleBulletList().run())}>
-                无序列表
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => runAtBlock(() => editor.chain().focus().toggleOrderedList().run())}>
-                有序列表
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => runAtBlock(() => editor.chain().focus().toggleTaskList().run())}>
-                待办清单 (Check list)
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => runAtBlock(() => editor.chain().focus().toggleBlockquote().run(), { keepBlockquote: true })}>
-                引用块
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => runAtBlock(() => editor.chain().focus().toggleCodeBlock().run())}>
-                代码块
-              </DropdownMenuItem>
-            </DropdownMenuSubContent>
-          </DropdownMenuSub>
+          <BlockConvertSubmenu label="转换为" editor={editor} onRun={runAtBlock} />
         </DropdownMenuContent>
       </DropdownMenu>
     </div>

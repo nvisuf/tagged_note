@@ -8,9 +8,6 @@ import {
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { CalendarClock, ChevronDown, ChevronRight, Copy, Image as ImageIcon, Scissors, Sigma, Tag as TagIcon, Trash2 } from 'lucide-react'
@@ -23,16 +20,19 @@ import {
   setActiveCrossEditorDrag,
 } from '../editor-registry'
 import { useBoxEditorContext } from './BoxEditorContext'
-import { uploadImageFile } from '../../services/asset-storage'
-import { TagBadge } from '../../components/tags/TagBadge'
-import type { Tag } from '../../types/domain'
-import { formatBoxTimestampDisplay, type TimestampSource } from '../../utils/box-timestamp'
-import { getBoxTagBindings } from '../../utils/tag-instance'
 import {
-  formatSpatialSourceLabel,
-  resolveEffectiveTags,
-  type EffectiveTagInstance,
-} from '../../services/tag-inheritance'
+  BoxInheritedTagBadges,
+  BoxOwnTagBadges,
+  resolveBoxEffectiveTags,
+} from './BoxTagList'
+import {
+  BlockConvertSubmenu,
+  liftOutOfLists,
+  promptBlockMathLatex,
+} from './menu-shared'
+import { uploadImageFile } from '../../services/asset-storage'
+import { formatBoxTimestampDisplay, type TimestampSource } from '../../utils/box-timestamp'
+import type { EffectiveTagInstance } from '../../services/tag-inheritance'
 
 export interface BoxActionMenuProps {
   editor: Editor
@@ -40,7 +40,6 @@ export interface BoxActionMenuProps {
   getPos: () => number | undefined
   width: number
   collapsed: boolean
-  onUpdateWidth?: (width: number) => void
   onToggleCollapse: () => void
   onDelete: () => void
   onOpenChange: (open: boolean) => void
@@ -125,13 +124,7 @@ export function BoxActionMenu({
     ).from
     editor.chain().focus().setTextSelection(firstTextPos).run()
 
-    let maxDepth = 10
-    while (
-      maxDepth-- > 0 &&
-      (editor.commands.liftListItem('listItem') || editor.commands.liftListItem('taskItem'))
-    ) {
-      // 脱离嵌套列表
-    }
+    liftOutOfLists(editor)
 
     if (!options?.keepBlockquote && editor.isActive('blockquote')) {
       unwrapNearestBlockquote(editor)
@@ -158,9 +151,9 @@ export function BoxActionMenu({
   }
 
   const handleInsertBlockMath = () => {
-    const latex = window.prompt('输入块级 LaTeX 公式', '\\sum_{i=1}^{n} x_i = X')
-    if (!latex || !latex.trim()) return
-    insertNodeAtBoxEnd({ type: 'blockMath', attrs: { latex: latex.trim() } })
+    const latex = promptBlockMathLatex()
+    if (!latex) return
+    insertNodeAtBoxEnd({ type: 'blockMath', attrs: { latex } })
   }
 
   const hasBlockMath = Boolean(editor.schema.nodes.blockMath)
@@ -174,49 +167,25 @@ export function BoxActionMenu({
     timestampSource: node.attrs.timestampSource as TimestampSource | undefined,
   })
 
+  const timestampLabel = (
+    <>
+      <span>{timestampDisplay.primary}</span>
+      {timestampDisplay.secondary && (
+        <span className="opacity-70 ml-1.5">({timestampDisplay.secondary})</span>
+      )}
+    </>
+  )
+
   const effectiveTags: EffectiveTagInstance[] = useMemo(() => {
     if (!open) return []
-    const tagBindings = getBoxTagBindings(node.attrs)
-    const blockValues = blockId ? ctx.blockValuesMap[blockId] || [] : []
-    const pos = getPos()
-    let ancestorEffective = ctx.docInheritedTags || []
-
-    if (typeof pos === 'number') {
-      const $pos = editor.state.doc.resolve(pos)
-      for (let d = 1; d <= $pos.depth; d++) {
-        const ancestor = $pos.node(d)
-        if (ancestor.type.name === 'boxBlock') {
-          const ancestorBlockId = (ancestor.attrs.blockId as string) || ''
-          const ancestorBindings = getBoxTagBindings(ancestor.attrs)
-          const ancestorBlockValues = ancestorBlockId ? ctx.blockValuesMap[ancestorBlockId] || [] : []
-          ancestorEffective = resolveEffectiveTags(
-            ancestorEffective,
-            ancestorBindings,
-            ancestorBlockValues,
-            { entityType: 'block', entityId: ancestorBlockId || `depth_${d}` },
-            ctx.tagProperties
-          )
-        }
-      }
-    }
-
-    return resolveEffectiveTags(
-      ancestorEffective,
-      tagBindings,
-      blockValues,
-      { entityType: 'block', entityId: blockId },
-      ctx.tagProperties
-    )
-  }, [
-    open,
-    node.attrs,
-    blockId,
-    ctx.blockValuesMap,
-    ctx.docInheritedTags,
-    ctx.tagProperties,
-    editor.state.doc,
-    getPos,
-  ])
+    return resolveBoxEffectiveTags({
+      editor,
+      node,
+      pos: getPos(),
+      blockId,
+      ctx,
+    })
+  }, [open, editor, node, getPos, blockId, ctx])
 
   const ownOrMergedTags = effectiveTags.filter(
     (item) => item.origin === 'own' || item.origin === 'merged'
@@ -282,18 +251,10 @@ export function BoxActionMenu({
                 className="w-full text-left font-mono tracking-tight hover:text-foreground hover:underline transition-colors truncate"
                 title="点击修改创建时间"
               >
-                <span>{timestampDisplay.primary}</span>
-                {timestampDisplay.secondary && (
-                  <span className="opacity-70 ml-1.5">({timestampDisplay.secondary})</span>
-                )}
+                {timestampLabel}
               </button>
             ) : (
-              <div className="font-mono tracking-tight truncate">
-                <span>{timestampDisplay.primary}</span>
-                {timestampDisplay.secondary && (
-                  <span className="opacity-70 ml-1.5">({timestampDisplay.secondary})</span>
-                )}
-              </div>
+              <div className="font-mono tracking-tight truncate">{timestampLabel}</div>
             )}
           </div>
 
@@ -305,41 +266,7 @@ export function BoxActionMenu({
                   <div className="space-y-1">
                     <div className="text-[10px] font-medium text-muted-foreground">标签</div>
                     <div className="flex flex-wrap items-center gap-1">
-                      {ownOrMergedTags.map((item) => {
-                        const tagDef: Tag = ctx.tagDefinitions[item.tagId] || {
-                          id: item.tagId,
-                          name: item.tagId,
-                          color: '#8b5cf6',
-                          created_at: 0,
-                          updated_at: 0,
-                          deleted_at: null,
-                        }
-                        return (
-                          <TagBadge
-                            key={`${item.tagId}::${item.instanceId}`}
-                            tag={tagDef}
-                            presetId={item.presetId}
-                            properties={ctx.tagProperties[item.tagId] || []}
-                            values={item.values}
-                            propertySources={item.propertySources}
-                            presets={ctx.presets}
-                            allTags={ctx.allTags}
-                            onNavigateToTag={ctx.onNavigateToTag}
-                            onUpdateValue={(propId, rawVal, numMin, numMax) =>
-                              ctx.onUpdatePropertyValue(
-                                blockId,
-                                item.tagId,
-                                propId,
-                                rawVal,
-                                numMin,
-                                numMax,
-                                item.instanceId
-                              )
-                            }
-                            onRemove={() => ctx.onRemoveTag(blockId, item.tagId, item.instanceId)}
-                          />
-                        )
-                      })}
+                      <BoxOwnTagBadges items={ownOrMergedTags} blockId={blockId} ctx={ctx} />
                     </div>
                   </div>
                 )}
@@ -348,34 +275,12 @@ export function BoxActionMenu({
                   <div className="space-y-1">
                     <div className="text-[10px] font-medium text-muted-foreground">继承标签</div>
                     <div className="flex flex-wrap items-center gap-1">
-                      {inheritedOnlyTags.map((item) => {
-                        const tagDef: Tag = ctx.tagDefinitions[item.tagId] || {
-                          id: item.tagId,
-                          name: item.tagId,
-                          color: '#8b5cf6',
-                          created_at: 0,
-                          updated_at: 0,
-                          deleted_at: null,
-                        }
-                        return (
-                          <TagBadge
-                            key={`menu-inherited-${item.source.entityType}-${item.source.entityId}-${item.tagId}::${item.instanceId}`}
-                            tag={tagDef}
-                            presetId={item.presetId}
-                            properties={ctx.tagProperties[item.tagId] || []}
-                            values={item.values}
-                            presets={ctx.presets}
-                            allTags={ctx.allTags}
-                            inherited
-                            inheritedSourceLabel={formatSpatialSourceLabel(item.inheritedFrom ?? item.source)}
-                            onOverride={
-                              item.instanceId !== '' && ctx.onOverrideInheritedTag && blockId
-                                ? () => ctx.onOverrideInheritedTag!(blockId, item)
-                                : undefined
-                            }
-                          />
-                        )
-                      })}
+                      <BoxInheritedTagBadges
+                        items={inheritedOnlyTags}
+                        blockId={blockId}
+                        ctx={ctx}
+                        keyPrefix="menu-inherited"
+                      />
                     </div>
                   </div>
                 )}
@@ -448,82 +353,11 @@ export function BoxActionMenu({
             <span>{collapsed ? '展开盒子' : '折叠为一行摘要'}</span>
           </DropdownMenuItem>
 
-          <DropdownMenuSub>
-            <DropdownMenuSubTrigger>首块转换为</DropdownMenuSubTrigger>
-            <DropdownMenuSubContent>
-              <DropdownMenuItem
-                onSelect={() =>
-                  runAtBoxFirstBlock(() => editor.chain().focus().setParagraph().run())
-                }
-              >
-                正文 (Text)
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                onSelect={() =>
-                  runAtBoxFirstBlock(() =>
-                    editor.chain().focus().setHeading({ level: 1 }).run()
-                  )
-                }
-              >
-                标题 1 (H1)
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                onSelect={() =>
-                  runAtBoxFirstBlock(() =>
-                    editor.chain().focus().setHeading({ level: 2 }).run()
-                  )
-                }
-              >
-                标题 2 (H2)
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                onSelect={() =>
-                  runAtBoxFirstBlock(() =>
-                    editor.chain().focus().toggleBulletList().run()
-                  )
-                }
-              >
-                无序列表
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                onSelect={() =>
-                  runAtBoxFirstBlock(() =>
-                    editor.chain().focus().toggleOrderedList().run()
-                  )
-                }
-              >
-                有序列表
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                onSelect={() =>
-                  runAtBoxFirstBlock(() =>
-                    editor.chain().focus().toggleTaskList().run()
-                  )
-                }
-              >
-                待办清单 (Check list)
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                onSelect={() =>
-                  runAtBoxFirstBlock(
-                    () => editor.chain().focus().toggleBlockquote().run(),
-                    { keepBlockquote: true }
-                  )
-                }
-              >
-                引用块
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                onSelect={() =>
-                  runAtBoxFirstBlock(() =>
-                    editor.chain().focus().toggleCodeBlock().run()
-                  )
-                }
-              >
-                代码块
-              </DropdownMenuItem>
-            </DropdownMenuSubContent>
-          </DropdownMenuSub>
+          <BlockConvertSubmenu
+            label="首块转换为"
+            editor={editor}
+            onRun={runAtBoxFirstBlock}
+          />
 
           <DropdownMenuSeparator />
 
