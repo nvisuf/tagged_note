@@ -3,41 +3,41 @@ import type { BlockRepository } from '../db/repositories/block-repo'
 import type { TagRepository } from '../db/repositories/tag-repo'
 import type { AssetRepository, SyncBlockAssetRef } from '../db/repositories/asset-repo'
 import type { SnapshotRepository } from '../db/repositories/snapshot-repo'
+import {
+  extractBoxDocSyncPayload,
+  extractBoxPlainText,
+  isSubstantiveBlock,
+  type DocumentSyncService,
+} from '../db/document-sync'
 import type { MaybeAsyncRepo } from '../db/rpc-client'
 import type { Block, EntityTagInstance } from '../types/domain'
 import { generateBlockId } from './block-operations'
 import { getBoxTagBindings } from '../utils/tag-instance'
 import { extractAssetRefsFromContentJson } from '../db/backfill-assets'
-import { DEFAULT_STORAGE_ROOT_ID } from '../db/migrations'
+import { DEFAULT_STORAGE_ROOT_ID } from '../types/domain'
 
-const INLINE_WRAPPER_TYPES = new Set(['paragraph', 'heading', 'text'])
+export { extractBoxPlainText, isSubstantiveBlock }
 
-function extractNodeText(node: any): string {
-  if (!node || typeof node !== 'object') return ''
-  if (node.type === 'boxRef' || node.type === 'boxBlock') return ''
-  if (typeof node.text === 'string') return node.text
-  if (node.type === 'inlineMath' || node.type === 'blockMath') {
-    return typeof node.attrs?.latex === 'string' ? node.attrs.latex : ''
+function collectEditorBlockIdsAndTextLen(nodes: any[]): { ids: Set<string>; textLen: number } {
+  const ids = new Set<string>()
+  let textLen = 0
+  const visit = (list: any[]) => {
+    for (const node of list) {
+      if (!node || typeof node !== 'object') continue
+      if (node.type === 'boxBlock' || node.type === 'dateDivider') {
+        if (typeof node.attrs?.blockId === 'string' && node.attrs.blockId) {
+          ids.add(node.attrs.blockId)
+        }
+        if (node.type === 'boxBlock' && Array.isArray(node.content)) {
+          const ownText = extractBoxPlainText(node.content)
+          textLen += ownText.trim().length
+          visit(node.content)
+        }
+      }
+    }
   }
-  if (node.type === 'image' || node.type === 'inlineImage') {
-    return typeof node.attrs?.alt === 'string' ? node.attrs.alt : ''
-  }
-  if (node.type === 'assetFile') {
-    return typeof node.attrs?.name === 'string' ? node.attrs.name : ''
-  }
-  if (node.type === 'rawHtmlBlock') {
-    const html = typeof node.attrs?.html === 'string' ? node.attrs.html : ''
-    return html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim()
-  }
-  if (Array.isArray(node.content)) {
-    const sep = INLINE_WRAPPER_TYPES.has(node.type) ? '' : '\n'
-    return node.content.map(extractNodeText).filter(Boolean).join(sep)
-  }
-  return ''
-}
-
-export function extractBoxPlainText(nodes: any[]): string {
-  return nodes.map(extractNodeText).filter(Boolean).join('\n')
+  visit(nodes)
+  return { ids, textLen }
 }
 
 function convertLegacyBlockContent(b: Block): {
@@ -255,6 +255,7 @@ export async function loadBoxDocFromSqlite(
       type: 'boxBlock',
       attrs: {
         blockId: b.id,
+        syncGroupId: b.sync_group_id ?? null,
         createdAt: b.created_at,
         updatedAt: b.updated_at,
         customCreatedAt,
@@ -303,65 +304,10 @@ export async function loadBoxDocFromSqlite(
   }
 }
 
-const SUBSTANTIVE_NODE_TYPES = new Set([
-  'image',
-  'inlineImage',
-  'table',
-  'blockMath',
-  'inlineMath',
-  'rawHtmlBlock',
-  'codeBlock',
-])
-
-function hasSubstantiveContentNode(node: any): boolean {
-  if (!node || typeof node !== 'object') return false
-  if (typeof node.type === 'string' && SUBSTANTIVE_NODE_TYPES.has(node.type)) return true
-  if (Array.isArray(node.content)) {
-    return node.content.some(hasSubstantiveContentNode)
-  }
-  return false
-}
-
-export function isSubstantiveBlock(block: Block, tagCount: number): boolean {
-  if (block.type === 'dateDivider') return false
-  if ((block.content_text || '').trim().length > 0) return true
-  if (tagCount > 0) return true
-  if (block.content_json) {
-    try {
-      const parsed = JSON.parse(block.content_json)
-      if (hasSubstantiveContentNode(parsed)) return true
-    } catch {
-      // Ignore malformed JSON
-    }
-  }
-  return false
-}
-
-function collectEditorBlockIdsAndTextLen(nodes: any[]): { ids: Set<string>; textLen: number } {
-  const ids = new Set<string>()
-  let textLen = 0
-  const visit = (list: any[]) => {
-    for (const node of list) {
-      if (!node || typeof node !== 'object') continue
-      if (node.type === 'boxBlock' || node.type === 'dateDivider') {
-        if (typeof node.attrs?.blockId === 'string' && node.attrs.blockId) {
-          ids.add(node.attrs.blockId)
-        }
-        if (node.type === 'boxBlock' && Array.isArray(node.content)) {
-          const ownText = extractBoxPlainText(node.content)
-          textLen += ownText.trim().length
-          visit(node.content)
-        }
-      }
-    }
-  }
-  visit(nodes)
-  return { ids, textLen }
-}
-
 /**
  * Recursively persists the `boxBlock` tree to SQLite, preserving exact interleaved order
  * of inline/block nodes and child `boxBlock`s via `{ type: 'boxRef', blockId }`.
+ * When `documentSync` is provided, commits the entire document atomically in a single RPC transaction.
  */
 export async function saveBoxDocToSqlite(
   documentId: string,
@@ -369,9 +315,16 @@ export async function saveBoxDocToSqlite(
   blockRepo: MaybeAsyncRepo<BlockRepository>,
   tagRepo: MaybeAsyncRepo<TagRepository>,
   assetRepo?: MaybeAsyncRepo<AssetRepository>,
-  snapshotRepo?: MaybeAsyncRepo<SnapshotRepository>
+  snapshotRepo?: MaybeAsyncRepo<SnapshotRepository>,
+  documentSync?: MaybeAsyncRepo<DocumentSyncService>
 ) {
   const docJson = editor.getJSON()
+  if (documentSync) {
+    const payload = extractBoxDocSyncPayload(documentId, docJson)
+    await documentSync.syncDocumentBoxes(payload)
+    return
+  }
+
   const topLevelNodes = docJson.content || []
   const existingBlocks = await blockRepo.getBlocksByDocument(documentId)
   const existingMap = new Map(existingBlocks.map((b) => [b.id, b]))
@@ -533,6 +486,11 @@ export async function saveBoxDocToSqlite(
         }
       }
 
+      const syncGroupId =
+        typeof node.attrs?.syncGroupId === 'string' && node.attrs.syncGroupId
+          ? node.attrs.syncGroupId
+          : null
+
       if (!existingMap.has(blockId)) {
         const trashedExisting = await blockRepo.getBlock(blockId, true)
         if (trashedExisting) {
@@ -540,6 +498,7 @@ export async function saveBoxDocToSqlite(
           await blockRepo.restoreBlockInPlace(blockId)
           await blockRepo.updateBlock(blockId, {
             parent_block_id: parentBlockId,
+            sync_group_id: syncGroupId,
             type: blockType,
             content_json,
             content_text,
@@ -551,6 +510,7 @@ export async function saveBoxDocToSqlite(
             id: blockId,
             document_id: documentId,
             parent_block_id: parentBlockId,
+            sync_group_id: syncGroupId,
             type: blockType,
             content_json,
             content_text,
@@ -575,6 +535,7 @@ export async function saveBoxDocToSqlite(
         const existing = existingMap.get(blockId)!
         const needsUpdate =
           existing.parent_block_id !== parentBlockId ||
+          (existing.sync_group_id ?? null) !== syncGroupId ||
           existing.content_text !== content_text ||
           existing.content_json !== content_json ||
           existing.type !== blockType ||
@@ -583,6 +544,7 @@ export async function saveBoxDocToSqlite(
         if (needsUpdate) {
           await blockRepo.updateBlock(blockId, {
             parent_block_id: parentBlockId,
+            sync_group_id: syncGroupId,
             type: blockType,
             content_json,
             content_text,

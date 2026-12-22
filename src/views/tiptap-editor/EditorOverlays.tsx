@@ -13,7 +13,7 @@ import {
 import { Input } from '../../components/ui/input'
 import { Label } from '../../components/ui/label'
 import { extractAssetIdFromSrc } from '../../db/backfill-assets'
-import { DEFAULT_STORAGE_ROOT_ID } from '../../db/migrations'
+import { DEFAULT_STORAGE_ROOT_ID } from '../../types/domain'
 import type { AssetRepository } from '../../db/repositories/asset-repo'
 import type { MaybeAsyncRepo } from '../../db/rpc-client'
 import {
@@ -39,7 +39,7 @@ import {
   getEffectiveBoxTimestamp,
   type TimestampSource,
 } from '../../utils/box-timestamp'
-import { getBoxTagIdsByBlockId } from './useEditorTags'
+import { getBoxTagIdsByBlockId, type BatchTagTarget } from './useEditorTags'
 
 const InsertDateDialog: React.FC<{
   editor: Editor
@@ -140,13 +140,13 @@ interface EditorOverlaysProps {
   onClearEditingBoxTimestamp: () => void
   insertDateDialogOpen: boolean
   onInsertDateDialogOpenChange: (open: boolean) => void
-  activePicker: { blockId: string; anchor?: { x: number; y: number } } | null
+  activePicker: { blockIds: string[]; positions?: number[]; anchor?: { x: number; y: number } } | null
   onCloseActivePicker: () => void
   allTags: Tag[]
   presets: TagPreset[]
-  onSelectTag: (tag: Tag, blockId: string) => void
-  onSelectPreset: (preset: TagPreset, blockId: string) => void
-  onCreateTag: (name: string, blockId: string) => Promise<void>
+  onSelectTag: (tag: Tag, target: BatchTagTarget) => void
+  onSelectPreset: (preset: TagPreset, target: BatchTagTarget) => void
+  onCreateTag: (name: string, target: BatchTagTarget) => Promise<void>
   hasSnapshots: boolean
   historyDrawerOpen: boolean
   onCloseHistoryDrawer: () => void
@@ -352,11 +352,28 @@ export const EditorOverlays: React.FC<EditorOverlaysProps> = ({
           existingTags={allTags}
           presets={presets}
           anchorPosition={activePicker.anchor}
-          currentTagIds={getBoxTagIdsByBlockId(editor, activePicker.blockId)}
-          onSelectTag={(tag) => onSelectTag(tag, activePicker.blockId)}
-          onSelectPreset={(preset) => onSelectPreset(preset, activePicker.blockId)}
+          currentTagIds={(() => {
+            if (activePicker.blockIds.length === 0) return []
+            if (activePicker.blockIds.length === 1) {
+              return getBoxTagIdsByBlockId(editor, activePicker.blockIds[0])
+            }
+            const first = new Set(getBoxTagIdsByBlockId(editor, activePicker.blockIds[0]))
+            for (let i = 1; i < activePicker.blockIds.length; i++) {
+              const curr = new Set(getBoxTagIdsByBlockId(editor, activePicker.blockIds[i]))
+              for (const id of Array.from(first)) {
+                if (!curr.has(id)) first.delete(id)
+              }
+            }
+            return Array.from(first)
+          })()}
+          onSelectTag={(tag) =>
+            onSelectTag(tag, { blockIds: activePicker.blockIds, positions: activePicker.positions })
+          }
+          onSelectPreset={(preset) =>
+            onSelectPreset(preset, { blockIds: activePicker.blockIds, positions: activePicker.positions })
+          }
           onCreateTag={async (name) => {
-            await onCreateTag(name, activePicker.blockId)
+            await onCreateTag(name, { blockIds: activePicker.blockIds, positions: activePicker.positions })
             onCloseActivePicker()
           }}
           onClose={onCloseActivePicker}

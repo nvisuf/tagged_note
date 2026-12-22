@@ -11,7 +11,7 @@ import {
 } from '@/components/ui'
 import type { AppRepositories } from '../../db/database-service'
 import type { Asset, Document, Folder, StorageRoot } from '../../types/domain'
-import { getAssetOriginalUrl } from './asset-media-url'
+import { getAssetOriginalUrl } from '../../services/asset-media-url'
 import { MountRootsDialog } from './MountRootsDialog'
 
 interface MoveToFolderDialogProps {

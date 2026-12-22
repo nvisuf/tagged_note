@@ -56,6 +56,15 @@ export const BlockMetadata = Extension.create<BlockMetadataOptions>({
             },
             keepOnSplit: false,
           },
+          syncGroupId: {
+            default: null,
+            parseHTML: (element) => element.getAttribute('data-sync-group-id') || null,
+            renderHTML: (attributes) => {
+              if (!attributes.syncGroupId) return {}
+              return { 'data-sync-group-id': attributes.syncGroupId }
+            },
+            keepOnSplit: false,
+          },
           createdAt: {
             default: null,
             parseHTML: (element) => {
@@ -163,12 +172,55 @@ export const BlockMetadata = Extension.create<BlockMetadataOptions>({
     const types = this.options.types ?? ['blockContainer']
     const editor = this.editor
 
+    const pendingUpdatedAtBlockIds = new Set<string>()
+    let microtaskScheduled = false
+
+    const scheduleUpdatedAtFlush = () => {
+      if (microtaskScheduled) return
+      microtaskScheduled = true
+      queueMicrotask(() => {
+        microtaskScheduled = false
+        if (pendingUpdatedAtBlockIds.size === 0) return
+        const ids = new Set(pendingUpdatedAtBlockIds)
+        pendingUpdatedAtBlockIds.clear()
+        const view = editor.view
+        if (!view || view.isDestroyed || view.composing) return
+        const now = Date.now()
+        const tr = view.state.tr
+        let changed = false
+        view.state.doc.descendants((node, pos) => {
+          if (types.includes(node.type.name) && node.attrs.blockId && ids.has(node.attrs.blockId)) {
+            const lastUpdated = Number(node.attrs.updatedAt) || 0
+            if (now - lastUpdated > 1000) {
+              tr.setNodeAttribute(pos, 'updatedAt', now)
+              changed = true
+            }
+          }
+        })
+        if (changed) {
+          tr.setMeta('addToHistory', false)
+          tr.setMeta('blockMetadataTimestampUpdate', true)
+          view.dispatch(tr)
+        }
+      })
+    }
+
     return [
       new Plugin({
         key: blockMetadataPluginKey,
         appendTransaction(transactions, oldState, newState) {
           const docChanged = transactions.some((tr) => tr.docChanged)
           if (!docChanged) return null
+          if (
+            transactions.every(
+              (tr) =>
+                tr.getMeta('fromPeerSync') ||
+                tr.getMeta('fromSyncGroup') ||
+                tr.getMeta('blockMetadataTimestampUpdate')
+            )
+          ) {
+            return null
+          }
 
           const isComposing = Boolean(editor.view?.composing)
           const tr = newState.tr
@@ -203,6 +255,7 @@ export const BlockMetadata = Extension.create<BlockMetadataOptions>({
                 tr.setNodeMarkup(pos, undefined, {
                   ...node.attrs,
                   blockId: id,
+                  syncGroupId: isDuplicate ? null : (node.attrs.syncGroupId ?? null),
                   createdAt: now,
                   updatedAt: now,
                   customCreatedAt: null,
@@ -219,15 +272,17 @@ export const BlockMetadata = Extension.create<BlockMetadataOptions>({
                 seenIds.add(id)
                 newBlockIdMap.set(id, pos)
 
-                // Refresh updatedAt when this block's own body content changes (throttled >1s)
+                // Defer updatedAt refresh to a microtask so we never mutate doc synchronously
+                // during Tiptap's InputRule `inputTransaction` (which checks doc equality and
+                // aborts the rule if appendTransaction changes `updatedAt`).
                 if (!isComposing) {
                   const oldEntry = oldBlockMap.get(id)
                   const newBodyNodes = getOwnBodyNodes(node)
                   if (oldEntry && ownBodyChanged(oldEntry.bodyNodes, newBodyNodes)) {
                     const lastUpdated = Number(node.attrs.updatedAt) || 0
                     if (now - lastUpdated > 1000) {
-                      tr.setNodeAttribute(pos, 'updatedAt', now)
-                      modified = true
+                      pendingUpdatedAtBlockIds.add(id)
+                      scheduleUpdatedAtFlush()
                     }
                   }
                 }

@@ -27,7 +27,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
             <span>快速上手</span>
           </div>
           <p className="text-xs text-muted-foreground leading-relaxed">
-            本项目基于本地 SQLite + 积木块模型构建。你可以在侧边栏体验全新的 TipTap 富文本编辑器，或使用标签管理系统组织知识体系。
+            本项目基于本地 SQLite + 积木块模型构建。你可以打开文档使用富文本盒子编辑器，或使用标签管理系统组织知识体系。
           </p>
           <div className="flex items-center gap-2 pt-1">
             {onNavigate && (
@@ -35,10 +35,10 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
                 <Button
                   size="sm"
                   variant="outline"
-                  onClick={() => onNavigate('tiptap')}
+                  onClick={() => onNavigate('editor')}
                   className="text-xs gap-1.5"
                 >
-                  体验 TipTap 编辑器
+                  打开文档编辑器
                   <ArrowRight className="w-3.5 h-3.5" />
                 </Button>
                 <Button

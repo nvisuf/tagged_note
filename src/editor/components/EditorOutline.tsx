@@ -149,12 +149,14 @@ export const EditorOutline: React.FC<EditorOutlineProps> = ({
   }, [editor])
 
   useEffect(() => {
-    const bump = () => setDocVersion((v) => v + 1)
-    editor.on('update', bump)
-    editor.on('transaction', bump)
+    const handleTransaction = ({ transaction }: { transaction: { docChanged: boolean } }) => {
+      if (transaction.docChanged) {
+        setDocVersion((v) => v + 1)
+      }
+    }
+    editor.on('transaction', handleTransaction)
     return () => {
-      editor.off('update', bump)
-      editor.off('transaction', bump)
+      editor.off('transaction', handleTransaction)
     }
   }, [editor])
 

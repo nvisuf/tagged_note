@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
-import { DEFAULT_STORAGE_ROOT_ID } from '../db/migrations'
+import { DEFAULT_STORAGE_ROOT_ID } from '../types/domain'
 import type { Asset } from '../types/domain'
 import { computeQuickHashFromBuffer } from './file-sync-service'
 import { readImageDimensions } from './image-dimensions'

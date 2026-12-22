@@ -10,6 +10,7 @@ import { FolderRepository } from '../db/repositories/folder-repo'
 import { AssetRepository } from '../db/repositories/asset-repo'
 import { StorageRootRepository } from '../db/repositories/storage-root-repo'
 import { SnapshotRepository } from '../db/repositories/snapshot-repo'
+import { DocumentSyncService } from '../db/document-sync'
 import { BackupService } from './backup-service'
 import { TagSchemaCache } from '../services/tag-schema-cache'
 import { backfillBlockAssetsInDatabase } from '../db/backfill-assets'
@@ -25,6 +26,7 @@ export interface NodeDbContext {
   assetRepo: AssetRepository
   storageRootRepo: StorageRootRepository
   snapshotRepo: SnapshotRepository
+  documentSync: DocumentSyncService
   backupService: BackupService
   tagSchemaCache: TagSchemaCache
   fileSync: FileSyncService
@@ -47,16 +49,29 @@ export async function createNodeDbContext(
   const adapter = await createNodeSqliteAdapter({
     dbPath,
     schemaSql: options.schemaSql,
-    onBeforeMigrate: (backupData, fromVersion) => {
-      if (dbPath === ':memory:' || backupData.byteLength === 0) return
+    onBeforeMigrateFile: (fromVersion, _toVersion, backupToFile) => {
+      if (dbPath === ':memory:') return
       if (!fs.existsSync(backupsDir)) {
         fs.mkdirSync(backupsDir, { recursive: true })
       }
       const filename = `tagged_note_backup_v${fromVersion}_${Date.now()}.db`
       const backupPath = path.join(backupsDir, filename)
       const tmpPath = path.join(backupsDir, `${filename}.tmp`)
-      fs.writeFileSync(tmpPath, backupData)
-      fs.renameSync(tmpPath, backupPath)
+      try {
+        backupToFile(tmpPath)
+        if (fs.existsSync(tmpPath)) {
+          fs.renameSync(tmpPath, backupPath)
+        }
+      } catch (err) {
+        if (fs.existsSync(tmpPath)) {
+          try {
+            fs.rmSync(tmpPath, { force: true })
+          } catch {
+            // Ignore temp cleanup error
+          }
+        }
+        throw err
+      }
     },
   })
 
@@ -69,6 +84,7 @@ export async function createNodeDbContext(
   const assetRepo = new AssetRepository(adapter)
   const storageRootRepo = new StorageRootRepository(adapter)
   const snapshotRepo = new SnapshotRepository(adapter)
+  const documentSync = new DocumentSyncService(adapter, blockRepo, tagRepo, assetRepo, snapshotRepo)
   const backupService = new BackupService({ adapter, dbPath, backupsDir })
   const dataDir =
     dbPath !== ':memory:' ? path.dirname(dbPath) : path.resolve(process.cwd(), 'data')
@@ -183,6 +199,7 @@ export async function createNodeDbContext(
     assetRepo,
     storageRootRepo,
     snapshotRepo,
+    documentSync,
     backupService,
     tagSchemaCache,
     fileSync,

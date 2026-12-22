@@ -5,7 +5,9 @@ import { BlockMetadata } from './extensions/block-metadata'
 import { BoxBlock, BoxDocument } from './extensions/BoxBlock'
 import { AssetFileBlock } from './extensions/AssetFileBlock'
 import {
+  broadcastDocumentTransaction,
   buildCrossEditorDragPayload,
+  cleanupAfterCrossEditorDrop,
   clearActiveCrossEditorDrag,
   clearCrossEditorTransfersForTest,
   getActiveCrossEditorDrag,
@@ -14,6 +16,7 @@ import {
   registerEditor,
   setActiveCrossEditorDrag,
   transferCrossEditorDrop,
+  transferSameDocumentDrop,
   tryLinkedRedo,
   tryLinkedUndo,
   unregisterEditor,
@@ -240,9 +243,10 @@ describe('editor-registry & cross-pane drag and drop', () => {
       expect(src.state.doc.child(0).firstChild?.type.name).toBe('paragraph')
       expect(src.state.doc.child(0).firstChild?.textContent).toBe('')
 
-      // Target box now holds both paragraphs
+      // Target box now holds both paragraphs (dropPos: 2 is start of '已有段落', so dropPoint inserts before it)
       expect(dst.state.doc.child(0).childCount).toBe(2)
-      expect(dst.state.doc.child(0).child(1).textContent).toBe('唯一内层段落')
+      expect(dst.state.doc.child(0).child(0).textContent).toBe('唯一内层段落')
+      expect(dst.state.doc.child(0).child(1).textContent).toBe('已有段落')
     } finally {
       src.destroy()
       dst.destroy()
@@ -387,6 +391,218 @@ describe('editor-registry & cross-pane drag and drop', () => {
     } finally {
       src.destroy()
       dst.destroy()
+    }
+  })
+
+  it('cleans up leftover dropcursor elements, dragging state, and data-drop-position across editors', () => {
+    const src = createTestEditor('<div data-type="box-block" data-block-id="b_c1"><p>A</p></div>')
+    const dst = createTestEditor('<div data-type="box-block" data-block-id="b_c2"><p>B</p></div>')
+    const host = document.createElement('div')
+    host.appendChild(src.view.dom)
+    host.appendChild(dst.view.dom)
+    document.body.appendChild(host)
+    Object.defineProperty(src.view.dom, 'offsetParent', { value: host, configurable: true })
+    Object.defineProperty(dst.view.dom, 'offsetParent', { value: host, configurable: true })
+
+    try {
+      registerEditor('ed_src', { editor: src, documentId: 'doc_1', getBlockValuesMap: () => ({}) })
+      registerEditor('ed_dst', { editor: dst, documentId: 'doc_2', getBlockValuesMap: () => ({}) })
+
+      const cursor = document.createElement('div')
+      cursor.className = 'prosemirror-dropcursor-block'
+      host.appendChild(cursor)
+
+      ;(src.view as unknown as { dragging?: unknown }).dragging = { move: true }
+      dst.view.dom.firstElementChild?.setAttribute('data-drop-position', 'after')
+
+      let dragLeaveFired = false
+      src.view.dom.addEventListener('dragleave', () => {
+        dragLeaveFired = true
+      })
+
+      cleanupAfterCrossEditorDrop(src, dst)
+
+      expect((src.view as unknown as { dragging?: unknown }).dragging).toBeNull()
+      expect(dst.view.dom.querySelectorAll('[data-drop-position]')).toHaveLength(0)
+      expect(host.querySelectorAll('.prosemirror-dropcursor-block')).toHaveLength(0)
+      expect(dragLeaveFired).toBe(true)
+    } finally {
+      src.destroy()
+      dst.destroy()
+      host.remove()
+    }
+  })
+
+  it('routes same-document dual-open cross-pane box and inner-block drags atomically preserving blockId and exact drop position', () => {
+    const html = `
+      <div data-type="box-block" data-block-id="b_1"><p>Box1-P1</p><p>Box1-P2</p></div>
+      <div data-type="box-block" data-block-id="b_2"><p>Box2-P1</p></div>
+    `
+    const paneL = createTestEditor(html)
+    const paneR = createTestEditor(html)
+
+    try {
+      // Wire peer sync like TiptapEditorView
+      paneL.on('transaction', ({ transaction }) =>
+        broadcastDocumentTransaction('ed_src', 'doc_same', transaction)
+      )
+      paneR.on('transaction', ({ transaction }) =>
+        broadcastDocumentTransaction('ed_dst', 'doc_same', transaction)
+      )
+      registerEditor('ed_src', { editor: paneL, documentId: 'doc_same', getBlockValuesMap: () => ({}) })
+      registerEditor('ed_dst', { editor: paneR, documentId: 'doc_same', getBlockValuesMap: () => ({}) })
+
+      // Drag box b_1 from left pane AFTER box b_2 on right pane
+      const box1Payload = buildCrossEditorDragPayload({
+        sourceEditorId: 'ed_src',
+        sourceDocumentId: 'doc_same',
+        sourcePos: 0,
+        node: paneL.state.doc.child(0),
+      })
+      const box2Pos = paneR.state.doc.child(0).nodeSize
+      const boxMove = transferSameDocumentDrop({
+        editor: paneR,
+        sourceEditor: paneL,
+        payload: box1Payload,
+        isCopy: false,
+        boxPlacement: { targetPos: box2Pos, placement: 'after' },
+      })
+      expect(boxMove.moved).toBe(true)
+      expect(paneR.state.doc.child(0).attrs.blockId).toBe('b_2')
+      expect(paneR.state.doc.child(1).attrs.blockId).toBe('b_1')
+      expect(paneL.state.doc.child(0).attrs.blockId).toBe('b_2')
+      expect(paneL.state.doc.child(1).attrs.blockId).toBe('b_1')
+
+      // Drag inner block Box1-P2 from left pane to before Box2-P1 on right pane
+      const b1Start = paneL.state.doc.child(0).nodeSize
+      const b1p1Size = paneL.state.doc.child(1).child(0).nodeSize
+      const p2Pos = b1Start + 1 + b1p1Size
+      const p2Payload = buildCrossEditorDragPayload({
+        sourceEditorId: 'ed_src',
+        sourceDocumentId: 'doc_same',
+        sourcePos: p2Pos,
+        node: paneL.state.doc.child(1).child(1),
+      })
+      const blockMove = transferSameDocumentDrop({
+        editor: paneR,
+        sourceEditor: paneL,
+        payload: p2Payload,
+        isCopy: false,
+        dropPos: 2, // Inside Box2-P1 near start -> dropPoint places before Box2-P1
+      })
+      expect(blockMove.moved).toBe(true)
+      expect(paneR.state.doc.child(0).childCount).toBe(2)
+      expect(paneR.state.doc.child(0).child(0).textContent).toBe('Box1-P2')
+      expect(paneR.state.doc.child(0).child(1).textContent).toBe('Box2-P1')
+      expect(paneL.state.doc.child(0).child(0).textContent).toBe('Box1-P2')
+      expect(paneL.state.doc.child(0).child(1).textContent).toBe('Box2-P1')
+    } finally {
+      paneL.destroy()
+      paneR.destroy()
+    }
+  })
+
+  it('supports mode: "sync" for cross-document box drop without removing source and stamps syncGroupId on source', () => {
+    const src = createTestEditor(`
+      <div
+        data-type="box-block"
+        data-block-id="b_sync_src"
+        data-tags='["tag_s"]'
+      ><p>Sync me</p></div>
+    `)
+    const dst = createTestEditor(`
+      <div data-type="box-block" data-block-id="b_sync_dst"><p>Target</p></div>
+    `)
+
+    try {
+      const payload = buildCrossEditorDragPayload({
+        sourceEditorId: 'ed_src',
+        sourceDocumentId: 'doc_src',
+        sourcePos: 0,
+        node: src.state.doc.child(0),
+        blockValuesMap: {
+          b_sync_src: [
+            {
+              block_id: 'b_sync_src',
+              tag_id: 'tag_s',
+              property_id: 'p_1',
+              val_json: JSON.stringify('val'),
+            },
+          ],
+        },
+      })
+      const res = transferCrossEditorDrop({
+        sourceEditor: src,
+        targetEditor: dst,
+        targetEditorId: 'ed_dst',
+        payload,
+        isCopy: false,
+        mode: 'sync',
+        boxPlacement: { targetPos: 0, placement: 'after' },
+      })
+
+      expect(res.inserted).toBe(true)
+      expect(res.removedSource).toBe(false)
+      expect(src.state.doc.childCount).toBe(1)
+      expect(dst.state.doc.childCount).toBe(2)
+
+      const srcSg = src.state.doc.child(0).attrs.syncGroupId
+      const dstSg = dst.state.doc.child(1).attrs.syncGroupId
+      expect(typeof srcSg).toBe('string')
+      expect(srcSg.length).toBeGreaterThan(0)
+      expect(dstSg).toBe(srcSg)
+      expect(dst.state.doc.child(1).attrs.blockId).not.toBe('b_sync_src')
+      expect(res.newTagValues).toHaveLength(1)
+      expect(res.newTagValues[0].block_id).toBe(dst.state.doc.child(1).attrs.blockId)
+    } finally {
+      src.destroy()
+      dst.destroy()
+    }
+  })
+
+  it('moves a single listItem out of its list into another box via transferSameDocumentDrop and prunes empty list', () => {
+    const ed = createTestEditor(`
+      <div data-type="box-block" data-block-id="b_src">
+        <ol><li><p>Only item</p></li></ol>
+      </div>
+      <div data-type="box-block" data-block-id="b_dst">
+        <p>Destination</p>
+      </div>
+    `)
+    try {
+      let liPos = -1
+      let liNode: any = null
+      ed.state.doc.descendants((node, pos) => {
+        if (node.type.name === 'listItem') {
+          liPos = pos
+          liNode = node
+          return false
+        }
+        return true
+      })
+      const dstBoxPos = ed.state.doc.child(0).nodeSize
+      const payload = buildCrossEditorDragPayload({
+        sourceEditorId: 'ed_src',
+        sourceDocumentId: 'doc_1',
+        sourcePos: liPos,
+        node: liNode,
+        sourceListType: 'orderedList',
+      })
+      const res = transferSameDocumentDrop({
+        editor: ed,
+        payload,
+        isCopy: false,
+        dropPos: dstBoxPos + 2,
+      })
+      expect(res.moved).toBe(true)
+      // Source box empty list was pruned cleanly to an empty paragraph
+      expect(ed.state.doc.child(0).child(0).type.name).toBe('paragraph')
+      expect(ed.state.doc.child(0).child(0).textContent).toBe('')
+      // Destination box wrapped single listItem in its original orderedList type
+      expect(ed.state.doc.child(1).child(0).type.name).toBe('orderedList')
+      expect(ed.state.doc.child(1).child(0).textContent).toBe('Only item')
+    } finally {
+      ed.destroy()
     }
   })
 })

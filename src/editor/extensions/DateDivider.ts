@@ -273,26 +273,39 @@ export const DateDivider = Node.create({
   },
 
   addProseMirrorPlugins() {
+    const buildDateFoldDecorations = (doc: ProseMirrorNode): DecorationSet => {
+      const hiddenPositions = computeHiddenPositions(doc)
+      if (hiddenPositions.size === 0) return DecorationSet.empty
+
+      const decorations: Decoration[] = []
+      hiddenPositions.forEach((pos) => {
+        const node = doc.nodeAt(pos)
+        if (node) {
+          decorations.push(
+            Decoration.node(pos, pos + node.nodeSize, {
+              class: 'date-folded-hidden',
+            })
+          )
+        }
+      })
+      return DecorationSet.create(doc, decorations)
+    }
+
     return [
-      new Plugin({
+      new Plugin<DecorationSet>({
         key: dateDividerFoldPluginKey,
+        state: {
+          init(_, state) {
+            return buildDateFoldDecorations(state.doc)
+          },
+          apply(tr, oldSet, _oldState, newState) {
+            if (!tr.docChanged) return oldSet
+            return buildDateFoldDecorations(newState.doc)
+          },
+        },
         props: {
           decorations(state) {
-            const hiddenPositions = computeHiddenPositions(state.doc)
-            if (hiddenPositions.size === 0) return DecorationSet.empty
-
-            const decorations: Decoration[] = []
-            hiddenPositions.forEach((pos) => {
-              const node = state.doc.nodeAt(pos)
-              if (node) {
-                decorations.push(
-                  Decoration.node(pos, pos + node.nodeSize, {
-                    class: 'date-folded-hidden',
-                  })
-                )
-              }
-            })
-            return DecorationSet.create(state.doc, decorations)
+            return dateDividerFoldPluginKey.getState(state) ?? DecorationSet.empty
           },
         },
       }),
@@ -301,7 +314,17 @@ export const DateDivider = Node.create({
         key: dateDividerAutoPluginKey,
         appendTransaction(transactions, oldState, newState) {
           if (!transactions.some((t) => t.docChanged)) return null
-          if (transactions.some((t) => Boolean(t.getMeta('skipDateDividerReconcile')))) return null
+          if (
+            transactions.some(
+              (t) =>
+                Boolean(t.getMeta('skipDateDividerReconcile')) ||
+                Boolean(t.getMeta('fromPeerSync')) ||
+                Boolean(t.getMeta('fromSyncGroup')) ||
+                Boolean(t.getMeta('isDateSortReorder'))
+            )
+          ) {
+            return null
+          }
 
           const tr = newState.tr
           let modified = false

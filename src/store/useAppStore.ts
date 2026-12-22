@@ -1,8 +1,9 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
-import type { Document, Folder, Tag } from '../types/domain'
+import type { Document, DocumentSortMode, Folder, Tag } from '../types/domain'
 import {
   activateTabInWorkspace,
+  applyDatabaseTabDefaults,
   closePaneInWorkspace,
   closeTabInWorkspace,
   createInitialWorkspace,
@@ -15,6 +16,7 @@ import {
   setSplitRatioInTree,
   splitPaneInWorkspace,
   updatePaneTabTarget,
+  type DatabaseViewDefaults,
   type LayoutNode,
   type SplitDirection,
   type WorkspacePane,
@@ -25,12 +27,9 @@ import {
 export type ActiveView =
   | 'home'
   | 'calendar'
-  | 'tiptap'
-  | 'gallery'
   | 'tags'
   | 'search'
   | 'database'
-  | 'test'
   | 'trash'
   | 'editor'
 export type ThemeMode = 'light' | 'dark'
@@ -101,8 +100,11 @@ export interface DocumentDisplayOptions {
   showTimestamps: boolean
   showUid: boolean
   showDateDividers: boolean
+  showBoxBorders: boolean
   showOutlineDates: boolean
   showOutlineHeadings: boolean
+  sortMode?: DocumentSortMode
+  manualOrder?: string[]
 }
 
 export const DEFAULT_DOCUMENT_DISPLAY_OPTIONS: DocumentDisplayOptions = {
@@ -111,8 +113,11 @@ export const DEFAULT_DOCUMENT_DISPLAY_OPTIONS: DocumentDisplayOptions = {
   showTimestamps: false,
   showUid: false,
   showDateDividers: false,
+  showBoxBorders: false,
   showOutlineDates: true,
   showOutlineHeadings: true,
+  sortMode: 'manual',
+  manualOrder: [],
 }
 
 export interface CopiedTagEntry {
@@ -124,6 +129,21 @@ export interface CopiedTagEntry {
     val_num_min?: number | null
     val_num_max?: number | null
   }>
+}
+
+function getDatabaseDefaults(state: DatabaseViewDefaults): DatabaseViewDefaults {
+  return {
+    databaseViewMode: state.databaseViewMode,
+    databaseEntityScope: state.databaseEntityScope,
+    databaseSortBy: state.databaseSortBy,
+    databaseSortOrder: state.databaseSortOrder,
+    databaseZoomSize: state.databaseZoomSize,
+    databaseIncludeSubfolders: state.databaseIncludeSubfolders,
+  }
+}
+
+function clampDatabaseZoomSize(size: number): number {
+  return Math.min(DATABASE_ZOOM_MAX, Math.max(DATABASE_ZOOM_MIN, Math.round(size)))
 }
 
 function projectActivePane(
@@ -144,6 +164,26 @@ function projectActivePane(
     selectedTagId: tab?.tagId ?? null,
     navHistory: pane?.navHistory ?? [INITIAL_NAV_ENTRY],
     navHistoryIndex: pane?.navHistoryIndex ?? 0,
+  }
+  if (tab?.view === 'database') {
+    if (tab.databaseViewMode !== undefined) {
+      projection.databaseViewMode = tab.databaseViewMode
+    }
+    if (tab.databaseEntityScope !== undefined) {
+      projection.databaseEntityScope = tab.databaseEntityScope
+    }
+    if (tab.databaseSortBy !== undefined) {
+      projection.databaseSortBy = tab.databaseSortBy
+    }
+    if (tab.databaseSortOrder !== undefined) {
+      projection.databaseSortOrder = tab.databaseSortOrder
+    }
+    if (tab.databaseZoomSize !== undefined) {
+      projection.databaseZoomSize = tab.databaseZoomSize
+    }
+    if (tab.databaseIncludeSubfolders !== undefined) {
+      projection.databaseIncludeSubfolders = tab.databaseIncludeSubfolders
+    }
   }
   if (notice !== undefined) {
     projection.workspaceNotice = notice
@@ -315,6 +355,7 @@ export interface AppState {
   setTags: (tags: Tag[]) => void
   setSelectedBlockIds: (ids: string[]) => void
   toggleDocumentDisplayOption: (documentId: string, key: keyof DocumentDisplayOptions) => void
+  setDocumentSortMode: (documentId: string, sortMode: DocumentSortMode, manualOrder?: string[]) => void
 }
 
 export const useAppStore = create<AppState>()(
@@ -370,7 +411,8 @@ export const useAppStore = create<AppState>()(
       openTab: (target, options) =>
         set((state) => {
           const ws = getWorkspaceFromState(state)
-          const res = openTabInWorkspace(ws, target, options)
+          const resolvedTarget = applyDatabaseTabDefaults(target, getDatabaseDefaults(state))
+          const res = openTabInWorkspace(ws, resolvedTarget, options)
           const notice = getDuplicateDocNotice(res.focusedExistingDocPaneId)
           return projectActivePane(res.workspace, notice ?? undefined)
         }),
@@ -387,7 +429,10 @@ export const useAppStore = create<AppState>()(
       splitPane: (paneId, direction, target) =>
         set((state) => {
           const ws = getWorkspaceFromState(state)
-          const res = splitPaneInWorkspace(ws, paneId, direction, target)
+          const resolvedTarget = target
+            ? applyDatabaseTabDefaults(target, getDatabaseDefaults(state))
+            : target
+          const res = splitPaneInWorkspace(ws, paneId, direction, resolvedTarget)
           const notice = getDuplicateDocNotice(res.focusedExistingDocPaneId)
           return projectActivePane(res.workspace, notice ?? undefined)
         }),
@@ -408,7 +453,11 @@ export const useAppStore = create<AppState>()(
       updateTabState: (paneId, tabId, patch) =>
         set((state) => {
           const ws = getWorkspaceFromState(state)
-          return projectActivePane(updatePaneTabTarget(ws, paneId, tabId, patch))
+          const sanitizedPatch: Partial<WorkspaceTabTarget> =
+            patch.databaseZoomSize !== undefined
+              ? { ...patch, databaseZoomSize: clampDatabaseZoomSize(patch.databaseZoomSize) }
+              : patch
+          return projectActivePane(updatePaneTabTarget(ws, paneId, tabId, sanitizedPatch))
         }),
       navigatePaneBack: (paneId) =>
         set((state) => {
@@ -427,18 +476,35 @@ export const useAppStore = create<AppState>()(
       setActiveView: (view) =>
         set((state) => {
           const ws = getWorkspaceFromState(state)
-          const res = openTabInWorkspace(
-            ws,
-            {
-              view,
-              documentId: view === 'editor' ? state.activeDocumentId : null,
-              databaseFolderId: view === 'database' ? state.selectedDatabaseFolderId : null,
-              databaseRootId: view === 'database' ? state.selectedDatabaseRootId : null,
-              databaseShowMissingOnly: view === 'database' ? state.databaseShowMissingOnly : false,
-              tagId: view === 'tags' ? state.selectedTagId : null,
-            },
-            { replaceActiveTab: true }
-          )
+          const activeTab = getActiveTab(ws.panes[ws.activePaneId])
+          const baseTarget: Partial<WorkspaceTabTarget> = {
+            view,
+            documentId: view === 'editor' ? state.activeDocumentId : null,
+            databaseFolderId: view === 'database' ? state.selectedDatabaseFolderId : null,
+            databaseRootId: view === 'database' ? state.selectedDatabaseRootId : null,
+            databaseShowMissingOnly: view === 'database' ? state.databaseShowMissingOnly : false,
+            tagId: view === 'tags' ? state.selectedTagId : null,
+          }
+          const resolvedTarget =
+            view === 'database'
+              ? applyDatabaseTabDefaults(
+                  {
+                    ...baseTarget,
+                    ...(activeTab?.view === 'database'
+                      ? {
+                          databaseViewMode: activeTab.databaseViewMode,
+                          databaseEntityScope: activeTab.databaseEntityScope,
+                          databaseSortBy: activeTab.databaseSortBy,
+                          databaseSortOrder: activeTab.databaseSortOrder,
+                          databaseZoomSize: activeTab.databaseZoomSize,
+                          databaseIncludeSubfolders: activeTab.databaseIncludeSubfolders,
+                        }
+                      : {}),
+                  },
+                  getDatabaseDefaults(state)
+                )
+              : baseTarget
+          const res = openTabInWorkspace(ws, resolvedTarget, { replaceActiveTab: true })
           return projectActivePane(res.workspace)
         }),
       setActiveDocumentId: (id) =>
@@ -521,22 +587,31 @@ export const useAppStore = create<AppState>()(
       selectDatabaseFolder: (folderId, rootId = null) =>
         set((state) => {
           const ws = getWorkspaceFromState(state)
-          const res = openTabInWorkspace(
-            ws,
+          const activeTab = getActiveTab(ws.panes[ws.activePaneId])
+          const currentScope =
+            (activeTab?.view === 'database' ? activeTab.databaseEntityScope : undefined) ??
+            state.databaseEntityScope
+          const resolvedTarget = applyDatabaseTabDefaults(
             {
               view: 'database',
               databaseFolderId: folderId,
               databaseRootId: rootId,
               databaseShowMissingOnly: false,
+              ...(activeTab?.view === 'database'
+                ? {
+                    databaseViewMode: activeTab.databaseViewMode,
+                    databaseSortBy: activeTab.databaseSortBy,
+                    databaseSortOrder: activeTab.databaseSortOrder,
+                    databaseZoomSize: activeTab.databaseZoomSize,
+                    databaseIncludeSubfolders: activeTab.databaseIncludeSubfolders,
+                  }
+                : {}),
+              databaseEntityScope: currentScope === 'documents' ? 'assets' : currentScope,
             },
-            { replaceActiveTab: true }
+            getDatabaseDefaults(state)
           )
-          return {
-            ...projectActivePane(res.workspace),
-            ...(state.databaseEntityScope === 'documents'
-              ? { databaseEntityScope: 'assets' as DatabaseEntityScope }
-              : {}),
-          }
+          const res = openTabInWorkspace(ws, resolvedTarget, { replaceActiveTab: true })
+          return projectActivePane(res.workspace)
         }),
       setDatabaseShowMissingOnly: (databaseShowMissingOnly) =>
         set((state) => {
@@ -552,19 +627,70 @@ export const useAppStore = create<AppState>()(
           }
           const res = openTabInWorkspace(
             ws,
-            {
-              view: 'database',
-              databaseFolderId: null,
-              databaseRootId: null,
-              databaseShowMissingOnly,
-            },
+            applyDatabaseTabDefaults(
+              {
+                view: 'database',
+                databaseFolderId: null,
+                databaseRootId: null,
+                databaseShowMissingOnly,
+              },
+              getDatabaseDefaults(state)
+            ),
             { replaceActiveTab: true }
           )
           return projectActivePane(res.workspace)
         }),
-      setDatabaseIncludeSubfolders: (databaseIncludeSubfolders) => set({ databaseIncludeSubfolders }),
-      setDatabaseEntityScope: (databaseEntityScope) => set({ databaseEntityScope }),
-      setDatabaseViewMode: (databaseViewMode) => set({ databaseViewMode }),
+      setDatabaseIncludeSubfolders: (databaseIncludeSubfolders) =>
+        set((state) => {
+          const ws = getWorkspaceFromState(state)
+          const activePane = ws.panes[ws.activePaneId]
+          const activeTab = getActiveTab(activePane)
+          if (activePane && activeTab && activeTab.view === 'database') {
+            return {
+              databaseIncludeSubfolders,
+              ...projectActivePane(
+                updatePaneTabTarget(ws, activePane.id, activeTab.id, {
+                  databaseIncludeSubfolders,
+                })
+              ),
+            }
+          }
+          return { databaseIncludeSubfolders }
+        }),
+      setDatabaseEntityScope: (databaseEntityScope) =>
+        set((state) => {
+          const ws = getWorkspaceFromState(state)
+          const activePane = ws.panes[ws.activePaneId]
+          const activeTab = getActiveTab(activePane)
+          if (activePane && activeTab && activeTab.view === 'database') {
+            return {
+              databaseEntityScope,
+              ...projectActivePane(
+                updatePaneTabTarget(ws, activePane.id, activeTab.id, {
+                  databaseEntityScope,
+                })
+              ),
+            }
+          }
+          return { databaseEntityScope }
+        }),
+      setDatabaseViewMode: (databaseViewMode) =>
+        set((state) => {
+          const ws = getWorkspaceFromState(state)
+          const activePane = ws.panes[ws.activePaneId]
+          const activeTab = getActiveTab(activePane)
+          if (activePane && activeTab && activeTab.view === 'database') {
+            return {
+              databaseViewMode,
+              ...projectActivePane(
+                updatePaneTabTarget(ws, activePane.id, activeTab.id, {
+                  databaseViewMode,
+                })
+              ),
+            }
+          }
+          return { databaseViewMode }
+        }),
       toggleDatabaseTableColumn: (columnId, defaultVisible = true) =>
         set((state) => {
           const prev = state.databaseTableVisibleColumns[columnId]
@@ -577,14 +703,49 @@ export const useAppStore = create<AppState>()(
           }
         }),
       setDatabaseZoomSize: (size) =>
-        set({
-          databaseZoomSize: Math.min(DATABASE_ZOOM_MAX, Math.max(DATABASE_ZOOM_MIN, Math.round(size))),
+        set((state) => {
+          const clamped = clampDatabaseZoomSize(size)
+          const ws = getWorkspaceFromState(state)
+          const activePane = ws.panes[ws.activePaneId]
+          const activeTab = getActiveTab(activePane)
+          if (activePane && activeTab && activeTab.view === 'database') {
+            return {
+              databaseZoomSize: clamped,
+              ...projectActivePane(
+                updatePaneTabTarget(ws, activePane.id, activeTab.id, {
+                  databaseZoomSize: clamped,
+                })
+              ),
+            }
+          }
+          return { databaseZoomSize: clamped }
         }),
       setDatabaseSort: (databaseSortBy, databaseSortOrder) =>
-        set((state) => ({
-          databaseSortBy,
-          databaseSortOrder: databaseSortOrder ?? state.databaseSortOrder,
-        })),
+        set((state) => {
+          const ws = getWorkspaceFromState(state)
+          const activePane = ws.panes[ws.activePaneId]
+          const activeTab = getActiveTab(activePane)
+          const nextOrder =
+            databaseSortOrder ??
+            (activeTab?.view === 'database' ? activeTab.databaseSortOrder : undefined) ??
+            state.databaseSortOrder
+          if (activePane && activeTab && activeTab.view === 'database') {
+            return {
+              databaseSortBy,
+              databaseSortOrder: nextOrder,
+              ...projectActivePane(
+                updatePaneTabTarget(ws, activePane.id, activeTab.id, {
+                  databaseSortBy,
+                  databaseSortOrder: nextOrder,
+                })
+              ),
+            }
+          }
+          return {
+            databaseSortBy,
+            databaseSortOrder: nextOrder,
+          }
+        }),
       toggleDatabaseInspector: () =>
         set((state) => ({ databaseInspectorOpen: !state.databaseInspectorOpen })),
       setDatabaseInspectorOpen: (databaseInspectorOpen) => set({ databaseInspectorOpen }),
@@ -631,6 +792,22 @@ export const useAppStore = create<AppState>()(
           },
         }
       }),
+      setDocumentSortMode: (documentId, sortMode, manualOrder) => set((state) => {
+        const current = {
+          ...DEFAULT_DOCUMENT_DISPLAY_OPTIONS,
+          ...(state.documentDisplayOptions[documentId] ?? {}),
+        }
+        return {
+          documentDisplayOptions: {
+            ...state.documentDisplayOptions,
+            [documentId]: {
+              ...current,
+              sortMode,
+              ...(manualOrder !== undefined ? { manualOrder } : {}),
+            },
+          },
+        }
+      }),
     }),
     {
       name: 'tagged-note-app-state',
@@ -665,6 +842,15 @@ export const useAppStore = create<AppState>()(
       }),
       merge: (persistedState, currentState) => {
         const persisted = (persistedState ?? {}) as Partial<AppState>
+        const dbDefaults: DatabaseViewDefaults = {
+          databaseViewMode: persisted.databaseViewMode ?? currentState.databaseViewMode,
+          databaseEntityScope: persisted.databaseEntityScope ?? currentState.databaseEntityScope,
+          databaseSortBy: persisted.databaseSortBy ?? currentState.databaseSortBy,
+          databaseSortOrder: persisted.databaseSortOrder ?? currentState.databaseSortOrder,
+          databaseZoomSize: persisted.databaseZoomSize ?? currentState.databaseZoomSize,
+          databaseIncludeSubfolders:
+            persisted.databaseIncludeSubfolders ?? currentState.databaseIncludeSubfolders,
+        }
         const normalizedWs = normalizeWorkspaceState(
           {
             layoutRoot: persisted.layoutRoot,
@@ -678,7 +864,8 @@ export const useAppStore = create<AppState>()(
             databaseRootId: persisted.selectedDatabaseRootId ?? null,
             databaseShowMissingOnly: Boolean(persisted.databaseShowMissingOnly),
             tagId: persisted.selectedTagId ?? null,
-          }
+          },
+          dbDefaults
         )
         return {
           ...currentState,

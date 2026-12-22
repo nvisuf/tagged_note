@@ -5,6 +5,7 @@ import type { DatabaseAdapter } from '../db/adapter'
 import {
   runDatabaseMigrations,
   type BeforeMigrateCallback,
+  type BeforeMigrateFileCallback,
   type MigrationSqliteHandle,
   type MigrationStatementHandle,
 } from '../db/migrations'
@@ -13,6 +14,7 @@ export interface NodeSqliteAdapterOptions {
   dbPath: string
   schemaSql?: string
   onBeforeMigrate?: BeforeMigrateCallback
+  onBeforeMigrateFile?: BeforeMigrateFileCallback
 }
 
 function normalizeSqlParams(params: any[] = []): SQLInputValue[] {
@@ -68,6 +70,13 @@ function createMigrationHandle(db: DatabaseSync, dbPath?: string): MigrationSqli
         return new Uint8Array()
       }
       return new Uint8Array(fs.readFileSync(dbPath))
+    },
+    vacuumInto(destPath: string): void {
+      if (!dbPath || dbPath === ':memory:' || !fs.existsSync(dbPath)) {
+        return
+      }
+      const escaped = destPath.replace(/'/g, "''")
+      db.exec(`VACUUM INTO '${escaped}';`)
     },
   }
 }
@@ -177,7 +186,12 @@ export async function createNodeSqliteAdapter(options: NodeSqliteAdapterOptions)
   }
 
   const migrationHandle = createMigrationHandle(db, dbPath)
-  await runDatabaseMigrations(migrationHandle, schemaSql, options.onBeforeMigrate)
+  await runDatabaseMigrations(
+    migrationHandle,
+    schemaSql,
+    options.onBeforeMigrate,
+    options.onBeforeMigrateFile
+  )
 
   db.exec('PRAGMA foreign_keys = ON;')
   db.exec('PRAGMA recursive_triggers = ON;')

@@ -321,6 +321,7 @@ export const BoxBlock = Node.create({
               {
                 ...boxNode.attrs,
                 blockId: null,
+                syncGroupId: null,
                 createdAt: null,
                 updatedAt: null,
                 customCreatedAt: null,

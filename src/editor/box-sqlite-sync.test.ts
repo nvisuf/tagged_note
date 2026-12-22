@@ -5,6 +5,7 @@ import { DocumentRepository } from '../db/repositories/document-repo'
 import { BlockRepository } from '../db/repositories/block-repo'
 import { TagRepository } from '../db/repositories/tag-repo'
 import { SnapshotRepository } from '../db/repositories/snapshot-repo'
+import { DocumentSyncService, extractBoxDocSyncPayload } from '../db/document-sync'
 import { saveBoxDocToSqlite } from './box-sqlite-sync'
 
 function mockEditor(content: any[]): Editor {
@@ -130,5 +131,91 @@ describe('saveBoxDocToSqlite soft-delete, undo-resurrection, and major-change sn
     expect(restored?.deleted_at ?? null).toBeNull()
     expect(restored?.content_text).toBe('原始文字恢复')
     expect(tagRepo.getBlockTags('b1')).toEqual(['t1'])
+  })
+
+  it('syncs soft-delete, undo-resurrection, and major-change snapshot atomically via DocumentSyncService', async () => {
+    const { db, doc, blockRepo, tagRepo, snapRepo } = await setup()
+    const documentSync = new DocumentSyncService(db, blockRepo, tagRepo, undefined, snapRepo)
+    tagRepo.createTag({ id: 't1', name: '重点' })
+
+    await saveBoxDocToSqlite(
+      doc.id,
+      mockEditor([
+        { type: 'dateDivider', attrs: { blockId: 'dd1', level: 'day', date: '2026-12-22', collapsed: false } },
+        makeBox('b1', '重要笔记一', ['t1']),
+        makeBox('b2', '重要笔记二'),
+        makeBox('b3', ''),
+      ]),
+      blockRepo,
+      tagRepo,
+      undefined,
+      snapRepo,
+      documentSync
+    )
+    expect(blockRepo.getBlocksByDocument(doc.id)).toHaveLength(4)
+
+    // Remove 2 substantive blocks, 1 blank box, and 1 dateDivider in one atomic RPC payload
+    await saveBoxDocToSqlite(
+      doc.id,
+      mockEditor([makeBox('b_keep', '保留')]),
+      blockRepo,
+      tagRepo,
+      undefined,
+      snapRepo,
+      documentSync
+    )
+
+    expect(blockRepo.getBlock('b1')).toBeNull()
+    expect(blockRepo.getBlock('b1', true)?.deleted_at).not.toBeNull()
+    expect(tagRepo.getBlockTags('b1')).toEqual(['t1'])
+    expect(blockRepo.getBlock('b3', true)).toBeNull()
+    expect(blockRepo.getBlock('dd1', true)).toBeNull()
+
+    const major = snapRepo.listSnapshots(doc.id).find((s) => s.trigger === 'major_change')
+    expect(major).toBeDefined()
+    expect(snapRepo.getSnapshot(major!.id)!.payload.blocks.map((b) => b.id).sort()).toEqual([
+      'b1',
+      'b2',
+      'b3',
+      'dd1',
+    ])
+
+    // Undo-resurrection of b1 restores in place with tags intact
+    await saveBoxDocToSqlite(
+      doc.id,
+      mockEditor([makeBox('b1', '撤销恢复', ['t1']), makeBox('b_keep', '保留')]),
+      blockRepo,
+      tagRepo,
+      undefined,
+      snapRepo,
+      documentSync
+    )
+    expect(blockRepo.getBlock('b1')?.content_text).toBe('撤销恢复')
+    expect(blockRepo.getBlock('b1')?.deleted_at ?? null).toBeNull()
+    expect(tagRepo.getBlockTags('b1')).toEqual(['t1'])
+  })
+
+  it('rolls back the entire document save transaction on mid-save failure', () => {
+    return setup().then(({ db, doc, blockRepo, tagRepo }) => {
+      const origCreate = blockRepo.createBlock.bind(blockRepo)
+      let calls = 0
+      blockRepo.createBlock = ((params: any) => {
+        calls++
+        if (calls === 2) {
+          throw new Error('simulated mid-save write error')
+        }
+        return origCreate(params)
+      }) as typeof blockRepo.createBlock
+
+      const documentSync = new DocumentSyncService(db, blockRepo, tagRepo)
+      const payload = extractBoxDocSyncPayload(doc.id, {
+        type: 'doc',
+        content: [makeBox('b_first', '第一个块'), makeBox('b_second', '第二个块')],
+      })
+
+      expect(() => documentSync.syncDocumentBoxes(payload)).toThrow('simulated mid-save write error')
+      // Entire transaction must have rolled back: zero partial blocks persisted!
+      expect(blockRepo.getBlocksByDocument(doc.id)).toHaveLength(0)
+    })
   })
 })

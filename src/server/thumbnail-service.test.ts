@@ -9,7 +9,7 @@ import { ThumbnailService, resolveThumbTier } from './thumbnail-service'
 import { createSqliteAdapter } from '../db/sqlite-adapter'
 import { AssetRepository } from '../db/repositories/asset-repo'
 import { DEFAULT_STORAGE_ROOT_ID } from '../db/migrations'
-import { getAssetOriginalUrl, getAssetPreviewUrl } from '../views/databaseview/asset-media-url'
+import { getAssetOriginalUrl, getAssetPreviewUrl } from '../services/asset-media-url'
 
 describe('ThumbnailService & Zoom-Aware Preview URLs', () => {
   const tempDirs: string[] = []

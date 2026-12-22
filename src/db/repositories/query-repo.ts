@@ -1,5 +1,13 @@
 import type { DatabaseAdapter } from '../adapter'
-import type { Asset, Block, Document, EntityType, Folder, TagPreset } from '../../types/domain'
+import type {
+  Asset,
+  Block,
+  Document,
+  EntityType,
+  Folder,
+  SyncGroupReference,
+  TagPreset,
+} from '../../types/domain'
 import type { TagSchemaCache } from '../../services/tag-schema-cache'
 
 export interface QueryPropertyParams {
@@ -35,6 +43,8 @@ export interface EntityQueryResult {
   documentId?: string
   folderId?: string | null
   updatedAt: number
+  syncGroupId?: string | null
+  syncReferences?: SyncGroupReference[]
   block?: Block
   document?: Document
   folder?: Folder
@@ -327,7 +337,7 @@ export class QueryRepository {
     if (idsByType.block.length > 0) {
       const ph = idsByType.block.map(() => '?').join(',')
       for (const b of this.db.query<Block>(
-        `SELECT id, document_id, parent_block_id, type, content_json, content_text, sort_order, created_at, updated_at
+        `SELECT id, document_id, parent_block_id, sync_group_id, type, content_json, content_text, sort_order, created_at, updated_at
          FROM blocks WHERE id IN (${ph}) AND deleted_at IS NULL`,
         idsByType.block
       )) {
@@ -348,6 +358,7 @@ export class QueryRepository {
 
     const trimmedText = !params.propertyId && params.textMatch ? params.textMatch.trim().toLowerCase() : ''
     const results: EntityQueryResult[] = []
+    const syncGroupResultIndex = new Map<string, number>()
 
     for (const row of matchedRows) {
       const matchType: QueryMatchType = row.min_rank === 0 ? 'direct' : 'inherited'
@@ -384,15 +395,28 @@ export class QueryRepository {
         const block = blockMap.get(row.entity_id)
         if (!block) continue
         if (trimmedText && !block.content_text.toLowerCase().includes(trimmedText)) continue
-        results.push({
+        const syncGroupId = block.sync_group_id ?? null
+        if (syncGroupId && syncGroupResultIndex.has(syncGroupId)) {
+          const existingIdx = syncGroupResultIndex.get(syncGroupId)!
+          if (results[existingIdx].matchType === 'inherited' && matchType === 'direct') {
+            results[existingIdx].matchType = 'direct'
+          }
+          continue
+        }
+        const entry: EntityQueryResult = {
           entityType: 'block',
           entityId: block.id,
           matchType,
           title: block.content_text || '(空内容块)',
           documentId: block.document_id,
           updatedAt: block.updated_at,
+          ...(syncGroupId ? { syncGroupId } : {}),
           block,
-        })
+        }
+        if (syncGroupId) {
+          syncGroupResultIndex.set(syncGroupId, results.length)
+        }
+        results.push(entry)
       } else if (row.entity_type === 'asset') {
         const asset = assetMap.get(row.entity_id)
         if (!asset) continue
@@ -413,6 +437,38 @@ export class QueryRepository {
           updatedAt: asset.updated_at,
           asset,
         })
+      }
+    }
+
+    // Batch-attach all referencing documents for deduplicated synced box results
+    const syncIds = Array.from(syncGroupResultIndex.keys())
+    if (syncIds.length > 0) {
+      const ph = syncIds.map(() => '?').join(',')
+      const refRows = this.db.query<{
+        sync_group_id: string
+        block_id: string
+        document_id: string
+        document_title: string
+      }>(
+        `SELECT b.sync_group_id, b.id AS block_id, b.document_id, d.title AS document_title
+         FROM blocks b
+         JOIN documents d ON b.document_id = d.id
+         WHERE b.sync_group_id IN (${ph}) AND b.deleted_at IS NULL AND d.deleted_at IS NULL
+         ORDER BY d.updated_at DESC, b.sort_order ASC`,
+        syncIds
+      )
+      const refMap = new Map<string, SyncGroupReference[]>()
+      for (const r of refRows) {
+        const list = refMap.get(r.sync_group_id) || []
+        list.push({
+          blockId: r.block_id,
+          documentId: r.document_id,
+          documentTitle: r.document_title,
+        })
+        refMap.set(r.sync_group_id, list)
+      }
+      for (const [sgId, idx] of syncGroupResultIndex.entries()) {
+        results[idx].syncReferences = refMap.get(sgId) || []
       }
     }
 

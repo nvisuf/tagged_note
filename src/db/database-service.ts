@@ -7,6 +7,7 @@ import type { FolderRepository } from './repositories/folder-repo'
 import type { AssetRepository } from './repositories/asset-repo'
 import type { StorageRootRepository } from './repositories/storage-root-repo'
 import type { SnapshotRepository } from './repositories/snapshot-repo'
+import type { DocumentSyncService } from './document-sync'
 import type { BackupService } from '../server/backup-service'
 import type { FileSyncService, SyncChangeEvent } from '../server/file-sync-service'
 import type { TagSchemaCacheReader, TagSchemaSnapshot } from '../services/tag-schema-cache'
@@ -46,6 +47,7 @@ export type AsyncFolderRepo = AsyncRepo<FolderRepository>
 export type AsyncAssetRepo = AsyncRepo<AssetRepository>
 export type AsyncStorageRootRepo = AsyncRepo<StorageRootRepository>
 export type AsyncSnapshotRepo = AsyncRepo<SnapshotRepository>
+export type AsyncDocumentSyncService = AsyncRepo<DocumentSyncService>
 export type AsyncBackupService = AsyncRepo<BackupClientApi>
 export type AsyncFileSyncService = AsyncRepo<FileSyncClientApi>
 
@@ -59,6 +61,7 @@ export interface AppRepositories {
   assetRepo: AsyncAssetRepo
   storageRootRepo: AsyncStorageRootRepo
   snapshotRepo: AsyncSnapshotRepo
+  documentSync: AsyncDocumentSyncService
   backupService: AsyncBackupService
   fileSync: AsyncFileSyncService
   tagSchemaCache: TagSchemaCacheReader & { reload: () => Promise<void> | void }
@@ -95,6 +98,7 @@ export async function getDatabaseService(): Promise<AppRepositories> {
         { AssetRepository },
         { StorageRootRepository },
         { SnapshotRepository },
+        { DocumentSyncService },
         { TagSchemaCache },
         { backfillBlockAssetsInDatabase },
       ] = await Promise.all([
@@ -107,6 +111,7 @@ export async function getDatabaseService(): Promise<AppRepositories> {
         import('./repositories/asset-repo'),
         import('./repositories/storage-root-repo'),
         import('./repositories/snapshot-repo'),
+        import('./document-sync'),
         import('../services/tag-schema-cache'),
         import('./backfill-assets'),
       ])
@@ -122,6 +127,13 @@ export async function getDatabaseService(): Promise<AppRepositories> {
       const assetRepoSync = new AssetRepository(adapter)
       const storageRootRepoSync = new StorageRootRepository(adapter)
       const snapshotRepoSync = new SnapshotRepository(adapter)
+      const documentSyncSync = new DocumentSyncService(
+        adapter,
+        blockRepoSync,
+        tagRepoSync,
+        assetRepoSync,
+        snapshotRepoSync
+      )
 
       backfillBlockAssetsInDatabase(adapter, assetRepoSync)
 
@@ -170,7 +182,7 @@ export async function getDatabaseService(): Promise<AppRepositories> {
       }
 
       const fallbackSync: FileSyncClientApi = {
-        pickFolderDialog: () => null,
+        pickFolderDialog: async () => null,
         bindStorageRoot: () => {
           throw new Error('Node file sync unavailable in browser-only test mode')
         },
@@ -232,6 +244,7 @@ export async function getDatabaseService(): Promise<AppRepositories> {
         assetRepo: wrapSyncRepoAsAsync(assetRepoSync),
         storageRootRepo: wrapSyncRepoAsAsync(storageRootRepoSync),
         snapshotRepo: wrapSyncRepoAsAsync(snapshotRepoSync),
+        documentSync: wrapSyncRepoAsAsync(documentSyncSync),
         backupService: wrapSyncRepoAsAsync(fallbackBackup),
         fileSync: wrapSyncRepoAsAsync(fallbackSync),
         tagSchemaCache,
@@ -300,6 +313,7 @@ export async function getDatabaseService(): Promise<AppRepositories> {
       assetRepo: createRpcRepo<AssetRepository>('assetRepo'),
       storageRootRepo: createRpcRepo<StorageRootRepository>('storageRootRepo'),
       snapshotRepo: createRpcRepo<SnapshotRepository>('snapshotRepo'),
+      documentSync: createRpcRepo<DocumentSyncService>('documentSync'),
       backupService: createRpcRepo<BackupClientApi>('backupService'),
       fileSync: createRpcRepo<FileSyncClientApi>('fileSync'),
       tagSchemaCache,

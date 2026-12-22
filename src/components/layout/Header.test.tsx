@@ -19,18 +19,6 @@ describe('Header Title and View Rendering', () => {
     expect(screen.getByText('主页')).toBeDefined()
   })
 
-  it('renders "TipTap 编辑器" when activeView is tiptap', () => {
-    useAppStore.setState({ activeView: 'tiptap' })
-    render(<Header />)
-    expect(screen.getByText('TipTap 编辑器')).toBeDefined()
-  })
-
-  it('renders "相册" when activeView is gallery', () => {
-    useAppStore.setState({ activeView: 'gallery' })
-    render(<Header />)
-    expect(screen.getByText('相册')).toBeDefined()
-  })
-
   it('renders "标签管理与关系图谱" when activeView is tags', () => {
     useAppStore.setState({ activeView: 'tags' })
     render(<Header />)
@@ -47,12 +35,6 @@ describe('Header Title and View Rendering', () => {
     useAppStore.setState({ activeView: 'database' })
     render(<Header />)
     expect(screen.getByText('数据库')).toBeDefined()
-  })
-
-  it('renders "集成测试与调试" when activeView is test', () => {
-    useAppStore.setState({ activeView: 'test' })
-    render(<Header />)
-    expect(screen.getByText('集成测试与调试')).toBeDefined()
   })
 
   it('renders "回收站" when activeView is trash', () => {

@@ -12,10 +12,11 @@ import { TagRepository } from '../../db/repositories/tag-repo'
 import { StorageRootRepository } from '../../db/repositories/storage-root-repo'
 import { SnapshotRepository } from '../../db/repositories/snapshot-repo'
 import { QueryRepository } from '../../db/repositories/query-repo'
+import { DocumentSyncService } from '../../db/document-sync'
 import { TagSchemaCache } from '../../services/tag-schema-cache'
 import { type AppRepositories } from '../../db/database-service'
 import { wrapSyncRepoAsAsync } from '../../db/rpc-client'
-import { DEFAULT_STORAGE_ROOT_ID } from '../../db/migrations'
+import { DEFAULT_STORAGE_ROOT_ID } from '../../types/domain'
 import { useAppStore } from '../../store/useAppStore'
 
 async function createTestRepos(): Promise<AppRepositories> {
@@ -27,6 +28,7 @@ async function createTestRepos(): Promise<AppRepositories> {
   const assetRepo = new AssetRepository(db)
   const storageRootRepo = new StorageRootRepository(db)
   const snapshotRepo = new SnapshotRepository(db)
+  const documentSync = new DocumentSyncService(db, blockRepo, tagRepo, assetRepo, snapshotRepo)
   const queryRepo = new QueryRepository(db)
   const tagSchemaCache = new TagSchemaCache(db)
 
@@ -38,6 +40,7 @@ async function createTestRepos(): Promise<AppRepositories> {
     assetRepo: wrapSyncRepoAsAsync(assetRepo),
     storageRootRepo: wrapSyncRepoAsAsync(storageRootRepo),
     snapshotRepo: wrapSyncRepoAsAsync(snapshotRepo),
+    documentSync: wrapSyncRepoAsAsync(documentSync),
     backupService: wrapSyncRepoAsAsync({
       listBackups: () => [],
       getStatus: () => ({

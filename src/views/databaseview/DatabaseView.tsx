@@ -1,12 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Table2 } from 'lucide-react'
 import type { AppRepositories } from '../../db/database-service'
-import { DEFAULT_STORAGE_ROOT_ID } from '../../db/migrations'
+import { DEFAULT_STORAGE_ROOT_ID } from '../../types/domain'
 import type { EffectiveTagProperty } from '../../services/tag-schema-cache'
 import {
   DATABASE_ZOOM_MAX,
   DATABASE_ZOOM_MIN,
   useAppStore,
+  type DatabaseEntityScope,
+  type DatabaseSortField,
+  type DatabaseViewMode,
 } from '../../store/useAppStore'
 import type {
   Asset,
@@ -19,7 +22,7 @@ import type {
   Tag,
   TagPreset,
 } from '../../types/domain'
-import { BROWSER_IMAGE_EXTS } from './asset-media-url'
+import { BROWSER_IMAGE_EXTS } from '../../services/asset-media-url'
 import { AssetInspector } from './AssetInspector'
 import {
   buildDatabaseTableRows,
@@ -42,6 +45,15 @@ import {
 import { DocumentInspector } from './DocumentInspector'
 import { useDatabaseActions } from './useDatabaseActions'
 
+export interface DatabaseTabViewPatch {
+  databaseViewMode?: DatabaseViewMode
+  databaseEntityScope?: DatabaseEntityScope
+  databaseSortBy?: DatabaseSortField
+  databaseSortOrder?: 'asc' | 'desc'
+  databaseZoomSize?: number
+  databaseIncludeSubfolders?: boolean
+}
+
 export interface DatabaseViewProps {
   repos: AppRepositories | null
   externalTagVersion?: number
@@ -49,9 +61,16 @@ export interface DatabaseViewProps {
     folderId: string | null
     rootId: string | null
     showMissingOnly: boolean
+    viewMode?: DatabaseViewMode
+    entityScope?: DatabaseEntityScope
+    sortBy?: DatabaseSortField
+    sortOrder?: 'asc' | 'desc'
+    zoomSize?: number
+    includeSubfolders?: boolean
   }
   onSelectFolder?: (folderId: string | null, rootId?: string | null) => void
   onSetShowMissingOnly?: (showMissingOnly: boolean) => void
+  onUpdateTabViewState?: (patch: DatabaseTabViewPatch) => void
   onFoldersChanged?: () => void | Promise<void>
   onDocumentsChanged?: () => void | Promise<void>
   onNavigateToDocument?: (documentId: string) => void
@@ -63,6 +82,7 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
   paneTabState,
   onSelectFolder,
   onSetShowMissingOnly,
+  onUpdateTabViewState,
   onFoldersChanged,
   onDocumentsChanged,
   onNavigateToDocument,
@@ -72,13 +92,13 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
     selectedDatabaseFolderId: storeDatabaseFolderId,
     selectedDatabaseRootId: storeDatabaseRootId,
     databaseShowMissingOnly: storeDatabaseShowMissingOnly,
-    databaseIncludeSubfolders,
-    databaseEntityScope,
-    databaseViewMode,
+    databaseIncludeSubfolders: storeDatabaseIncludeSubfolders,
+    databaseEntityScope: storeDatabaseEntityScope,
+    databaseViewMode: storeDatabaseViewMode,
     databaseTableVisibleColumns,
-    databaseZoomSize,
-    databaseSortBy,
-    databaseSortOrder,
+    databaseZoomSize: storeDatabaseZoomSize,
+    databaseSortBy: storeDatabaseSortBy,
+    databaseSortOrder: storeDatabaseSortOrder,
     databaseInspectorOpen,
     databaseInspectorWidth,
     databaseCardDisplayOptions,
@@ -87,12 +107,12 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
     focusedDatabaseAssetId,
     selectDatabaseFolder: storeSelectDatabaseFolder,
     setDatabaseShowMissingOnly: storeSetDatabaseShowMissingOnly,
-    setDatabaseIncludeSubfolders,
-    setDatabaseEntityScope,
-    setDatabaseViewMode,
+    setDatabaseIncludeSubfolders: storeSetDatabaseIncludeSubfolders,
+    setDatabaseEntityScope: storeSetDatabaseEntityScope,
+    setDatabaseViewMode: storeSetDatabaseViewMode,
     toggleDatabaseTableColumn,
-    setDatabaseZoomSize,
-    setDatabaseSort,
+    setDatabaseZoomSize: storeSetDatabaseZoomSize,
+    setDatabaseSort: storeSetDatabaseSort,
     toggleDatabaseInspector,
     setDatabaseInspectorOpen,
     setDatabaseInspectorWidth,
@@ -107,8 +127,57 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
   const databaseShowMissingOnly = paneTabState
     ? paneTabState.showMissingOnly
     : storeDatabaseShowMissingOnly
+  const databaseViewMode = paneTabState?.viewMode ?? storeDatabaseViewMode
+  const databaseEntityScope = paneTabState?.entityScope ?? storeDatabaseEntityScope
+  const databaseSortBy = paneTabState?.sortBy ?? storeDatabaseSortBy
+  const databaseSortOrder = paneTabState?.sortOrder ?? storeDatabaseSortOrder
+  const databaseZoomSize = paneTabState?.zoomSize ?? storeDatabaseZoomSize
+  const databaseIncludeSubfolders =
+    paneTabState?.includeSubfolders ?? storeDatabaseIncludeSubfolders
   const selectDatabaseFolder = onSelectFolder ?? storeSelectDatabaseFolder
   const setDatabaseShowMissingOnly = onSetShowMissingOnly ?? storeSetDatabaseShowMissingOnly
+  const setDatabaseViewMode = useCallback(
+    (mode: DatabaseViewMode) => {
+      if (onUpdateTabViewState) onUpdateTabViewState({ databaseViewMode: mode })
+      else storeSetDatabaseViewMode(mode)
+    },
+    [onUpdateTabViewState, storeSetDatabaseViewMode]
+  )
+  const setDatabaseEntityScope = useCallback(
+    (scope: DatabaseEntityScope) => {
+      if (onUpdateTabViewState) onUpdateTabViewState({ databaseEntityScope: scope })
+      else storeSetDatabaseEntityScope(scope)
+    },
+    [onUpdateTabViewState, storeSetDatabaseEntityScope]
+  )
+  const setDatabaseIncludeSubfolders = useCallback(
+    (includeSubfolders: boolean) => {
+      if (onUpdateTabViewState)
+        onUpdateTabViewState({ databaseIncludeSubfolders: includeSubfolders })
+      else storeSetDatabaseIncludeSubfolders(includeSubfolders)
+    },
+    [onUpdateTabViewState, storeSetDatabaseIncludeSubfolders]
+  )
+  const setDatabaseZoomSize = useCallback(
+    (size: number) => {
+      if (onUpdateTabViewState) onUpdateTabViewState({ databaseZoomSize: size })
+      else storeSetDatabaseZoomSize(size)
+    },
+    [onUpdateTabViewState, storeSetDatabaseZoomSize]
+  )
+  const setDatabaseSort = useCallback(
+    (sortBy: DatabaseSortField, sortOrder?: 'asc' | 'desc') => {
+      if (onUpdateTabViewState) {
+        onUpdateTabViewState({
+          databaseSortBy: sortBy,
+          databaseSortOrder: sortOrder ?? databaseSortOrder,
+        })
+      } else {
+        storeSetDatabaseSort(sortBy, sortOrder)
+      }
+    },
+    [onUpdateTabViewState, databaseSortOrder, storeSetDatabaseSort]
+  )
 
   const [roots, setRoots] = useState<StorageRoot[]>([])
   const [assets, setAssets] = useState<Asset[]>([])
@@ -686,12 +755,24 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
 
   const handleZoomChange = (nextSize: number) => {
     const clamped = Math.min(DATABASE_ZOOM_MAX, Math.max(DATABASE_ZOOM_MIN, Math.round(nextSize)))
+    let nextMode: DatabaseViewMode | undefined
+    if (databaseViewMode !== 'table') {
+      if (clamped < LIST_THRESHOLD_PX && databaseViewMode !== 'list') {
+        nextMode = 'list'
+      } else if (clamped >= LIST_THRESHOLD_PX && databaseViewMode === 'list') {
+        nextMode = lastVisualModeRef.current
+      }
+    }
+    if (onUpdateTabViewState) {
+      onUpdateTabViewState({
+        databaseZoomSize: clamped,
+        ...(nextMode !== undefined ? { databaseViewMode: nextMode } : {}),
+      })
+      return
+    }
     setDatabaseZoomSize(clamped)
-    if (databaseViewMode === 'table') return
-    if (clamped < LIST_THRESHOLD_PX && databaseViewMode !== 'list') {
-      setDatabaseViewMode('list')
-    } else if (clamped >= LIST_THRESHOLD_PX && databaseViewMode === 'list') {
-      setDatabaseViewMode(lastVisualModeRef.current)
+    if (nextMode !== undefined) {
+      setDatabaseViewMode(nextMode)
     }
   }
 

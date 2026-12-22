@@ -1,6 +1,7 @@
 import React from 'react'
 import type { Editor } from '@tiptap/core'
 import {
+  Box,
   CalendarClock,
   CalendarDays,
   CalendarPlus,
@@ -11,17 +12,24 @@ import {
   History,
   Split,
   Tag as TagIcon,
+  X,
 } from 'lucide-react'
 import { EntityTagBar } from '../../components/tags/EntityTagBar'
 import type { TagRepository } from '../../db/repositories/tag-repo'
 import type { MaybeAsyncRepo } from '../../db/rpc-client'
 import { Toolbar } from '../../editor/components/EditorToolBar'
+import {
+  clearMultiSelect,
+  getMultiSelectSummary,
+  type MultiSelectState,
+} from '../../editor/extensions/MultiSelect'
 import type { EffectiveTagInstance } from '../../services/tag-inheritance'
 import type { EffectiveTagProperty } from '../../services/tag-schema-cache'
 import type { DocumentDisplayOptions } from '../../store/useAppStore'
-import type { Tag, TagPreset } from '../../types/domain'
+import type { DocumentSortMode, Tag, TagPreset } from '../../types/domain'
 
 type ToggleOptionKey =
+  | 'showBoxBorders'
   | 'showTags'
   | 'showInheritedTags'
   | 'showTimestamps'
@@ -34,12 +42,13 @@ const DISPLAY_TOGGLE_ITEMS: Array<{
   title: string
   icon: React.ComponentType<{ className?: string }>
 }> = [
-  { key: 'showTags', label: '标签', title: '切换正文中显示标签', icon: TagIcon },
-  { key: 'showInheritedTags', label: '继承标签', title: '切换显示从父盒继承的标签', icon: GitBranch },
-  { key: 'showTimestamps', label: '时间戳', title: '切换正文中显示时间戳', icon: CalendarClock },
-  { key: 'showUid', label: 'UID', title: '切换正文中显示块 UID', icon: Hash },
-  { key: 'showDateDividers', label: '日期线', title: '切换正文中显示日期折叠线', icon: CalendarDays },
-]
+    { key: 'showBoxBorders', label: '边框', title: '切换正文中显示盒子边框', icon: Box },
+    { key: 'showTags', label: '标签', title: '切换正文中显示标签', icon: TagIcon },
+    { key: 'showInheritedTags', label: '继承标签', title: '切换显示从父盒继承的标签', icon: GitBranch },
+    { key: 'showTimestamps', label: '时间戳', title: '切换正文中显示时间戳', icon: CalendarClock },
+    { key: 'showUid', label: 'UID', title: '切换正文中显示块 UID', icon: Hash },
+    { key: 'showDateDividers', label: '日期线', title: '切换正文中显示日期折叠线', icon: CalendarDays },
+  ]
 
 interface EditorHeaderBarProps {
   editor: Editor
@@ -64,6 +73,9 @@ interface EditorHeaderBarProps {
   folderInheritedTags: EffectiveTagInstance[]
   onTagsChanged: () => void
   onTagClick?: (tagId: string) => void
+  multiSelectState?: MultiSelectState
+  sortMode?: DocumentSortMode
+  onChangeSortMode?: (mode: DocumentSortMode) => void
 }
 
 export const EditorHeaderBar: React.FC<EditorHeaderBarProps> = ({
@@ -89,24 +101,20 @@ export const EditorHeaderBar: React.FC<EditorHeaderBarProps> = ({
   folderInheritedTags,
   onTagsChanged,
   onTagClick,
+  multiSelectState,
+  sortMode = 'manual',
+  onChangeSortMode,
 }) => {
   const { showTags, showInheritedTags } = displayOptions
 
   return (
     <>
-      {/* Unified Sticky Toolbar (含标题、格式按钮、拆盒、显示开关与保存状态) */}
+      {/* Unified Sticky Toolbar (含格式按钮、拆盒、显示开关与保存状态) */}
       <div className="sticky top-2 z-30 rounded-lg bg-card/95 backdrop-blur py-1 px-1">
         <Toolbar
           editor={editor}
+          multiSelectState={multiSelectState}
           className="flex flex-wrap items-center gap-1 p-1.5 bg-card border border-border rounded-lg shadow-sm"
-          leadingActions={
-            <>
-              <span className="px-1.5 text-xs font-semibold text-foreground truncate max-w-[14rem]">
-                {localTitle}
-              </span>
-              <div className="w-px h-4 bg-border mx-1" />
-            </>
-          }
           extraActions={
             <>
               <div className="w-px h-4 bg-border mx-1" />
@@ -131,19 +139,55 @@ export const EditorHeaderBar: React.FC<EditorHeaderBarProps> = ({
               </button>
 
               <div className="ml-auto flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+                {multiSelectState && multiSelectState.selectedPositions.length > 0 && (() => {
+                  const summary = getMultiSelectSummary(editor.state.doc, multiSelectState)
+                  if (summary.count === 0) return null
+                  return (
+                    <span
+                      data-testid="toolbar-multi-select-pill"
+                      title="点击任意选中项的左侧手柄打开批量菜单，Esc 取消多选"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 mr-1 rounded-full bg-blue-500/15 text-blue-500 text-[11px] font-medium whitespace-nowrap"
+                    >
+                      <span>已选 {summary.count} 项</span>
+                      {summary.excludedCount > 0 && (
+                        <span className="opacity-80">· 排除 {summary.excludedCount}</span>
+                      )}
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => clearMultiSelect(editor)}
+                        className="p-0.5 rounded-full hover:bg-blue-500/20 transition-colors"
+                        aria-label="清除多选"
+                      >
+                        <X className="w-2.5 h-2.5" />
+                      </button>
+                    </span>
+                  )
+                })()}
+                {onChangeSortMode && (
+                  <select
+                    data-testid="doc-sort-mode-select"
+                    aria-label="盒子排序方式"
+                    title="切换当前文档顶级盒子的排序方式"
+                    value={sortMode}
+                    onChange={(e) => onChangeSortMode(e.target.value as DocumentSortMode)}
+                    className="h-6 px-1.5 rounded border border-border bg-background text-[11px] text-foreground focus:outline-none focus:ring-1 focus:ring-ring mr-1"
+                  >
+                    <option value="manual">默认排序</option>
+                    <option value="date_asc">日期正序 ↑</option>
+                    <option value="date_desc">日期倒序 ↓</option>
+                  </select>
+                )}
+
                 {DISPLAY_TOGGLE_ITEMS.map(({ key, label, title, icon: Icon }) => {
-                  const active =
-                    key === 'showDateDividers'
-                      ? (displayOptions.showDateDividers ?? false)
-                      : Boolean(displayOptions[key])
+                  const active = Boolean(displayOptions[key] ?? false)
                   return (
                     <button
                       key={key}
                       type="button"
                       onClick={() => onToggleDisplayOption(key)}
-                      className={`inline-flex items-center gap-1 px-2 py-1 rounded transition-colors ${
-                        active ? 'bg-violet-500/20 text-violet-400 font-medium' : 'hover:bg-accent'
-                      }`}
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded transition-colors ${active ? 'bg-violet-500/20 text-violet-400 font-medium' : 'hover:bg-accent'
+                        }`}
                       title={title}
                     >
                       <Icon className="w-3 h-3" />
@@ -156,11 +200,10 @@ export const EditorHeaderBar: React.FC<EditorHeaderBarProps> = ({
                   <button
                     type="button"
                     onClick={onToggleHistoryDrawer}
-                    className={`inline-flex items-center gap-1 px-2 py-1 rounded transition-colors ${
-                      historyDrawerOpen
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded transition-colors ${historyDrawerOpen
                         ? 'bg-violet-500/20 text-violet-400 font-medium'
                         : 'hover:bg-accent'
-                    }`}
+                      }`}
                     title="打开文档历史快照与对比恢复"
                     data-testid="toggle-history-drawer-btn"
                   >

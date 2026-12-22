@@ -41,10 +41,13 @@ const ALLOWED_RPC_TARGETS = new Set([
   'assetRepo',
   'storageRootRepo',
   'snapshotRepo',
+  'documentSync',
   'backupService',
   'fileSync',
   'tagSchemaCache',
 ])
+
+const ALLOWED_DOCUMENT_SYNC_METHODS = new Set(['syncDocumentBoxes'])
 
 const ALLOWED_BACKUP_METHODS = new Set([
   'listBackups',
@@ -231,6 +234,10 @@ export function localSqliteDbPlugin(): Plugin {
             methodName === '__proto__'
           ) {
             sendJson(res, 400, { ok: false, error: `Invalid RPC method: ${methodName}` })
+            return
+          }
+          if (targetName === 'documentSync' && !ALLOWED_DOCUMENT_SYNC_METHODS.has(methodName)) {
+            sendJson(res, 403, { ok: false, error: `Disallowed documentSync method: ${methodName}` })
             return
           }
           if (targetName === 'fileSync' && !ALLOWED_FILE_SYNC_METHODS.has(methodName)) {

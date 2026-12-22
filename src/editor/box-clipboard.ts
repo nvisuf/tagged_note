@@ -6,6 +6,24 @@ import { closeHistory } from '@tiptap/pm/history'
 import type { EditorView } from '@tiptap/pm/view'
 import type { BlockTagValue } from '../types/domain'
 import { generateBlockId } from './block-operations'
+import {
+  batchRemoveSelectedNodes,
+  collectBoxTagValuesExcluding,
+  collectExcludedBlockIds,
+  normalizeMultiSelectState,
+  stripExcludedSubBoxesFromJson,
+} from './extensions/MultiSelect'
+import {
+  coerceListItemForContainer,
+  defaultListContainerForItem,
+  deleteNodeAndPruneEmptyLists,
+  findDropListContext,
+  getParentListTypeName,
+  isListContainerType,
+  isListItemType,
+  wrapListItemsForBlockContainer,
+  type ListContainerTypeName,
+} from './list-helpers'
 
 export const CLIPBOARD_ATTR = 'data-tagged-note-clipboard'
 
@@ -24,21 +42,28 @@ export interface TaggedNoteClipboardPayload {
   version: 1
   kind: 'boxBlock' | 'block'
   mode?: ClipboardMode
+  syncMode?: 'synced'
   cutToken?: string
   sourceDocumentId?: string
+  sourceListType?: ListContainerTypeName
+  sourceListTypes?: Array<ListContainerTypeName | null>
   nodeJSON: Record<string, any>
+  nodesJSON?: Record<string, any>[]
   tagValuesByBlockId?: Record<string, CopiedTagValue[]>
 }
 
 export interface BuildNodeClipboardOptions {
   mode?: ClipboardMode
+  syncMode?: 'synced'
   cutToken?: string
   sourceDocumentId?: string
+  sourceListType?: ListContainerTypeName
 }
 
 export interface PrepareBoxPasteOptions {
   preserveBlockIds?: boolean
   preserveTimestamps?: boolean
+  preserveSyncGroupId?: boolean
 }
 
 const consumedCutTokens = new Set<string>()
@@ -151,6 +176,12 @@ export function buildNodeClipboardData(
       payload.sourceDocumentId = options.sourceDocumentId
     }
   }
+  if (options?.syncMode === 'synced') {
+    payload.syncMode = 'synced'
+  }
+  if (options?.sourceListType) {
+    payload.sourceListType = options.sourceListType
+  }
 
   if (kind === 'boxBlock' && blockValuesMap) {
     const tagValuesByBlockId = collectBoxTagValues(node, blockValuesMap)
@@ -237,6 +268,139 @@ export async function copyNodeToClipboard(
   return writeClipboardData({ html, text })
 }
 
+export function buildMultiNodeClipboardData(
+  editor: Editor,
+  items: Array<{
+    nodeJSON: Record<string, any>
+    kind: 'boxBlock' | 'block'
+    sourceListType?: ListContainerTypeName | null
+  }>,
+  tagValuesByBlockId?: Record<string, CopiedTagValue[]>,
+  options?: BuildNodeClipboardOptions
+): { html: string; text: string; payload: TaggedNoteClipboardPayload } {
+  const hasBox = items.some((i) => i.kind === 'boxBlock')
+  const nodesJSON = items.map((i) => i.nodeJSON)
+  const payload: TaggedNoteClipboardPayload = {
+    version: 1,
+    kind: hasBox ? 'boxBlock' : 'block',
+    nodeJSON: nodesJSON[0],
+    nodesJSON,
+  }
+  if (items.some((i) => Boolean(i.sourceListType))) {
+    payload.sourceListTypes = items.map((i) => i.sourceListType ?? null)
+    if (items[0]?.sourceListType) {
+      payload.sourceListType = items[0].sourceListType
+    }
+  }
+
+  if (options?.mode === 'cut') {
+    payload.mode = 'cut'
+    payload.cutToken = options.cutToken || generateCutToken()
+    if (options.sourceDocumentId) {
+      payload.sourceDocumentId = options.sourceDocumentId
+    }
+  }
+  if (options?.syncMode === 'synced') {
+    payload.syncMode = 'synced'
+  }
+  if (options?.sourceListType) {
+    payload.sourceListType = options.sourceListType
+  }
+
+  if (tagValuesByBlockId && Object.keys(tagValuesByBlockId).length > 0) {
+    payload.tagValuesByBlockId = tagValuesByBlockId
+  }
+
+  const serializer = DOMSerializer.fromSchema(editor.schema)
+  const container = document.createElement('div')
+  const texts: string[] = []
+
+  for (const itemJson of nodesJSON) {
+    try {
+      const pmNode = editor.state.schema.nodeFromJSON(itemJson)
+      container.appendChild(serializer.serializeFragment(Fragment.from(pmNode)))
+      texts.push(pmNode.textBetween(0, pmNode.content.size, '\n', '\n'))
+    } catch {
+      // Skip unserializable node
+    }
+  }
+
+  const encodedPayload = encodeURIComponent(JSON.stringify(payload))
+  const html = `<div ${CLIPBOARD_ATTR}="${encodedPayload}">${container.innerHTML}</div>`
+  const text = texts.join('\n\n')
+  return { html, text, payload }
+}
+
+export async function copyMultiNodesToClipboard(
+  editor: Editor,
+  selectedPositions: number[],
+  excludedPositions: number[],
+  blockValuesMap?: Record<string, BlockTagValue[]>,
+  options?: BuildNodeClipboardOptions
+): Promise<boolean> {
+  const { doc } = editor.state
+  const normalized = normalizeMultiSelectState(doc, {
+    selectedPositions,
+    excludedPositions,
+    anchorPos: null,
+  })
+  if (normalized.selectedPositions.length === 0) return false
+
+  const excludedBlockIds = collectExcludedBlockIds(doc, normalized.excludedPositions)
+  const items: Array<{
+    nodeJSON: Record<string, any>
+    kind: 'boxBlock' | 'block'
+    sourceListType?: ListContainerTypeName | null
+  }> = []
+  const mergedTagValues: Record<string, CopiedTagValue[]> = {}
+
+  for (const pos of normalized.selectedPositions) {
+    const node = doc.nodeAt(pos)
+    if (!node) continue
+    const kind: 'boxBlock' | 'block' = node.type.name === 'boxBlock' ? 'boxBlock' : 'block'
+    const rawJson = node.toJSON() as Record<string, any>
+    const nodeJSON =
+      kind === 'boxBlock' && excludedBlockIds.size > 0
+        ? stripExcludedSubBoxesFromJson(rawJson, excludedBlockIds)
+        : rawJson
+    const sourceListType =
+      kind === 'block' && isListItemType(node.type.name)
+        ? (getParentListTypeName(doc, pos) ?? defaultListContainerForItem(node.type.name))
+        : undefined
+    items.push({ nodeJSON, kind, ...(sourceListType ? { sourceListType } : {}) })
+
+    if (kind === 'boxBlock' && blockValuesMap) {
+      const vals = collectBoxTagValuesExcluding(node, blockValuesMap, excludedBlockIds)
+      Object.assign(mergedTagValues, vals)
+    }
+  }
+
+  if (items.length === 0) return false
+  const { html, text } = buildMultiNodeClipboardData(editor, items, mergedTagValues, options)
+  return writeClipboardData({ html, text })
+}
+
+export async function cutMultiNodesToClipboard(
+  editor: Editor,
+  selectedPositions: number[],
+  excludedPositions: number[],
+  blockValuesMap?: Record<string, BlockTagValue[]>,
+  options?: { sourceDocumentId?: string }
+): Promise<boolean> {
+  const copied = await copyMultiNodesToClipboard(
+    editor,
+    selectedPositions,
+    excludedPositions,
+    blockValuesMap,
+    {
+      mode: 'cut',
+      sourceDocumentId: options?.sourceDocumentId,
+    }
+  )
+  if (!copied || editor.isDestroyed) return false
+  return batchRemoveSelectedNodes(editor, selectedPositions, excludedPositions)
+}
+
 export function removeNodeAtPos(
   editor: Editor,
   pos: number,
@@ -283,18 +447,8 @@ export function removeNodeAtPos(
       tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(pos, tr.doc.content.size))))
     }
   } else {
-    const $pos = editor.state.doc.resolve(pos)
-    if (
-      $pos.parent.childCount === 1 &&
-      paragraphType &&
-      $pos.parent.type.contentMatch.matchType(paragraphType)
-    ) {
-      tr.replaceWith(pos, pos + node.nodeSize, paragraphType.create())
-      tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(pos + 1, tr.doc.content.size))))
-    } else {
-      tr.delete(pos, pos + node.nodeSize)
-      tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(pos, tr.doc.content.size))))
-    }
+    const focusPos = deleteNodeAndPruneEmptyLists(tr, pos, pos + node.nodeSize, paragraphType)
+    tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(focusPos, tr.doc.content.size))))
   }
 
   editor.view.dispatch(tr.scrollIntoView())
@@ -317,9 +471,15 @@ export async function cutNodeAtPosToClipboard(
       ? node.attrs.blockId
       : undefined
 
+  const sourceListType =
+    kind === 'block' && isListItemType(node.type.name)
+      ? (getParentListTypeName(editor.state.doc, pos) ?? defaultListContainerForItem(node.type.name))
+      : undefined
+
   const copied = await copyNodeToClipboard(editor, node, kind, blockValuesMap, {
     mode: 'cut',
     sourceDocumentId: options?.sourceDocumentId,
+    ...(sourceListType ? { sourceListType } : {}),
   })
   if (!copied || editor.isDestroyed) return false
 
@@ -386,14 +546,33 @@ export function parseClipboardPayloadFromHtml(html: string): TaggedNoteClipboard
       kind: parsed.kind,
       nodeJSON: parsed.nodeJSON,
     }
+    if (Array.isArray(parsed.nodesJSON)) {
+      const validNodes = parsed.nodesJSON.filter(
+        (item: any) => item && typeof item === 'object' && typeof item.type === 'string'
+      )
+      if (validNodes.length > 0) {
+        result.nodesJSON = validNodes
+      }
+    }
     if (parsed.mode === 'copy' || parsed.mode === 'cut') {
       result.mode = parsed.mode
+    }
+    if (parsed.syncMode === 'synced') {
+      result.syncMode = 'synced'
     }
     if (typeof parsed.cutToken === 'string' && parsed.cutToken) {
       result.cutToken = parsed.cutToken
     }
     if (typeof parsed.sourceDocumentId === 'string' && parsed.sourceDocumentId) {
       result.sourceDocumentId = parsed.sourceDocumentId
+    }
+    if (typeof parsed.sourceListType === 'string' && isListContainerType(parsed.sourceListType)) {
+      result.sourceListType = parsed.sourceListType
+    }
+    if (Array.isArray(parsed.sourceListTypes)) {
+      result.sourceListTypes = parsed.sourceListTypes.map((t: any) =>
+        typeof t === 'string' && isListContainerType(t) ? t : null
+      )
     }
     if (parsed.tagValuesByBlockId && typeof parsed.tagValuesByBlockId === 'object') {
       result.tagValuesByBlockId = parsed.tagValuesByBlockId
@@ -413,6 +592,7 @@ export function prepareBoxJsonForPaste(
   const newTagValues: BlockTagValue[] = []
   const preserveBlockIds = Boolean(options?.preserveBlockIds)
   const preserveTimestamps = Boolean(options?.preserveTimestamps)
+  const preserveSyncGroupId = Boolean(options?.preserveSyncGroupId)
 
   const cloneNode = (raw: Record<string, any>): Record<string, any> => {
     const cloned: Record<string, any> = { ...raw }
@@ -457,6 +637,7 @@ export function prepareBoxJsonForPaste(
       cloned.attrs = {
         ...cloned.attrs,
         blockId: newBlockId,
+        syncGroupId: preserveSyncGroupId ? (raw.attrs?.syncGroupId ?? null) : null,
         ...timestampAttrs,
         tags: existingTags,
         tagInstances: existingTagInstances,
@@ -506,6 +687,15 @@ export function insertPastedNode(
   pastedNode: ProseMirrorNode,
   options?: { isolateHistory?: boolean }
 ): boolean {
+  return insertPastedNodes(view, [pastedNode], options)
+}
+
+export function insertPastedNodes(
+  view: EditorView,
+  pastedNodes: ProseMirrorNode[],
+  options?: { isolateHistory?: boolean; sourceListTypes?: Array<ListContainerTypeName | null> }
+): boolean {
+  if (pastedNodes.length === 0) return false
   if (options?.isolateHistory) {
     view.dispatch(closeHistory(view.state.tr))
   }
@@ -518,16 +708,44 @@ export function insertPastedNode(
 
   const { selection } = tr
   const { $from } = selection
-  let nodeToInsert = pastedNode
+  const allListItems = pastedNodes.every((n) => isListItemType(n.type.name))
+  const hasListItems = pastedNodes.some((n) => isListItemType(n.type.name))
+
+  if (allListItems) {
+    const dropListCtx = findDropListContext(tr.doc, $from.pos)
+    if (dropListCtx !== null) {
+      const coerced = pastedNodes.map((n) =>
+        coerceListItemForContainer(n, dropListCtx.listContainerType, state.schema)
+      )
+      const listInsertPos = dropListCtx.directInList
+        ? $from.pos
+        : $from.after(dropListCtx.itemDepth)
+      tr.insert(listInsertPos, Fragment.from(coerced))
+      tr.setSelection(
+        TextSelection.near(tr.doc.resolve(Math.min(listInsertPos + 1, tr.doc.content.size)), 1)
+      )
+      view.dispatch(tr.scrollIntoView())
+      return true
+    }
+  }
+
+  const effectivePastedNodes = hasListItems
+    ? wrapListItemsForBlockContainer(
+        pastedNodes.map((node, idx) => ({
+          node,
+          sourceListType: options?.sourceListTypes?.[idx] ?? null,
+        })),
+        state.schema
+      )
+    : pastedNodes
+
+  const boxType = state.schema.nodes.boxBlock
   let insertPos: number
   let replaceEmptyParaEnd: number | null = null
+  let insertAtDocRoot = false
 
   if (selection instanceof GapCursor) {
-    if ($from.depth === 0 && nodeToInsert.type.name !== 'boxBlock') {
-      const boxType = state.schema.nodes.boxBlock
-      if (!boxType) return false
-      nodeToInsert = boxType.create({ width: 100, collapsed: false }, nodeToInsert)
-    }
+    if ($from.depth === 0) insertAtDocRoot = true
     insertPos = $from.pos
   } else if (
     $from.depth >= 2 &&
@@ -542,22 +760,29 @@ export function insertPastedNode(
     if (boxDepth !== null) {
       insertPos = $from.depth >= boxDepth + 1 ? $from.after(boxDepth + 1) : $from.end(boxDepth)
     } else {
-      if (nodeToInsert.type.name !== 'boxBlock') {
-        const boxType = state.schema.nodes.boxBlock
-        if (!boxType) return false
-        nodeToInsert = boxType.create({ width: 100, collapsed: false }, nodeToInsert)
-      }
+      insertAtDocRoot = true
       insertPos = tr.doc.content.size
     }
   }
 
-  if (replaceEmptyParaEnd !== null) {
-    tr.replaceWith(insertPos, replaceEmptyParaEnd, nodeToInsert)
-  } else {
-    tr.insert(insertPos, nodeToInsert)
+  const normalizedNodes: ProseMirrorNode[] = []
+  for (const node of effectivePastedNodes) {
+    if (insertAtDocRoot && node.type.name !== 'boxBlock') {
+      if (!boxType) return false
+      normalizedNodes.push(boxType.create({ width: 100, collapsed: false }, node))
+    } else {
+      normalizedNodes.push(node)
+    }
   }
 
-  if (nodeToInsert.type.name === 'image') {
+  if (replaceEmptyParaEnd !== null) {
+    tr.replaceWith(insertPos, replaceEmptyParaEnd, normalizedNodes)
+  } else {
+    tr.insert(insertPos, Fragment.from(normalizedNodes))
+  }
+
+  const firstNode = normalizedNodes[0]
+  if (firstNode.type.name === 'image') {
     try {
       tr.setSelection(new GapCursor(tr.doc.resolve(insertPos)))
     } catch {
@@ -565,8 +790,8 @@ export function insertPastedNode(
         TextSelection.near(tr.doc.resolve(Math.min(insertPos + 1, tr.doc.content.size)), 1)
       )
     }
-  } else if (nodeToInsert.isAtom) {
-    const afterPos = Math.min(insertPos + nodeToInsert.nodeSize, tr.doc.content.size)
+  } else if (firstNode.isAtom) {
+    const afterPos = Math.min(insertPos + firstNode.nodeSize, tr.doc.content.size)
     try {
       tr.setSelection(new GapCursor(tr.doc.resolve(afterPos)))
     } catch {

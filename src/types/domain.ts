@@ -2,6 +2,8 @@
  * Canonical domain models for Tagged Note
  */
 
+export const DEFAULT_STORAGE_ROOT_ID = 'root_local_managed'
+
 export type EntityType = 'folder' | 'document' | 'block' | 'asset'
 
 export type StorageRootType = 'local_managed' | 'local' | 'removable' | 'nas'
@@ -67,11 +69,21 @@ export interface BlockAsset {
   created_at: number
 }
 
+export type DocumentSortMode = 'manual' | 'date_asc' | 'date_desc'
+
+export interface SyncGroupReference {
+  blockId: string
+  documentId: string
+  documentTitle: string
+}
+
 export interface Document {
   id: string
   title: string
   folder_id?: string | null
   sort_order?: string
+  sort_mode?: DocumentSortMode
+  manual_order_json?: string | null
   created_at: number
   updated_at: number
   deleted_at?: number | null
@@ -83,6 +95,7 @@ export interface Block {
   id: string
   document_id: string
   parent_block_id: string | null
+  sync_group_id?: string | null
   type: BlockType | string
   content_json: string
   content_text: string

@@ -249,12 +249,33 @@ export function createBoxDropAssistPlugin(): Plugin {
 
           const dtTypes = event.dataTransfer?.types ? Array.from(event.dataTransfer.types) : []
           const hasTreeAssetDrag = dtTypes.includes('application/x-tagged-note-tree')
-          const crossDrag = !isOwnEditorDragging ? getActiveCrossEditorDrag() : null
-          const hasCrossDragMime = !isOwnEditorDragging && dtTypes.includes(CROSS_EDITOR_DRAG_MIME)
+          const activeDrag = getActiveCrossEditorDrag()
+          const hasMultiDrag = Boolean(
+            activeDrag &&
+              ((activeDrag.multiItems && activeDrag.multiItems.length > 1) ||
+                (activeDrag.excludedBlockIds && activeDrag.excludedBlockIds.length > 0))
+          )
+          const crossDrag = !isOwnEditorDragging || hasMultiDrag ? activeDrag : null
+          const hasCrossDragMime =
+            (!isOwnEditorDragging || hasMultiDrag) && dtTypes.includes(CROSS_EDITOR_DRAG_MIME)
 
           if (crossDrag && crossDrag.kind === 'boxBlock') {
             const resolved = resolveBoxShellTarget(view, event)
             if (resolved && resolved.placement) {
+              const isInsideOwnMultiSelection =
+                hasMultiDrag &&
+                isOwnEditorDragging &&
+                !(event.ctrlKey || event.altKey) &&
+                Boolean(
+                  crossDrag.multiItems?.some((item) => {
+                    const n = view.state.doc.nodeAt(item.sourcePos)
+                    return n && resolved.pos >= item.sourcePos && resolved.pos < item.sourcePos + n.nodeSize
+                  })
+                )
+              if (isInsideOwnMultiSelection) {
+                clearDropIndicators(view)
+                return false
+              }
               event.preventDefault()
               if (event.dataTransfer) {
                 event.dataTransfer.dropEffect = event.ctrlKey || event.altKey ? 'copy' : 'move'
@@ -267,12 +288,18 @@ export function createBoxDropAssistPlugin(): Plugin {
             return false
           }
 
-          if (hasTreeAssetDrag || hasCrossDragMime || (crossDrag && crossDrag.kind === 'block')) {
+          if (hasTreeAssetDrag || (!isOwnEditorDragging && (hasCrossDragMime || (crossDrag && crossDrag.kind === 'block')))) {
             event.preventDefault()
             if (event.dataTransfer) {
               event.dataTransfer.dropEffect =
                 hasTreeAssetDrag || event.ctrlKey || event.altKey ? 'copy' : 'move'
             }
+            return false
+          }
+
+          // For own-editor inner-block multi-drag, let ProseMirror's dropcursor plugin
+          // render the insertion line and editHandlers.dragover allow dropping.
+          if (isOwnEditorDragging && crossDrag && crossDrag.kind === 'block') {
             return false
           }
 
@@ -286,8 +313,13 @@ export function createBoxDropAssistPlugin(): Plugin {
             return false
           }
 
+          const isDateSorted = Boolean(view.dom.closest?.('[data-date-sorted="true"]'))
           const sel = view.state.selection
           if (sel instanceof NodeSelection && sel.node.type.name === 'boxBlock') {
+            if (isDateSorted && view.state.doc.resolve(sel.from).depth === 0) {
+              clearDropIndicators(view)
+              return false
+            }
             if (resolved.pos >= sel.from && resolved.pos < sel.from + sel.node.nodeSize) {
               clearDropIndicators(view)
               return false
@@ -316,6 +348,13 @@ export function createBoxDropAssistPlugin(): Plugin {
 
         const sel = view.state.selection
         if (!(sel instanceof NodeSelection) || sel.node.type.name !== 'boxBlock') {
+          return false
+        }
+
+        if (
+          Boolean(view.dom.closest?.('[data-date-sorted="true"]')) &&
+          view.state.doc.resolve(sel.from).depth === 0
+        ) {
           return false
         }
 

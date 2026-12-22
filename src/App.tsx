@@ -7,6 +7,7 @@ import { WorkspaceLayout } from './components/layout/WorkspaceLayout'
 import { useAppStore } from './store/useAppStore'
 import { getActiveTab } from './store/workspace-layout'
 import { getDatabaseService, type AppRepositories } from './db/database-service'
+import { broadcastSyncRefsInvalidated } from './editor/editor-registry'
 
 export default function App() {
   const {
@@ -36,9 +37,13 @@ export default function App() {
     return () => window.clearTimeout(timer)
   }, [workspaceNotice, clearWorkspaceNotice])
 
-  // Global Alt+Left / Alt+Right and Mouse Back/Forward side-button navigation
+  // Global Alt+Left / Alt+Right, Ctrl+S guard, and Mouse Back/Forward side-button navigation
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 's') {
+        e.preventDefault()
+        return
+      }
       if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
       if (e.key === 'ArrowLeft') {
         e.preventDefault()
@@ -287,6 +292,7 @@ export default function App() {
   const handleDeleteDocument = async (id: string) => {
     if (!repos) return
     await repos.docRepo.trashDocument(id)
+    broadcastSyncRefsInvalidated()
     const remaining = await repos.docRepo.listDocuments()
     useAppStore.getState().removeDocument(id)
     setDocuments(remaining)

@@ -1,4 +1,10 @@
-import type { ActiveView, NavigationEntry } from './useAppStore'
+import type {
+  ActiveView,
+  DatabaseEntityScope,
+  DatabaseSortField,
+  DatabaseViewMode,
+  NavigationEntry,
+} from './useAppStore'
 
 export const WORKSPACE_NAV_HISTORY_MAX = 100
 export const SPLIT_RATIO_MIN = 0.15
@@ -6,12 +12,27 @@ export const SPLIT_RATIO_MAX = 0.85
 
 export type SplitDirection = 'horizontal' | 'vertical'
 
+export interface DatabaseViewDefaults {
+  databaseViewMode: DatabaseViewMode
+  databaseEntityScope: DatabaseEntityScope
+  databaseSortBy: DatabaseSortField
+  databaseSortOrder: 'asc' | 'desc'
+  databaseZoomSize: number
+  databaseIncludeSubfolders: boolean
+}
+
 export interface WorkspaceTabTarget {
   view: ActiveView
   documentId: string | null
   databaseFolderId: string | null
   databaseRootId: string | null
   databaseShowMissingOnly: boolean
+  databaseViewMode?: DatabaseViewMode
+  databaseEntityScope?: DatabaseEntityScope
+  databaseSortBy?: DatabaseSortField
+  databaseSortOrder?: 'asc' | 'desc'
+  databaseZoomSize?: number
+  databaseIncludeSubfolders?: boolean
   tagId: string | null
 }
 
@@ -58,15 +79,97 @@ export function clampSplitRatio(ratio: number): number {
   return Math.min(SPLIT_RATIO_MAX, Math.max(SPLIT_RATIO_MIN, ratio))
 }
 
-export function buildTabTarget(partial?: Partial<WorkspaceTabTarget>): WorkspaceTabTarget {
+export const VALID_VIEWS = new Set<ActiveView>([
+  'home',
+  'calendar',
+  'tags',
+  'search',
+  'database',
+  'trash',
+  'editor',
+])
+
+function coerceActiveView(view: unknown): ActiveView {
+  return typeof view === 'string' && VALID_VIEWS.has(view as ActiveView)
+    ? (view as ActiveView)
+    : 'home'
+}
+
+export function applyDatabaseTabDefaults(
+  target: Partial<WorkspaceTabTarget>,
+  defaults: DatabaseViewDefaults
+): Partial<WorkspaceTabTarget> {
+  if (target.view !== 'database') return target
   return {
-    view: partial?.view ?? 'home',
+    ...target,
+    databaseViewMode: target.databaseViewMode ?? defaults.databaseViewMode,
+    databaseEntityScope: target.databaseEntityScope ?? defaults.databaseEntityScope,
+    databaseSortBy: target.databaseSortBy ?? defaults.databaseSortBy,
+    databaseSortOrder: target.databaseSortOrder ?? defaults.databaseSortOrder,
+    databaseZoomSize: target.databaseZoomSize ?? defaults.databaseZoomSize,
+    databaseIncludeSubfolders:
+      target.databaseIncludeSubfolders ?? defaults.databaseIncludeSubfolders,
+  }
+}
+
+function preserveDatabaseViewFields(
+  prevTab: WorkspaceTabTarget | undefined,
+  nextTarget: WorkspaceTabTarget
+): WorkspaceTabTarget {
+  if (nextTarget.view !== 'database' || !prevTab) return nextTarget
+  const result: WorkspaceTabTarget = { ...nextTarget }
+  if (result.databaseViewMode === undefined && prevTab.databaseViewMode !== undefined) {
+    result.databaseViewMode = prevTab.databaseViewMode
+  }
+  if (result.databaseEntityScope === undefined && prevTab.databaseEntityScope !== undefined) {
+    result.databaseEntityScope = prevTab.databaseEntityScope
+  }
+  if (result.databaseSortBy === undefined && prevTab.databaseSortBy !== undefined) {
+    result.databaseSortBy = prevTab.databaseSortBy
+  }
+  if (result.databaseSortOrder === undefined && prevTab.databaseSortOrder !== undefined) {
+    result.databaseSortOrder = prevTab.databaseSortOrder
+  }
+  if (result.databaseZoomSize === undefined && prevTab.databaseZoomSize !== undefined) {
+    result.databaseZoomSize = prevTab.databaseZoomSize
+  }
+  if (
+    result.databaseIncludeSubfolders === undefined &&
+    prevTab.databaseIncludeSubfolders !== undefined
+  ) {
+    result.databaseIncludeSubfolders = prevTab.databaseIncludeSubfolders
+  }
+  return result
+}
+
+export function buildTabTarget(partial?: Partial<WorkspaceTabTarget>): WorkspaceTabTarget {
+  const target: WorkspaceTabTarget = {
+    view: coerceActiveView(partial?.view),
     documentId: partial?.documentId ?? null,
     databaseFolderId: partial?.databaseFolderId ?? null,
     databaseRootId: partial?.databaseRootId ?? null,
     databaseShowMissingOnly: Boolean(partial?.databaseShowMissingOnly),
     tagId: partial?.tagId ?? null,
   }
+  if (partial?.databaseViewMode !== undefined) {
+    target.databaseViewMode = partial.databaseViewMode
+  }
+  if (partial?.databaseEntityScope !== undefined) {
+    target.databaseEntityScope = partial.databaseEntityScope
+  }
+  if (partial?.databaseSortBy !== undefined) {
+    target.databaseSortBy = partial.databaseSortBy
+  }
+  if (partial?.databaseSortOrder !== undefined) {
+    target.databaseSortOrder = partial.databaseSortOrder
+  }
+  if (partial?.databaseZoomSize !== undefined) {
+    target.databaseZoomSize = partial.databaseZoomSize
+  }
+  if (partial?.databaseIncludeSubfolders !== undefined) {
+    target.databaseIncludeSubfolders = partial.databaseIncludeSubfolders
+  }
+  return target
 }
 
 export function tabToNavEntry(tab: WorkspaceTabTarget): NavigationEntry {
@@ -260,10 +363,12 @@ export function setSplitRatioInTree(
 
 export function normalizeWorkspaceState(
   raw: Partial<WorkspaceState> | undefined,
-  fallback: Partial<WorkspaceTabTarget>
+  fallback: Partial<WorkspaceTabTarget>,
+  dbDefaults?: DatabaseViewDefaults
 ): WorkspaceState {
+  const resolvedFallback = dbDefaults ? applyDatabaseTabDefaults(fallback, dbDefaults) : fallback
   if (!raw || !raw.layoutRoot || !raw.panes || typeof raw.panes !== 'object') {
-    return createInitialWorkspace(fallback)
+    return createInitialWorkspace(resolvedFallback)
   }
 
   const normalizedPanes: Record<string, WorkspacePane> = {}
@@ -276,7 +381,13 @@ export function normalizeWorkspaceState(
       }
       const tabs: WorkspaceTab[] = rawPane.tabs
         .filter((t) => t && typeof t === 'object' && typeof t.id === 'string' && typeof t.view === 'string')
-        .map((t) => createWorkspaceTab(t, t.id))
+        .map((t) => {
+          const coerced: Partial<WorkspaceTabTarget> = { ...t, view: coerceActiveView(t.view) }
+          return createWorkspaceTab(
+            dbDefaults ? applyDatabaseTabDefaults(coerced, dbDefaults) : coerced,
+            t.id
+          )
+        })
       if (tabs.length === 0) return null
       const activeTabId = tabs.some((t) => t.id === rawPane.activeTabId)
         ? rawPane.activeTabId
@@ -322,7 +433,7 @@ export function normalizeWorkspaceState(
 
   const sanitizedRoot = sanitizeNode(raw.layoutRoot)
   if (!sanitizedRoot || Object.keys(normalizedPanes).length === 0) {
-    return createInitialWorkspace(fallback)
+    return createInitialWorkspace(resolvedFallback)
   }
 
   const activePaneId =
@@ -345,32 +456,6 @@ export function openTabInWorkspace(
   const target = buildTabTarget(rawTarget)
   const targetPaneId =
     options?.paneId && ws.panes[options.paneId] ? options.paneId : ws.activePaneId
-
-  // Prevent same-document dual-open across panes (deferred to Step 4)
-  if (target.view === 'editor' && target.documentId) {
-    const existing = findDocumentTabAcrossPanes(ws.panes, target.documentId)
-    if (existing) {
-      const existingPane = ws.panes[existing.paneId]
-      const existingTab = existingPane.tabs.find((t) => t.id === existing.tabId)!
-      const hist = pushPaneHistory(existingPane, tabToNavEntry(existingTab))
-      return {
-        workspace: {
-          ...ws,
-          activePaneId: existing.paneId,
-          panes: {
-            ...ws.panes,
-            [existing.paneId]: {
-              ...existingPane,
-              activeTabId: existing.tabId,
-              ...hist,
-            },
-          },
-        },
-        focusedExistingDocPaneId:
-          existing.paneId !== targetPaneId ? existing.paneId : undefined,
-      }
-    }
-  }
 
   const pane = ws.panes[targetPaneId]
   if (!pane) return { workspace: ws }
@@ -459,95 +544,6 @@ export function splitPaneInWorkspace(
   const sourcePane = ws.panes[paneId]
   if (!sourcePane) {
     return { workspace: ws, newPaneId: paneId }
-  }
-
-  // Same-document dual-open guard when splitting with a specific document target
-  if (rawTarget?.view === 'editor' && rawTarget.documentId) {
-    const existing = findDocumentTabAcrossPanes(ws.panes, rawTarget.documentId)
-    if (existing) {
-      if (existing.paneId !== paneId) {
-        const targetPane = ws.panes[existing.paneId]
-        const targetTab = targetPane.tabs.find((t) => t.id === existing.tabId)!
-        const hist = pushPaneHistory(targetPane, tabToNavEntry(targetTab))
-        return {
-          workspace: {
-            ...ws,
-            activePaneId: existing.paneId,
-            panes: {
-              ...ws.panes,
-              [existing.paneId]: {
-                ...targetPane,
-                activeTabId: existing.tabId,
-                ...hist,
-              },
-            },
-          },
-          newPaneId: existing.paneId,
-          focusedExistingDocPaneId: existing.paneId,
-        }
-      }
-
-      // Already open in this same pane
-      if (sourcePane.tabs.length > 1) {
-        const tabToMove = sourcePane.tabs.find((t) => t.id === existing.tabId)!
-        const remainingTabs = sourcePane.tabs.filter((t) => t.id !== existing.tabId)
-        const nextSourceActiveId = remainingTabs.some((t) => t.id === sourcePane.activeTabId)
-          ? sourcePane.activeTabId
-          : remainingTabs[0].id
-        const newPane: WorkspacePane = {
-          id: nextId('pane'),
-          tabs: [tabToMove],
-          activeTabId: tabToMove.id,
-          navHistory: [tabToNavEntry(tabToMove)],
-          navHistoryIndex: 0,
-        }
-        const nextRoot = splitNodeInTree(
-          ws.layoutRoot,
-          paneId,
-          nextId('split'),
-          direction,
-          newPane.id
-        )
-        return {
-          workspace: {
-            layoutRoot: nextRoot,
-            panes: {
-              ...ws.panes,
-              [paneId]: {
-                ...sourcePane,
-                tabs: remainingTabs,
-                activeTabId: nextSourceActiveId,
-              },
-              [newPane.id]: newPane,
-            },
-            activePaneId: newPane.id,
-          },
-          newPaneId: newPane.id,
-        }
-      }
-
-      // Only tab in this pane: open home in new pane to avoid dual-open
-      const newPane = createWorkspacePane({ view: 'home' })
-      const nextRoot = splitNodeInTree(
-        ws.layoutRoot,
-        paneId,
-        nextId('split'),
-        direction,
-        newPane.id
-      )
-      return {
-        workspace: {
-          layoutRoot: nextRoot,
-          panes: {
-            ...ws.panes,
-            [newPane.id]: newPane,
-          },
-          activePaneId: newPane.id,
-        },
-        newPaneId: newPane.id,
-        focusedExistingDocPaneId: paneId,
-      }
-    }
   }
 
   const newPane = createWorkspacePane(rawTarget ?? { view: 'home' })
@@ -835,7 +831,10 @@ export function navigatePaneHistory(
 
   const activeTab = getActiveTab(pane)
   if (!activeTab) return ws
-  const updatedTab: WorkspaceTab = { id: activeTab.id, ...target }
+  const updatedTab: WorkspaceTab = {
+    id: activeTab.id,
+    ...preserveDatabaseViewFields(activeTab, target),
+  }
   return {
     ...ws,
     activePaneId: paneId,

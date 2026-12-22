@@ -14,6 +14,13 @@ import {
 } from '../../services/tag-inheritance'
 import type { EffectiveTagProperty, TagSchemaCacheReader } from '../../services/tag-schema-cache'
 import type { BlockTagValue, Tag, TagPreset } from '../../types/domain'
+import { BlockValuesStore } from '../../editor/components/BoxEditorContext'
+import { generateBlockId } from '../../editor/block-operations'
+import {
+  broadcastPeerTagValueDeleted,
+  broadcastPeerTagValues,
+  broadcastSyncGroupTagValues,
+} from '../../editor/editor-registry'
 import {
   areTagPropertiesEqual,
   doesValuesMatchPreset,
@@ -22,6 +29,43 @@ import {
   getTagIdsFromBindings,
   type BoxTagBinding,
 } from '../../utils/tag-instance'
+
+export type BatchTagTarget = string[] | { blockIds?: string[]; positions?: number[] }
+
+function resolveTargetBoxMatches(
+  doc: ProseMirrorNode,
+  target: BatchTagTarget
+): Array<{ pos: number; node: ProseMirrorNode }> {
+  const blockIds = Array.isArray(target) ? target : target.blockIds ?? []
+  const positions = Array.isArray(target) ? [] : target.positions ?? []
+  const seenPos = new Set<number>()
+  const matches: Array<{ pos: number; node: ProseMirrorNode }> = []
+
+  for (const pos of positions) {
+    if (!Number.isInteger(pos) || pos < 0 || pos >= doc.content.size || seenPos.has(pos)) continue
+    const node = doc.nodeAt(pos)
+    if (node?.type.name === 'boxBlock') {
+      seenPos.add(pos)
+      matches.push({ pos, node })
+    }
+  }
+
+  if (blockIds.length > 0) {
+    const targetSet = new Set(blockIds.filter(Boolean))
+    doc.descendants((node, pos) => {
+      if (node.type.name === 'boxBlock' && !seenPos.has(pos)) {
+        const id = typeof node.attrs.blockId === 'string' ? node.attrs.blockId : ''
+        if (id && targetSet.has(id)) {
+          seenPos.add(pos)
+          matches.push({ pos, node })
+        }
+      }
+      return true
+    })
+  }
+
+  return matches
+}
 
 export function findBoxBlockById(
   doc: ProseMirrorNode,
@@ -59,6 +103,7 @@ export function getBoxTagIdsByBlockId(editor: Editor, blockId: string): string[]
 }
 
 interface UseEditorTagsParams {
+  editorId?: string
   editorRef: React.MutableRefObject<Editor | null>
   documentId: string
   documentTitle: string
@@ -71,6 +116,7 @@ interface UseEditorTagsParams {
 }
 
 export function useEditorTags({
+  editorId,
   editorRef,
   documentId,
   documentTitle,
@@ -83,12 +129,27 @@ export function useEditorTags({
 }: UseEditorTagsParams) {
   const [tagVersion, setTagVersion] = useState(0)
   const [schemaVersion, setSchemaVersion] = useState(0)
-  const [blockValuesMap, setBlockValuesMap] = useState<Record<string, BlockTagValue[]>>({})
+  const blockValuesStore = useMemo(() => new BlockValuesStore(), [])
+  const blockValuesMapRef = useRef<Record<string, BlockTagValue[]>>({})
   const [allTags, setAllTags] = useState<Tag[]>([])
   const [presets, setPresets] = useState<TagPreset[]>([])
   const [tagPropsMap, setTagPropsMap] = useState<Record<string, EffectiveTagProperty[]>>({})
   const [folderInheritedTags, setFolderInheritedTags] = useState<EffectiveTagInstance[]>([])
   const [docInheritedTags, setDocInheritedTags] = useState<EffectiveTagInstance[]>([])
+
+  const updateBlockValuesMap = useCallback(
+    (
+      updater:
+        | Record<string, BlockTagValue[]>
+        | ((prev: Record<string, BlockTagValue[]>) => Record<string, BlockTagValue[]>)
+    ) => {
+      const prev = blockValuesStore.getMap()
+      const next = typeof updater === 'function' ? updater(prev) : updater
+      blockValuesMapRef.current = next
+      blockValuesStore.setMap(next)
+    },
+    [blockValuesStore]
+  )
 
   const bumpTagVersion = useCallback(() => setTagVersion((v) => v + 1), [])
 
@@ -246,7 +307,7 @@ export function useEditorTags({
     ;(async () => {
       const blocks = await blockRepo.getBlocksByDocument(documentId)
       if (cancelled || blocks.length === 0) {
-        if (!cancelled) setBlockValuesMap({})
+        if (!cancelled) updateBlockValuesMap({})
         return
       }
       const batch = await tagRepo.getBatchEntityTagsAndValues(
@@ -265,22 +326,20 @@ export function useEditorTags({
           val_num_max: v.val_num_max,
         }))
       }
-      setBlockValuesMap(valMap)
+      updateBlockValuesMap(valMap)
     })().catch((err) => console.error('Failed to load block tag values:', err))
 
     return () => {
       cancelled = true
     }
-  }, [blockRepo, tagRepo, documentId, tagVersion, externalTagVersion])
+  }, [blockRepo, tagRepo, documentId, tagVersion, externalTagVersion, updateBlockValuesMap])
 
   const allTagsRef = useRef<Tag[]>(allTags)
   const presetsRef = useRef<TagPreset[]>(presets)
-  const blockValuesMapRef = useRef<Record<string, BlockTagValue[]>>(blockValuesMap)
   const tagPropsMapRef = useRef<Record<string, EffectiveTagProperty[]>>(tagPropsMap)
   const tagRepoRef = useRef(tagRepo)
   allTagsRef.current = allTags
   presetsRef.current = presets
-  blockValuesMapRef.current = blockValuesMap
   tagPropsMapRef.current = tagPropsMap
   tagRepoRef.current = tagRepo
 
@@ -298,7 +357,7 @@ export function useEditorTags({
       if (!grouped[record.block_id]) grouped[record.block_id] = []
       grouped[record.block_id].push(record)
     }
-    setBlockValuesMap((prev) => {
+    updateBlockValuesMap((prev) => {
       const next = { ...prev }
       for (const [bId, vals] of Object.entries(grouped)) {
         const merged = new Map<string, BlockTagValue>()
@@ -310,92 +369,179 @@ export function useEditorTags({
         }
         next[bId] = Array.from(merged.values())
       }
-      blockValuesMapRef.current = next
       return next
     })
-  }, [])
+  }, [updateBlockValuesMap])
+
+  const mergePeerTagValues = useCallback(
+    (records: BlockTagValue[]) => {
+      if (records.length === 0) return
+      const grouped: Record<string, BlockTagValue[]> = {}
+      for (const r of records) {
+        if (!grouped[r.block_id]) grouped[r.block_id] = []
+        grouped[r.block_id].push(r)
+      }
+      updateBlockValuesMap((prev) => {
+        const next = { ...prev }
+        for (const [bId, vals] of Object.entries(grouped)) {
+          const merged = new Map<string, BlockTagValue>()
+          for (const item of next[bId] || []) {
+            merged.set(`${item.tag_id}::${item.instance_id ?? ''}::${item.property_id}`, item)
+          }
+          for (const item of vals) {
+            merged.set(`${item.tag_id}::${item.instance_id ?? ''}::${item.property_id}`, item)
+          }
+          next[bId] = Array.from(merged.values())
+        }
+        return next
+      })
+    },
+    [updateBlockValuesMap]
+  )
+
+  const removePeerTagValue = useCallback(
+    (info: { blockId: string; tagId: string; propertyId?: string; instanceId?: string }) => {
+      updateBlockValuesMap((prev) => {
+        const existing = prev[info.blockId]
+        if (!existing) return prev
+        const next = existing.filter((v) => {
+          if (v.tag_id !== info.tagId) return true
+          if (info.instanceId !== undefined && (v.instance_id ?? '') !== info.instanceId) return true
+          if (info.propertyId !== undefined && v.property_id !== info.propertyId) return true
+          return false
+        })
+        return { ...prev, [info.blockId]: next }
+      })
+    },
+    [updateBlockValuesMap]
+  )
 
   const persistAndMergeBlockTagValuesRef = useRef(persistAndMergeBlockTagValues)
   persistAndMergeBlockTagValuesRef.current = persistAndMergeBlockTagValues
 
-  const applyTagToBlock = useCallback(
-    (tag: Tag, targetBlockId: string) => {
+  const applyTagToBlocks = useCallback(
+    (tag: Tag, target: BatchTagTarget) => {
       const editor = editorRef.current
-      if (!editor || !targetBlockId) return
-      const match = findBoxBlockById(editor.state.doc, targetBlockId)
-      if (!match) return
+      if (!editor) return
+      const matches = resolveTargetBoxMatches(editor.state.doc, target)
+      if (matches.length === 0) return
 
-      const bindings = getBoxTagBindings(match.node.attrs)
-      const blockValues = blockValuesMapRef.current[targetBlockId] || []
       const props = tagPropsMapRef.current[tag.id] || []
-
-      const hasIdentical = bindings.some((b) => {
-        if (b.tagId !== tag.id || b.presetId) return false
-        const instValues = blockValues.filter(
-          (v) => v.tag_id === tag.id && (v.instance_id ?? '') === b.instanceId
-        )
-        return areTagPropertiesEqual(instValues, {}, props)
-      })
-
-      if (!hasIdentical) {
-        const hasPrimary = bindings.some((b) => b.tagId === tag.id && b.instanceId === '')
-        const nextInstanceId = hasPrimary ? generateTagInstanceId() : ''
-        dispatchBoxTagBindings(editor, match.pos, match.node, [
-          ...bindings,
-          { instanceId: nextInstanceId, tagId: tag.id },
-        ])
+      const tr = editor.state.tr
+      let changed = false
+      for (const match of matches) {
+        const existingId = typeof match.node.attrs.blockId === 'string' ? match.node.attrs.blockId : ''
+        const bId = existingId || generateBlockId()
+        const bindings = getBoxTagBindings(match.node.attrs)
+        const blockValues = existingId ? blockValuesMapRef.current[existingId] || [] : []
+        const hasIdentical = bindings.some((b) => {
+          if (b.tagId !== tag.id || b.presetId) return false
+          const instValues = blockValues.filter(
+            (v) => v.tag_id === tag.id && (v.instance_id ?? '') === b.instanceId
+          )
+          return areTagPropertiesEqual(instValues, {}, props)
+        })
+        if (!hasIdentical) {
+          const hasPrimary = bindings.some((b) => b.tagId === tag.id && b.instanceId === '')
+          const nextInstanceId = hasPrimary ? generateTagInstanceId() : ''
+          const nextBindings = [...bindings, { instanceId: nextInstanceId, tagId: tag.id }]
+          tr.setNodeMarkup(match.pos, undefined, {
+            ...match.node.attrs,
+            blockId: bId,
+            tagInstances: nextBindings,
+            tags: getTagIdsFromBindings(nextBindings),
+            updatedAt: Date.now(),
+          })
+          changed = true
+        }
+      }
+      if (changed) {
+        tr.setMeta('keepMultiSelect', true)
+        editor.view.dispatch(tr)
       }
     },
     [editorRef]
   )
 
-  const applyPresetToBlock = useCallback(
-    (preset: TagPreset, targetBlockId: string) => {
+  const applyTagToBlock = useCallback(
+    (tag: Tag, targetBlockId: string) => {
+      applyTagToBlocks(tag, [targetBlockId])
+    },
+    [applyTagToBlocks]
+  )
+
+  const applyPresetToBlocks = useCallback(
+    (preset: TagPreset, target: BatchTagTarget) => {
       const editor = editorRef.current
-      if (!editor || !targetBlockId) return
-      const match = findBoxBlockById(editor.state.doc, targetBlockId)
-      if (!match) return
+      if (!editor) return
+      const matches = resolveTargetBoxMatches(editor.state.doc, target)
+      if (matches.length === 0) return
 
-      let addedInstanceId: string | null = null
-      const bindings = getBoxTagBindings(match.node.attrs)
-      const blockValues = blockValuesMapRef.current[targetBlockId] || []
       const props = tagPropsMapRef.current[preset.tag_id] || []
+      const tr = editor.state.tr
+      const recordsToUpdate: BlockTagValue[] = []
+      let changed = false
 
-      const hasIdentical = bindings.some((b) => {
-        if (b.tagId !== preset.tag_id) return false
-        if ((b.presetId ?? '') !== preset.id) return false
-        const instValues = blockValues.filter(
-          (v) => v.tag_id === preset.tag_id && (v.instance_id ?? '') === b.instanceId
-        )
-        return areTagPropertiesEqual(instValues, preset.preset_values || {}, props)
-      })
-
-      if (!hasIdentical) {
-        addedInstanceId = generateTagInstanceId()
-        dispatchBoxTagBindings(editor, match.pos, match.node, [
-          ...bindings,
-          { instanceId: addedInstanceId, tagId: preset.tag_id, presetId: preset.id },
-        ])
+      for (const match of matches) {
+        const existingId = typeof match.node.attrs.blockId === 'string' ? match.node.attrs.blockId : ''
+        const bId = existingId || generateBlockId()
+        const bindings = getBoxTagBindings(match.node.attrs)
+        const blockValues = existingId ? blockValuesMapRef.current[existingId] || [] : []
+        const hasIdentical = bindings.some((b) => {
+          if (b.tagId !== preset.tag_id) return false
+          if ((b.presetId ?? '') !== preset.id) return false
+          const instValues = blockValues.filter(
+            (v) => v.tag_id === preset.tag_id && (v.instance_id ?? '') === b.instanceId
+          )
+          return areTagPropertiesEqual(instValues, preset.preset_values || {}, props)
+        })
+        if (!hasIdentical) {
+          const addedInstanceId = generateTagInstanceId()
+          const nextBindings = [
+            ...bindings,
+            { instanceId: addedInstanceId, tagId: preset.tag_id, presetId: preset.id },
+          ]
+          tr.setNodeMarkup(match.pos, undefined, {
+            ...match.node.attrs,
+            blockId: bId,
+            tagInstances: nextBindings,
+            tags: getTagIdsFromBindings(nextBindings),
+            updatedAt: Date.now(),
+          })
+          changed = true
+          if (tagRepoRef.current) {
+            for (const [propId, val] of Object.entries(preset.preset_values || {})) {
+              if (val === undefined || val === null || val === '') continue
+              recordsToUpdate.push({
+                block_id: bId,
+                tag_id: preset.tag_id,
+                instance_id: addedInstanceId,
+                property_id: propId,
+                val_json: JSON.stringify(val),
+                val_num_min: typeof val === 'number' ? val : (val as any)?.min ?? undefined,
+                val_num_max: typeof val === 'number' ? val : (val as any)?.max ?? undefined,
+              })
+            }
+          }
+        }
       }
 
-      if (addedInstanceId && tagRepoRef.current) {
-        const recordsToUpdate: BlockTagValue[] = []
-        for (const [propId, val] of Object.entries(preset.preset_values || {})) {
-          if (val === undefined || val === null || val === '') continue
-          recordsToUpdate.push({
-            block_id: targetBlockId,
-            tag_id: preset.tag_id,
-            instance_id: addedInstanceId,
-            property_id: propId,
-            val_json: JSON.stringify(val),
-            val_num_min: typeof val === 'number' ? val : (val as any)?.min ?? undefined,
-            val_num_max: typeof val === 'number' ? val : (val as any)?.max ?? undefined,
-          })
-        }
+      if (changed) {
+        tr.setMeta('keepMultiSelect', true)
+        editor.view.dispatch(tr)
+      }
+      if (recordsToUpdate.length > 0) {
         persistAndMergeBlockTagValues(recordsToUpdate)
       }
     },
     [editorRef, persistAndMergeBlockTagValues]
+  )
+
+  const applyPresetToBlock = useCallback(
+    (preset: TagPreset, targetBlockId: string) => {
+      applyPresetToBlocks(preset, [targetBlockId])
+    },
+    [applyPresetToBlocks]
   )
 
   const handleOverrideInheritedTag = useCallback(
@@ -428,6 +574,10 @@ export function useEditorTags({
       const editor = editorRef.current
       if (!editor || !targetBlockId) return
       const match = findBoxBlockById(editor.state.doc, targetBlockId)
+      const syncGroupId =
+        match && typeof match.node.attrs.syncGroupId === 'string' && match.node.attrs.syncGroupId
+          ? match.node.attrs.syncGroupId
+          : null
       if (match) {
         const bindings = getBoxTagBindings(match.node.attrs)
         const nextBindings = bindings.filter(
@@ -445,8 +595,25 @@ export function useEditorTags({
           void Promise.resolve(
             tagRepo.deleteBlockTagInstanceValues(targetBlockId, tagIdToRemove, instanceIdToRemove)
           ).catch((err) => console.error('Failed to delete block tag values:', err))
+          if (syncGroupId && blockRepo) {
+            void Promise.resolve(
+              blockRepo.propagateSyncGroupDeleteInstanceValues(
+                syncGroupId,
+                targetBlockId,
+                tagIdToRemove,
+                instanceIdToRemove
+              )
+            ).catch(() => {})
+          }
         }
-        setBlockValuesMap((prev) => {
+        if (editorId) {
+          broadcastPeerTagValueDeleted(editorId, documentId, {
+            blockId: targetBlockId,
+            tagId: tagIdToRemove,
+            instanceId: instanceIdToRemove,
+          })
+        }
+        updateBlockValuesMap((prev) => {
           const next = (prev[targetBlockId] || []).filter(
             (v) =>
               !(
@@ -454,12 +621,11 @@ export function useEditorTags({
                 (instanceIdToRemove === undefined || (v.instance_id ?? '') === instanceIdToRemove)
               )
           )
-          blockValuesMapRef.current = { ...prev, [targetBlockId]: next }
           return { ...prev, [targetBlockId]: next }
         })
       }
     },
-    [editorRef, tagRepo]
+    [editorRef, tagRepo, blockRepo, editorId, documentId, updateBlockValuesMap]
   )
 
   const handleUpdatePropertyValue = useCallback(
@@ -489,11 +655,35 @@ export function useEditorTags({
           )
       )
 
+      const liveMatch = editorRef.current ? findBoxBlockById(editorRef.current.state.doc, blockId) : null
+      const liveSyncGroupId =
+        liveMatch && typeof liveMatch.node.attrs.syncGroupId === 'string' && liveMatch.node.attrs.syncGroupId
+          ? liveMatch.node.attrs.syncGroupId
+          : null
+
       let nextBlockValues: BlockTagValue[]
       if (isEmpty) {
         void Promise.resolve(
           tagRepo.deleteBlockTagValue(blockId, tagId, propertyId, instanceId)
         ).catch((err) => console.error('Failed to delete block tag value:', err))
+        if (liveSyncGroupId && blockRepo) {
+          void Promise.resolve(
+            blockRepo.propagateSyncGroupTagValue(liveSyncGroupId, blockId, {
+              tag_id: tagId,
+              instance_id: instanceId,
+              property_id: propertyId,
+              val_json: null,
+            })
+          ).catch(() => {})
+        }
+        if (editorId) {
+          broadcastPeerTagValueDeleted(editorId, documentId, {
+            blockId,
+            tagId,
+            propertyId,
+            instanceId,
+          })
+        }
         nextBlockValues = filtered
       } else {
         const record: BlockTagValue = {
@@ -508,6 +698,24 @@ export function useEditorTags({
         void Promise.resolve(tagRepo.setBlockTagValue(record)).catch((err) =>
           console.error('Failed to set block tag value:', err)
         )
+        if (liveSyncGroupId && blockRepo) {
+          void Promise.resolve(
+            blockRepo.propagateSyncGroupTagValue(liveSyncGroupId, blockId, {
+              tag_id: tagId,
+              instance_id: instanceId,
+              property_id: propertyId,
+              val_json: record.val_json,
+              val_num_min: numMin ?? null,
+              val_num_max: numMax ?? null,
+            })
+          ).catch(() => {})
+        }
+        if (liveSyncGroupId) {
+          broadcastSyncGroupTagValues(liveSyncGroupId, blockId, [record])
+        }
+        if (editorId) {
+          broadcastPeerTagValues(editorId, documentId, [record])
+        }
         nextBlockValues = [...filtered, record]
       }
 
@@ -582,24 +790,34 @@ export function useEditorTags({
         ).catch(() => {})
       }
 
-      blockValuesMapRef.current = { ...blockValuesMapRef.current, [blockId]: nextBlockValues }
-      setBlockValuesMap((prev) => ({ ...prev, [blockId]: nextBlockValues }))
+      updateBlockValuesMap((prev) => ({ ...prev, [blockId]: nextBlockValues }))
     },
-    [editorRef, tagRepo]
+    [editorRef, tagRepo, blockRepo, editorId, documentId, updateBlockValuesMap]
   )
 
-  const handleCreateTag = useCallback(
-    async (name: string, targetBlockId: string) => {
-      if (!tagRepo || !targetBlockId) return
+  const handleCreateTagForBlocks = useCallback(
+    async (name: string, target: BatchTagTarget) => {
+      if (!tagRepo) return
+      const isEmpty = Array.isArray(target)
+        ? target.length === 0
+        : (target.blockIds?.length ?? 0) === 0 && (target.positions?.length ?? 0) === 0
+      if (isEmpty) return
       const newTag = await tagRepo.createTag({
         id: `tag_${Date.now()}`,
         name,
         color: '#8b5cf6',
       })
       bumpTagVersion()
-      applyTagToBlock(newTag, targetBlockId)
+      applyTagToBlocks(newTag, target)
     },
-    [tagRepo, bumpTagVersion, applyTagToBlock]
+    [tagRepo, bumpTagVersion, applyTagToBlocks]
+  )
+
+  const handleCreateTag = useCallback(
+    async (name: string, targetBlockId: string) => {
+      await handleCreateTagForBlocks(name, [targetBlockId])
+    },
+    [handleCreateTagForBlocks]
   )
 
   const onSelectTagRef = useRef<(tag: Tag, blockId: string) => void>(() => {})
@@ -615,7 +833,7 @@ export function useEditorTags({
     tagNamesMap,
     folderInheritedTags,
     docInheritedTags,
-    blockValuesMap,
+    blockValuesStore,
     allTagsRef,
     presetsRef,
     blockValuesMapRef,
@@ -624,10 +842,15 @@ export function useEditorTags({
     onSelectPresetRef,
     bumpTagVersion,
     applyTagToBlock,
+    applyTagToBlocks,
     applyPresetToBlock,
+    applyPresetToBlocks,
     handleOverrideInheritedTag,
     handleRemoveTag,
     handleUpdatePropertyValue,
     handleCreateTag,
+    handleCreateTagForBlocks,
+    mergePeerTagValues,
+    removePeerTagValue,
   }
 }

@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest'
-import { render, fireEvent } from '@testing-library/react'
+import { describe, it, expect, vi } from 'vitest'
+import { render, fireEvent, act } from '@testing-library/react'
 import { Editor } from '@tiptap/core'
 import { EditorContent } from '@tiptap/react'
 import StarterKit from '@tiptap/starter-kit'
@@ -73,6 +73,48 @@ describe('EditorOutline pane scoping', () => {
     } finally {
       edLeft.destroy()
       edRight.destroy()
+    }
+  })
+
+  it('ignores selection-only transactions and updates when document headings change', () => {
+    const ed = createOutlineTestEditor(
+      '<div data-type="box-block" data-block-id="b_1"><h1>初始标题</h1><p>正文</p></div>'
+    )
+
+    try {
+      const descendantsSpy = vi.spyOn(ed.state.doc, 'descendants')
+      const { getByTestId } = render(
+        <div data-pane-body="true" className="relative">
+          <EditorContent editor={ed} />
+          <EditorOutline
+            editor={ed}
+            showDates={true}
+            showHeadings={true}
+            onToggleDates={() => {}}
+            onToggleHeadings={() => {}}
+          />
+        </div>
+      )
+
+      const callsAfterMount = descendantsSpy.mock.calls.length
+
+      // Selection-only transaction must NOT re-extract outline items
+      act(() => {
+        ed.commands.setTextSelection(3)
+      })
+      expect(descendantsSpy.mock.calls.length).toBe(callsAfterMount)
+
+      // Doc-changing transaction (adding a heading) MUST update the outline
+      act(() => {
+        ed.commands.insertContentAt(ed.state.doc.content.size - 2, '<h2>新增标题</h2>')
+      })
+
+      const outlineRoot = getByTestId('editor-outline-root')
+      fireEvent.mouseEnter(outlineRoot)
+      expect(outlineRoot.textContent).toContain('初始标题')
+      expect(outlineRoot.textContent).toContain('新增标题')
+    } finally {
+      ed.destroy()
     }
   })
 })

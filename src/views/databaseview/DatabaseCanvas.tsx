@@ -3,7 +3,7 @@ import { FileText, Folder as FolderIcon, FolderOpen, HardDrive, Star } from 'luc
 import { Badge, Button } from '@/components/ui'
 import type { DatabaseCardDisplayOptions, DatabaseEntityScope } from '../../store/useAppStore'
 import type { Asset, Document, Folder, Tag } from '../../types/domain'
-import { BROWSER_IMAGE_EXTS, getAssetPreviewUrl } from './asset-media-url'
+import { BROWSER_IMAGE_EXTS, getAssetPreviewUrl } from '../../services/asset-media-url'
 import {
   formatBytes,
   getAssetDimensions,

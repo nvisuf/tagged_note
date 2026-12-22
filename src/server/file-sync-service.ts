@@ -1,10 +1,10 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
-import { execFileSync, spawn, type ChildProcessByStdio } from 'node:child_process'
+import { execFile, execFileSync, spawn, type ChildProcessByStdio } from 'node:child_process'
 import type { Readable, Writable } from 'node:stream'
 import chokidar, { type FSWatcher } from 'chokidar'
-import { DEFAULT_STORAGE_ROOT_ID } from '../db/migrations'
+import { DEFAULT_STORAGE_ROOT_ID } from '../types/domain'
 import type { DatabaseAdapter } from '../db/adapter'
 import type { AssetRepository } from '../db/repositories/asset-repo'
 import type { FolderRepository } from '../db/repositories/folder-repo'
@@ -43,7 +43,7 @@ export interface OsShellActions {
   trashToRecycleBin(absPath: string): Promise<void> | void
   restoreFromRecycleBin?(absPath: string): Promise<boolean> | boolean
   revealInExplorer(absPath: string): void
-  pickFolder(): string | null
+  pickFolder(): Promise<string | null> | string | null
   dispose?(): void
 }
 
@@ -229,8 +229,8 @@ const DEFAULT_OS_ACTIONS: OsShellActions = {
     }
   },
 
-  pickFolder(): string | null {
-    if (process.platform !== 'win32') return null
+  pickFolder(): Promise<string | null> {
+    if (process.platform !== 'win32') return Promise.resolve(null)
     const script = [
       'Add-Type -AssemblyName System.Windows.Forms;',
       '$f = New-Object System.Windows.Forms.FolderBrowserDialog;',
@@ -242,20 +242,24 @@ const DEFAULT_OS_ACTIONS: OsShellActions = {
       '$form.Dispose();',
       'if ($res -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($f.SelectedPath) }',
     ].join(' ')
-    try {
-      const out = execFileSync(
+    return new Promise((resolve) => {
+      execFile(
         'powershell.exe',
         ['-NoProfile', '-NonInteractive', '-STA', '-Command', script],
         {
           encoding: 'utf-8',
           windowsHide: true,
+        },
+        (err, stdout) => {
+          if (err) {
+            resolve(null)
+            return
+          }
+          const trimmed = (stdout || '').trim()
+          resolve(trimmed.length > 0 ? trimmed : null)
         }
       )
-      const trimmed = (out || '').trim()
-      return trimmed.length > 0 ? trimmed : null
-    } catch {
-      return null
-    }
+    })
   },
 }
 
@@ -609,8 +613,8 @@ export class FileSyncService {
     return fn()
   }
 
-  pickFolderDialog(): string | null {
-    return this.osActions.pickFolder()
+  pickFolderDialog(): Promise<string | null> {
+    return Promise.resolve(this.osActions.pickFolder())
   }
 
   bindStorageRoot(

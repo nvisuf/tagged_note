@@ -1,8 +1,7 @@
 import type { Block } from '../types/domain'
+import { generateBlockId } from '../utils/id'
 
-export function generateBlockId(): string {
-  return `block_${Date.now().toString(36)}_${Math.random().toString(36).substring(2, 7)}`
-}
+export { generateBlockId }
 
 export function splitBlockContent(block: Block, offset: number): [Block, Block] {
   const text = block.content_text

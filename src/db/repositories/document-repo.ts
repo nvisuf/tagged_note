@@ -1,5 +1,5 @@
 import type { DatabaseAdapter } from '../adapter'
-import type { Document } from '../../types/domain'
+import type { Document, DocumentSortMode } from '../../types/domain'
 
 export class DocumentRepository {
   constructor(private db: DatabaseAdapter) {}
@@ -30,14 +30,14 @@ export class DocumentRepository {
 
   getDocument(id: string, includeTrashed = false): Document | null {
     const sql = includeTrashed
-      ? `SELECT id, title, folder_id, sort_order, created_at, updated_at, deleted_at FROM documents WHERE id = ?`
-      : `SELECT id, title, folder_id, sort_order, created_at, updated_at, deleted_at FROM documents WHERE id = ? AND deleted_at IS NULL`
+      ? `SELECT id, title, folder_id, sort_order, sort_mode, manual_order_json, created_at, updated_at, deleted_at FROM documents WHERE id = ?`
+      : `SELECT id, title, folder_id, sort_order, sort_mode, manual_order_json, created_at, updated_at, deleted_at FROM documents WHERE id = ? AND deleted_at IS NULL`
     return this.db.queryOne<Document>(sql, [id])
   }
 
   listDocuments(): Document[] {
     return this.db.query<Document>(
-      `SELECT id, title, folder_id, sort_order, created_at, updated_at, deleted_at
+      `SELECT id, title, folder_id, sort_order, sort_mode, manual_order_json, created_at, updated_at, deleted_at
        FROM documents
        WHERE deleted_at IS NULL
        ORDER BY updated_at DESC`
@@ -47,14 +47,14 @@ export class DocumentRepository {
   listDocumentsByFolder(folderId: string | null): Document[] {
     if (folderId === null) {
       return this.db.query<Document>(
-        `SELECT id, title, folder_id, sort_order, created_at, updated_at, deleted_at
+        `SELECT id, title, folder_id, sort_order, sort_mode, manual_order_json, created_at, updated_at, deleted_at
          FROM documents
          WHERE deleted_at IS NULL AND folder_id IS NULL
          ORDER BY sort_order ASC, updated_at DESC`
       )
     }
     return this.db.query<Document>(
-      `SELECT id, title, folder_id, sort_order, created_at, updated_at, deleted_at
+      `SELECT id, title, folder_id, sort_order, sort_mode, manual_order_json, created_at, updated_at, deleted_at
        FROM documents
        WHERE deleted_at IS NULL AND folder_id = ?
        ORDER BY sort_order ASC, updated_at DESC`,
@@ -64,7 +64,7 @@ export class DocumentRepository {
 
   listTrashedDocuments(): Document[] {
     return this.db.query<Document>(
-      `SELECT id, title, folder_id, sort_order, created_at, updated_at, deleted_at
+      `SELECT id, title, folder_id, sort_order, sort_mode, manual_order_json, created_at, updated_at, deleted_at
        FROM documents
        WHERE deleted_at IS NOT NULL
        ORDER BY deleted_at DESC`
@@ -101,6 +101,29 @@ export class DocumentRepository {
       title: newTitle,
       folder_id: newFolderId,
       sort_order: newSortOrder,
+      updated_at: now,
+    }
+  }
+
+  updateDocumentSortMode(
+    id: string,
+    sortMode: DocumentSortMode,
+    manualOrderJson?: string | null
+  ): Document | null {
+    const existing = this.getDocument(id)
+    if (!existing) return null
+
+    const nextManualOrder =
+      manualOrderJson !== undefined ? manualOrderJson : (existing.manual_order_json ?? null)
+    const now = Date.now()
+    this.db.execute(
+      `UPDATE documents SET sort_mode = ?, manual_order_json = ?, updated_at = ? WHERE id = ?`,
+      [sortMode, nextManualOrder, now, id]
+    )
+    return {
+      ...existing,
+      sort_mode: sortMode,
+      manual_order_json: nextManualOrder,
       updated_at: now,
     }
   }

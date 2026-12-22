@@ -46,25 +46,10 @@ describe('Sidebar Navigation and Controls', () => {
     fireEvent.click(homeBtn)
     expect(useAppStore.getState().activeView).toBe('home')
 
-    // TipTap button
-    const tiptapBtn = screen.getByTestId('nav-tiptap')
-    fireEvent.click(tiptapBtn)
-    expect(useAppStore.getState().activeView).toBe('tiptap')
-
-    // Gallery button
-    const galleryBtn = screen.getByTestId('nav-gallery')
-    fireEvent.click(galleryBtn)
-    expect(useAppStore.getState().activeView).toBe('gallery')
-
     // Database button
     const dbBtn = screen.getByTestId('nav-database')
     fireEvent.click(dbBtn)
     expect(useAppStore.getState().activeView).toBe('database')
-
-    // Test button
-    const testBtn = screen.getByTestId('nav-test')
-    fireEvent.click(testBtn)
-    expect(useAppStore.getState().activeView).toBe('test')
 
     // Theme toggle
     const themeBtn = screen.getByTestId('theme-toggle')
@@ -547,5 +532,44 @@ describe('Sidebar Navigation and Controls', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('prevents default on middle-click mousedown to avoid browser autoscroll and opens new tab on auxclick', () => {
+    useAppStore.setState({
+      documents: [
+        {
+          id: 'doc_mid',
+          title: '中键测试文档',
+          folder_id: null,
+          sort_order: 'a0',
+          created_at: 1,
+          updated_at: 1,
+          deleted_at: null,
+        },
+      ],
+    })
+
+    render(
+      <ContextMenuProvider>
+        <Sidebar />
+      </ContextMenuProvider>
+    )
+
+    const docEl = screen.getByText('中键测试文档')
+    const downEvent = new MouseEvent('mousedown', {
+      button: 1,
+      bubbles: true,
+      cancelable: true,
+    })
+    docEl.dispatchEvent(downEvent)
+    expect(downEvent.defaultPrevented).toBe(true)
+
+    const auxEvent = new MouseEvent('auxclick', {
+      button: 1,
+      bubbles: true,
+      cancelable: true,
+    })
+    docEl.dispatchEvent(auxEvent)
+    expect(auxEvent.defaultPrevented).toBe(true)
   })
 })

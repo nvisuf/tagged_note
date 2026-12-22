@@ -43,7 +43,6 @@ const NEW_TAB_VIEWS: Array<{ view: ActiveView; label: string }> = [
   { view: 'tags', label: '标签管理' },
   { view: 'search', label: '全局检索' },
   { view: 'calendar', label: '日历' },
-  { view: 'gallery', label: '相册' },
   { view: 'trash', label: '回收站' },
 ]
 
@@ -241,6 +240,11 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
                 moveTab(drag.sourcePaneId, drag.tabId, paneId, idx)
               }}
               onClick={() => activateTab(paneId, tab.id)}
+              onMouseDown={(e) => {
+                if (e.button === 1) {
+                  e.preventDefault()
+                }
+              }}
               onAuxClick={(e) => {
                 if (e.button === 1) {
                   e.preventDefault()
@@ -265,6 +269,7 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
                 type="button"
                 aria-label={`关闭标签页 ${tabTitle}`}
                 data-testid={`close-tab-${tab.id}`}
+                onMouseDown={(e) => e.stopPropagation()}
                 onClick={(e) => {
                   e.stopPropagation()
                   closeTab(paneId, tab.id)
@@ -326,8 +331,24 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
         </DropdownMenu>
       </div>
 
-      {/* Right: Split / Close pane + Sync indicator */}
+      {/* Right: Sync indicator (fixed position LEFT of buttons) + Split / Close pane */}
       <div className="flex items-center gap-0.5 shrink-0">
+        {(isActivePane || isTopLeftPane) && (
+          <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground mr-1 pr-1.5 border-r border-border/60">
+            {isSaving ? (
+              <span className="flex items-center gap-1 text-amber-500">
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
+                <span className="hidden xl:inline">保存中</span>
+              </span>
+            ) : (
+              <span className="flex items-center gap-1 text-emerald-500/90" title="本地已同步">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                <span className="hidden xl:inline">已同步</span>
+              </span>
+            )}
+          </div>
+        )}
+
         <Button
           variant="ghost"
           size="icon"
@@ -353,28 +374,16 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
             variant="ghost"
             size="icon"
             data-testid={`close-pane-${paneId}`}
-            onClick={() => closePane(paneId)}
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation()
+              closePane(paneId)
+            }}
             title="关闭此分屏"
             className="h-6 w-6 text-muted-foreground hover:text-destructive"
           >
             <X className="w-3.5 h-3.5" />
           </Button>
-        )}
-
-        {(isActivePane || isTopLeftPane) && (
-          <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground ml-1 pl-1 border-l border-border/60">
-            {isSaving ? (
-              <span className="flex items-center gap-1 text-amber-500">
-                <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
-                <span className="hidden xl:inline">保存中</span>
-              </span>
-            ) : (
-              <span className="flex items-center gap-1 text-emerald-500/90" title="本地已同步">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                <span className="hidden xl:inline">已同步</span>
-              </span>
-            )}
-          </div>
         )}
       </div>
     </header>

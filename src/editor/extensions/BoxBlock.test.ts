@@ -1357,7 +1357,7 @@ describe('Chinese IME composition & Backspace cursor guards', () => {
     }
   })
 
-  it('skips BlockMetadata updatedAt mutation while editor.view.composing is true and updates once composing ends', () => {
+  it('skips BlockMetadata updatedAt mutation while editor.view.composing is true and updates once composing ends', async () => {
     const oldTs = Date.now() - 10_000
     const editor = new Editor({
       extensions: [
@@ -1374,10 +1374,52 @@ describe('Chinese IME composition & Backspace cursor guards', () => {
       boxView.input.composing = true
 
       editor.view.dispatch(editor.state.tr.insertText('a', 2))
+      await Promise.resolve()
       expect(editor.state.doc.child(0).attrs.updatedAt).toBe(oldTs)
 
       boxView.input.composing = false
       editor.view.dispatch(editor.state.tr.insertText('b', 3))
+      await Promise.resolve()
+      expect(editor.state.doc.child(0).attrs.updatedAt).toBeGreaterThan(oldTs)
+    } finally {
+      editor.destroy()
+    }
+  })
+
+  it('allows Heading InputRule to complete when # is committed via IME and Space follows with stale updatedAt', async () => {
+    const oldTs = Date.now() - 10_000
+    const editor = new Editor({
+      extensions: [
+        BoxDocument,
+        BoxBlock,
+        BlockMetadata.configure({ types: ['boxBlock'] }),
+        StarterKit.configure({ document: false }),
+      ],
+      content: `<div data-type="box-block" data-block-id="b_qq_ime" data-created-at="${oldTs}" data-updated-at="${oldTs}"><p></p></div>`,
+    })
+
+    try {
+      const boxView = editor.view as unknown as { input: { composing: boolean } }
+      // Step 1: QQ Pinyin inserts '#' inside composition while updatedAt stays stale
+      boxView.input.composing = true
+      editor.view.dispatch(editor.state.tr.insertText('#', 2))
+      boxView.input.composing = false
+      expect(editor.state.doc.child(0).attrs.updatedAt).toBe(oldTs)
+
+      // Step 2: Normal Space fires handleTextInput with isComposing === false
+      const { from, to } = editor.state.selection
+      const handled = editor.view.someProp('handleTextInput', (f) =>
+        f(editor.view, from, to, ' ', () => editor.state.tr.insertText(' ', from, to))
+      )
+      expect(handled).toBe(true)
+
+      // Heading conversion must happen synchronously (not aborted by updatedAt mutation)
+      const firstChild = editor.state.doc.child(0).child(0)
+      expect(firstChild.type.name).toBe('heading')
+      expect(firstChild.attrs.level).toBe(1)
+
+      // Deferred updatedAt still flushes on the next microtask
+      await Promise.resolve()
       expect(editor.state.doc.child(0).attrs.updatedAt).toBeGreaterThan(oldTs)
     } finally {
       editor.destroy()

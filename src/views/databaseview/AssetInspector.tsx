@@ -26,7 +26,7 @@ import {
   INSPECTOR_MAX_WIDTH,
   INSPECTOR_MIN_WIDTH,
 } from '../../store/useAppStore'
-import { BROWSER_IMAGE_EXTS, getAssetPreviewUrl } from './asset-media-url'
+import { BROWSER_IMAGE_EXTS, getAssetPreviewUrl } from '../../services/asset-media-url'
 import { formatBytes, getAssetDimensions, getAssetKindIcon } from './database-utils'
 
 export { getAssetDimensions }

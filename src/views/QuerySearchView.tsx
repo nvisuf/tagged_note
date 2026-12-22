@@ -697,6 +697,16 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
                       >
                         {item.matchType === 'inherited' ? '继承命中' : '直接命中'}
                       </Badge>
+                      {item.syncGroupId && (item.syncReferences?.length ?? 0) > 1 && (
+                        <Badge
+                          variant="info"
+                          size="sm"
+                          className="text-[10px] border-cyan-500/30 bg-cyan-500/10 text-cyan-600 dark:text-cyan-400"
+                          data-testid={`sync-badge-${item.syncGroupId}`}
+                        >
+                          同步盒
+                        </Badge>
+                      )}
                     </div>
                     <span className="text-[11px] font-mono opacity-60">
                       {item.entityType === 'block' ? `Block ID: ${item.entityId}` : `ID: ${item.entityId}`}
@@ -706,6 +716,29 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
                   <p className="text-sm text-foreground leading-relaxed font-normal">
                     {item.title}
                   </p>
+
+                  {item.syncGroupId && (item.syncReferences?.length ?? 0) > 1 && (
+                    <div
+                      className="flex flex-wrap items-center gap-1.5 mt-2 text-[11px] text-muted-foreground"
+                      data-testid={`sync-refs-${item.syncGroupId}`}
+                    >
+                      <span>引用位置:</span>
+                      {item.syncReferences!.map((ref) => (
+                        <button
+                          key={`${ref.documentId}:${ref.blockId}`}
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            onNavigateToDocument(ref.documentId, ref.blockId)
+                          }}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 hover:bg-cyan-500/20 border border-cyan-500/20 transition-colors"
+                        >
+                          <FileText className="w-2.5 h-2.5" />
+                          <span>{ref.documentTitle || ref.documentId}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
 
                   {entityTags.length > 0 && (
                     <div className="flex flex-wrap gap-1 mt-2.5">

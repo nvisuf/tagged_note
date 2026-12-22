@@ -30,7 +30,7 @@ import type {
   Property,
   Tag,
 } from '../../types/domain'
-import { BROWSER_IMAGE_EXTS, getAssetPreviewUrl } from './asset-media-url'
+import { BROWSER_IMAGE_EXTS, getAssetPreviewUrl } from '../../services/asset-media-url'
 import { formatBytes, getAssetKindIcon } from './database-utils'
 
 export const TABLE_ROW_HEIGHT = 38

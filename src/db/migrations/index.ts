@@ -1,3 +1,5 @@
+import { DEFAULT_STORAGE_ROOT_ID } from '../../types/domain'
+
 export interface MigrationStatementHandle {
   bind(params?: any[]): boolean | void
   step(): boolean
@@ -10,15 +12,22 @@ export interface MigrationSqliteHandle {
   run(sql: string): void
   prepare(sql: string): MigrationStatementHandle
   export?(): Uint8Array
+  vacuumInto?(destPath: string): void
 }
 
-export const LATEST_SCHEMA_VERSION = 2
-export const DEFAULT_STORAGE_ROOT_ID = 'root_local_managed'
+export const LATEST_SCHEMA_VERSION = 4
+export { DEFAULT_STORAGE_ROOT_ID }
 
 export type BeforeMigrateCallback = (
   backupData: Uint8Array,
   fromVersion: number,
   toVersion: number
+) => Promise<void> | void
+
+export type BeforeMigrateFileCallback = (
+  fromVersion: number,
+  toVersion: number,
+  backupToFile: (destPath: string) => void
 ) => Promise<void> | void
 
 export interface MigrationResult {
@@ -536,12 +545,47 @@ function migrateV1ToV2(db: MigrationSqliteHandle): void {
 }
 
 /**
+ * Migrates a v2 database to v3 by adding missing lookup indexes for
+ * folders(root_id, fs_file_id), assets(sha256), and entity_tag_values(property_id, ...).
+ */
+function migrateV2ToV3(db: MigrationSqliteHandle): void {
+  db.run(`
+    CREATE INDEX IF NOT EXISTS idx_folders_fs_id ON folders(root_id, fs_file_id);
+    CREATE INDEX IF NOT EXISTS idx_assets_sha256 ON assets(sha256);
+    CREATE INDEX IF NOT EXISTS idx_etv_property
+      ON entity_tag_values(property_id, entity_type, val_num_min, val_num_max);
+  `)
+}
+
+/**
+ * Migrates a v3 database to v4 by adding per-document sort mode fields
+ * (`documents.sort_mode`, `documents.manual_order_json`), the `sync_groups` table,
+ * and `blocks.sync_group_id`.
+ */
+function migrateV3ToV4(db: MigrationSqliteHandle): void {
+  ensureColumn(db, 'documents', 'sort_mode', "TEXT NOT NULL DEFAULT 'manual'")
+  ensureColumn(db, 'documents', 'manual_order_json', 'TEXT')
+  db.run(`
+    CREATE TABLE IF NOT EXISTS sync_groups (
+      id TEXT PRIMARY KEY,
+      content_json TEXT NOT NULL,
+      content_text TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+  `)
+  ensureColumn(db, 'blocks', 'sync_group_id', 'TEXT REFERENCES sync_groups(id) ON DELETE SET NULL')
+  db.run(`CREATE INDEX IF NOT EXISTS idx_blocks_sync_group ON blocks(sync_group_id);`)
+}
+
+/**
  * Runs PRAGMA user_version-based schema initialization or lossless sequential migrations.
  */
 export async function runDatabaseMigrations(
   db: MigrationSqliteHandle,
   schemaSql: string,
-  onBeforeMigrate?: BeforeMigrateCallback
+  onBeforeMigrate?: BeforeMigrateCallback,
+  onBeforeMigrateFile?: BeforeMigrateFileCallback
 ): Promise<MigrationResult> {
   const currentVersion = getUserVersion(db)
 
@@ -590,8 +634,12 @@ export async function runDatabaseMigrations(
     }
   }
 
-  // Existing v0 database -> backup before migrating, then run atomic migration
-  if (onBeforeMigrate && db.export) {
+  // Existing older database -> backup before migrating, then run atomic migration
+  if (onBeforeMigrateFile && db.vacuumInto) {
+    await onBeforeMigrateFile(currentVersion, LATEST_SCHEMA_VERSION, (destPath) =>
+      db.vacuumInto!(destPath)
+    )
+  } else if (onBeforeMigrate && db.export) {
     const backupData = db.export()
     await onBeforeMigrate(backupData, currentVersion, LATEST_SCHEMA_VERSION)
   }
@@ -604,6 +652,12 @@ export async function runDatabaseMigrations(
     }
     if (currentVersion < 2) {
       migrateV1ToV2(db)
+    }
+    if (currentVersion < 3) {
+      migrateV2ToV3(db)
+    }
+    if (currentVersion < 4) {
+      migrateV3ToV4(db)
     }
 
     verifyForeignKeys(db)

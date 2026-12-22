@@ -1,5 +1,5 @@
 import type { DatabaseAdapter } from '../adapter'
-import { DEFAULT_STORAGE_ROOT_ID } from '../migrations'
+import { DEFAULT_STORAGE_ROOT_ID } from '../../types/domain'
 import type { Asset, AssetKind, AssetPreviewStatus, BlockAssetRole } from '../../types/domain'
 
 const NATURAL_COLLATOR = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })

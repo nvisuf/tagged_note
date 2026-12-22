@@ -1,10 +1,17 @@
 import { runInTransaction, type DatabaseAdapter } from '../adapter'
-import type { Block, BlockType, RestoreBlockResult, TrashedBlockGroup } from '../../types/domain'
+import type {
+  Block,
+  BlockType,
+  RestoreBlockResult,
+  SyncGroupReference,
+  TrashedBlockGroup,
+} from '../../types/domain'
 
 export interface CreateBlockParams {
   id: string
   document_id: string
   parent_block_id?: string | null
+  sync_group_id?: string | null
   type?: BlockType | string
   content_json: string
   content_text: string
@@ -36,6 +43,7 @@ export class BlockRepository {
       id: params.id,
       document_id: params.document_id,
       parent_block_id: params.parent_block_id ?? null,
+      sync_group_id: params.sync_group_id ?? null,
       type: params.type ?? 'paragraph',
       content_json: params.content_json,
       content_text: params.content_text,
@@ -45,13 +53,18 @@ export class BlockRepository {
       deleted_at: params.deleted_at ?? null,
     }
 
+    if (block.sync_group_id) {
+      this.ensureSyncGroup(block.sync_group_id, block.content_json, block.content_text)
+    }
+
     this.db.execute(
-      `INSERT INTO blocks (id, document_id, parent_block_id, type, content_json, content_text, sort_order, created_at, updated_at, deleted_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO blocks (id, document_id, parent_block_id, sync_group_id, type, content_json, content_text, sort_order, created_at, updated_at, deleted_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         block.id,
         block.document_id,
         block.parent_block_id,
+        block.sync_group_id ?? null,
         block.type,
         block.content_json,
         block.content_text,
@@ -67,7 +80,7 @@ export class BlockRepository {
 
   getBlock(id: string, includeTrashed: boolean = false): Block | null {
     return this.db.queryOne<Block>(
-      `SELECT id, document_id, parent_block_id, type, content_json, content_text, sort_order, created_at, updated_at, deleted_at
+      `SELECT id, document_id, parent_block_id, sync_group_id, type, content_json, content_text, sort_order, created_at, updated_at, deleted_at
        FROM blocks WHERE id = ?${includeTrashed ? '' : ' AND deleted_at IS NULL'}`,
       [id]
     )
@@ -75,7 +88,7 @@ export class BlockRepository {
 
   getBlocksByDocument(documentId: string, includeTrashed: boolean = false): Block[] {
     return this.db.query<Block>(
-      `SELECT id, document_id, parent_block_id, type, content_json, content_text, sort_order, created_at, updated_at, deleted_at
+      `SELECT id, document_id, parent_block_id, sync_group_id, type, content_json, content_text, sort_order, created_at, updated_at, deleted_at
        FROM blocks WHERE document_id = ?${includeTrashed ? '' : ' AND deleted_at IS NULL'} ORDER BY sort_order ASC`,
       [documentId]
     )
@@ -92,11 +105,16 @@ export class BlockRepository {
       updated_at: now,
     }
 
+    if (updated.sync_group_id) {
+      this.ensureSyncGroup(updated.sync_group_id, updated.content_json, updated.content_text)
+    }
+
     this.db.execute(
-      `UPDATE blocks SET parent_block_id = ?, type = ?, content_json = ?, content_text = ?, sort_order = ?, updated_at = ?, deleted_at = ?
+      `UPDATE blocks SET parent_block_id = ?, sync_group_id = ?, type = ?, content_json = ?, content_text = ?, sort_order = ?, updated_at = ?, deleted_at = ?
        WHERE id = ?`,
       [
         updated.parent_block_id,
+        updated.sync_group_id ?? null,
         updated.type,
         updated.content_json,
         updated.content_text,
@@ -108,6 +126,130 @@ export class BlockRepository {
     )
 
     return updated
+  }
+
+  ensureSyncGroup(syncGroupId: string, contentJson: string, contentText = ''): void {
+    const now = Date.now()
+    this.db.execute(
+      `INSERT OR IGNORE INTO sync_groups (id, content_json, content_text, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?)`,
+      [syncGroupId, contentJson, contentText, now, now]
+    )
+  }
+
+  upsertSyncGroup(syncGroupId: string, contentJson: string, contentText = ''): void {
+    const now = Date.now()
+    this.db.execute(
+      `INSERT INTO sync_groups (id, content_json, content_text, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         content_json = excluded.content_json,
+         content_text = excluded.content_text,
+         updated_at = excluded.updated_at`,
+      [syncGroupId, contentJson, contentText, now, now]
+    )
+  }
+
+  getBlocksBySyncGroup(syncGroupId: string): Block[] {
+    if (!syncGroupId) return []
+    return this.db.query<Block>(
+      `SELECT b.id, b.document_id, b.parent_block_id, b.sync_group_id, b.type, b.content_json, b.content_text, b.sort_order, b.created_at, b.updated_at, b.deleted_at
+       FROM blocks b
+       JOIN documents d ON b.document_id = d.id
+       WHERE b.sync_group_id = ? AND b.deleted_at IS NULL AND d.deleted_at IS NULL
+       ORDER BY d.updated_at DESC, b.sort_order ASC`,
+      [syncGroupId]
+    )
+  }
+
+  listSyncGroupReferences(syncGroupIds: string[]): Record<string, SyncGroupReference[]> {
+    const unique = Array.from(new Set(syncGroupIds.filter(Boolean)))
+    const map: Record<string, SyncGroupReference[]> = {}
+    if (unique.length === 0) return map
+    const ph = unique.map(() => '?').join(',')
+    const rows = this.db.query<{
+      sync_group_id: string
+      block_id: string
+      document_id: string
+      document_title: string
+    }>(
+      `SELECT b.sync_group_id, b.id AS block_id, b.document_id, d.title AS document_title
+       FROM blocks b
+       JOIN documents d ON b.document_id = d.id
+       WHERE b.sync_group_id IN (${ph}) AND b.deleted_at IS NULL AND d.deleted_at IS NULL
+       ORDER BY d.updated_at DESC, b.sort_order ASC`,
+      unique
+    )
+    for (const r of rows) {
+      if (!map[r.sync_group_id]) map[r.sync_group_id] = []
+      map[r.sync_group_id].push({
+        blockId: r.block_id,
+        documentId: r.document_id,
+        documentTitle: r.document_title,
+      })
+    }
+    return map
+  }
+
+  propagateSyncGroupTagValue(
+    syncGroupId: string,
+    sourceBlockId: string,
+    record: {
+      tag_id: string
+      instance_id: string
+      property_id: string
+      val_json: string | null
+      val_num_min?: number | null
+      val_num_max?: number | null
+    }
+  ): void {
+    if (!syncGroupId) return
+    runInTransaction(this.db, () => {
+      const siblings = this.getBlocksBySyncGroup(syncGroupId).filter((b) => b.id !== sourceBlockId)
+      for (const sib of siblings) {
+        if (record.val_json === null) {
+          this.db.execute(
+            `DELETE FROM entity_tag_values
+             WHERE entity_type = 'block' AND entity_id = ? AND tag_id = ? AND instance_id = ? AND property_id = ?`,
+            [sib.id, record.tag_id, record.instance_id, record.property_id]
+          )
+        } else {
+          this.db.execute(
+            `INSERT OR REPLACE INTO entity_tag_values
+               (entity_type, entity_id, tag_id, instance_id, property_id, val_json, val_num_min, val_num_max)
+             VALUES ('block', ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              sib.id,
+              record.tag_id,
+              record.instance_id,
+              record.property_id,
+              record.val_json,
+              record.val_num_min ?? null,
+              record.val_num_max ?? null,
+            ]
+          )
+        }
+      }
+    })
+  }
+
+  propagateSyncGroupDeleteInstanceValues(
+    syncGroupId: string,
+    sourceBlockId: string,
+    tagId: string,
+    instanceId: string
+  ): void {
+    if (!syncGroupId) return
+    runInTransaction(this.db, () => {
+      const siblings = this.getBlocksBySyncGroup(syncGroupId).filter((b) => b.id !== sourceBlockId)
+      for (const sib of siblings) {
+        this.db.execute(
+          `DELETE FROM entity_tag_values
+           WHERE entity_type = 'block' AND entity_id = ? AND tag_id = ? AND instance_id = ?`,
+          [sib.id, tagId, instanceId]
+        )
+      }
+    })
   }
 
   deleteBlock(id: string): void {

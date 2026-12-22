@@ -14,33 +14,42 @@ import type { MaybeAsyncRepo } from '../../db/rpc-client'
 import {
   collectDocBlockIds,
   collectJsonBlockIds,
-  insertPastedNode,
+  insertPastedNodes,
   isCutTokenConsumed,
   markCutTokenConsumed,
   parseClipboardPayloadFromHtml,
   prepareBoxJsonForPaste,
 } from '../../editor/box-clipboard'
 import {
+  cleanupAfterCrossEditorDrop,
   clearActiveCrossEditorDrag,
   CROSS_EDITOR_DRAG_MIME,
   getActiveCrossEditorDrag,
   getRegisteredEditor,
   parseCrossEditorDragPayload,
   transferCrossEditorDrop,
+  transferSameDocumentDrop,
   tryLinkedRedo,
   tryLinkedUndo,
+  type CrossEditorDragPayload,
 } from '../../editor/editor-registry'
 import { AssetFileBlock } from '../../editor/extensions/AssetFileBlock'
 import { BlockMetadata } from '../../editor/extensions/block-metadata'
 import { BoxBlock, PreventTabFocusEscape, resolveBoxShellTarget } from '../../editor/extensions/BoxBlock'
 import { BoxTimelineDocument, DateDivider } from '../../editor/extensions/DateDivider'
 import { BoxImage, InlineImage } from '../../editor/extensions/InlineImage'
+import { ImeInputRuleFix } from '../../editor/extensions/ImeInputRuleFix'
+import { MarkdownMathInputRules } from '../../editor/extensions/MarkdownMathInputRules'
+import { OPEN_BLOCK_MENU_EVENT, OPEN_BOX_MENU_EVENT } from '../../editor/components/menu-shared'
+import { isListItemType } from '../../editor/list-helpers'
+import { MultiSelect } from '../../editor/extensions/MultiSelect'
 import { RawHtmlBlock } from '../../editor/extensions/RawHtmlBlock'
 import { TagSuggestion } from '../../editor/extensions/tag-suggestion'
+import { collectSyncGroupIdsFromJson, hasAncestorSyncGroup } from '../../editor/sync-box'
 import { uploadImageFile } from '../../services/asset-storage'
 import { useAppStore } from '../../store/useAppStore'
 import type { BlockTagValue, Tag, TagPreset } from '../../types/domain'
-import { getAssetOriginalUrl } from '../databaseview/asset-media-url'
+import { getAssetOriginalUrl } from '../../services/asset-media-url'
 
 export const INNER_DRAG_HANDLE_POSITION = {
   placement: 'left-start' as const,
@@ -153,6 +162,7 @@ export function createEditorExtensions({
     BoxTimelineDocument,
     BoxBlock,
     PreventTabFocusEscape,
+    MultiSelect(),
     DateDivider,
     StarterKit.configure({
       document: false,
@@ -194,6 +204,8 @@ export function createEditorExtensions({
     TaskItem.configure({
       nested: true,
     }),
+    ImeInputRuleFix,
+    MarkdownMathInputRules,
     Mathematics.configure({
       katexOptions: {
         throwOnError: false,
@@ -218,6 +230,13 @@ export function createEditorExtensions({
   ]
 }
 
+export interface CrossDocBoxDropRequest {
+  payload: CrossEditorDragPayload
+  boxPlacement: { targetPos: number; placement: 'before' | 'after' } | null
+  dropPos: number | null
+  anchor: { x: number; y: number }
+}
+
 interface CreateEditorPropsParams {
   editorId: string
   editorRef: React.MutableRefObject<Editor | null>
@@ -225,6 +244,9 @@ interface CreateEditorPropsParams {
   assetRepoRef: React.MutableRefObject<MaybeAsyncRepo<AssetRepository> | undefined>
   showImageLinkHintRef: React.MutableRefObject<(msg: string) => void>
   persistAndMergeBlockTagValuesRef: React.MutableRefObject<(records: BlockTagValue[]) => void>
+  onRequestCrossDocBoxDropRef?: React.MutableRefObject<
+    ((req: CrossDocBoxDropRequest) => void) | null
+  >
 }
 
 export function createEditorProps({
@@ -234,14 +256,65 @@ export function createEditorProps({
   assetRepoRef,
   showImageLinkHintRef,
   persistAndMergeBlockTagValuesRef,
+  onRequestCrossDocBoxDropRef,
 }: CreateEditorPropsParams): EditorProps {
   return {
+    handleKeyDown(view, event) {
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        (event.code === 'Slash' || event.key === '/' || event.key === '?')
+      ) {
+        event.preventDefault()
+        const { $from } = view.state.selection
+        let boxDepth: number | null = null
+        for (let d = $from.depth; d >= 1; d--) {
+          if ($from.node(d).type.name === 'boxBlock') {
+            boxDepth = d
+            break
+          }
+        }
+        if (boxDepth === null) return true
+
+        if (event.shiftKey) {
+          view.dom.dispatchEvent(
+            new CustomEvent(OPEN_BOX_MENU_EVENT, {
+              detail: { boxPos: $from.before(boxDepth) },
+            })
+          )
+        } else {
+          const blockPos =
+            $from.depth > boxDepth ? $from.before(boxDepth + 1) : $from.before(boxDepth) + 1
+          const domNode = view.nodeDOM(blockPos)
+          let anchor: { x: number; y: number }
+          if (domNode instanceof HTMLElement) {
+            const rect = domNode.getBoundingClientRect()
+            anchor = { x: rect.left, y: rect.top }
+          } else {
+            const coords = view.coordsAtPos($from.pos)
+            anchor = { x: coords.left, y: coords.top }
+          }
+          view.dom.dispatchEvent(
+            new CustomEvent(OPEN_BLOCK_MENU_EVENT, {
+              detail: { pos: blockPos, anchor },
+            })
+          )
+        }
+        return true
+      }
+      return false
+    },
     handlePaste(view, event) {
       const html = event.clipboardData?.getData('text/html') ?? ''
       const payload = parseClipboardPayloadFromHtml(html)
       if (payload) {
         event.preventDefault()
         try {
+          const rawNodes =
+            payload.nodesJSON && payload.nodesJSON.length > 0
+              ? payload.nodesJSON
+              : [payload.nodeJSON]
+
           if (payload.kind === 'boxBlock') {
             const isFreshCut =
               payload.mode === 'cut' &&
@@ -250,29 +323,66 @@ export function createEditorProps({
             const currentDocId = documentIdRef.current
             const isSameDocument = !payload.sourceDocumentId || payload.sourceDocumentId === currentDocId
             const existingDocIds = isFreshCut && isSameDocument ? collectDocBlockIds(view.state.doc) : null
-            const payloadIds = isFreshCut && isSameDocument ? collectJsonBlockIds(payload.nodeJSON) : []
+            const payloadIds =
+              isFreshCut && isSameDocument
+                ? rawNodes.flatMap((raw) => collectJsonBlockIds(raw))
+                : []
             const hasDocIdCollision = Boolean(
               existingDocIds && payloadIds.some((id) => existingDocIds.has(id))
             )
             const preserveBlockIds = isFreshCut && isSameDocument && !hasDocIdCollision
             const preserveTimestamps = isFreshCut && !hasDocIdCollision
+            const preserveSyncGroupId = payload.syncMode === 'synced' || isFreshCut
 
-            const { nodeJSON, newTagValues } = prepareBoxJsonForPaste(
-              payload.nodeJSON,
-              payload.tagValuesByBlockId,
-              Date.now(),
-              { preserveBlockIds, preserveTimestamps }
-            )
-            const pastedNode = view.state.schema.nodeFromJSON(nodeJSON)
-            if (insertPastedNode(view, pastedNode)) {
+            // Anti-self-nesting check for synced boxes
+            if (preserveSyncGroupId) {
+              const incomingSyncIds = new Set<string>()
+              for (const rawNode of rawNodes) {
+                if (rawNode.type === 'boxBlock') {
+                  for (const sgId of collectSyncGroupIdsFromJson(rawNode)) {
+                    incomingSyncIds.add(sgId)
+                  }
+                }
+              }
+              if (
+                incomingSyncIds.size > 0 &&
+                hasAncestorSyncGroup(view.state.doc, view.state.selection.from, incomingSyncIds)
+              ) {
+                showImageLinkHintRef.current('无法将同步盒嵌套到自身内部')
+                return true
+              }
+            }
+
+            const pastedNodes: ProseMirrorNode[] = []
+            const mergedTagValues: BlockTagValue[] = []
+            const now = Date.now()
+
+            for (const rawNode of rawNodes) {
+              if (rawNode.type === 'boxBlock') {
+                const { nodeJSON, newTagValues } = prepareBoxJsonForPaste(
+                  rawNode,
+                  payload.tagValuesByBlockId,
+                  now,
+                  { preserveBlockIds, preserveTimestamps, preserveSyncGroupId }
+                )
+                pastedNodes.push(view.state.schema.nodeFromJSON(nodeJSON))
+                mergedTagValues.push(...newTagValues)
+              } else {
+                pastedNodes.push(view.state.schema.nodeFromJSON(rawNode))
+              }
+            }
+
+            if (insertPastedNodes(view, pastedNodes)) {
               if (isFreshCut && payload.cutToken) {
                 markCutTokenConsumed(payload.cutToken)
               }
-              persistAndMergeBlockTagValuesRef.current(newTagValues)
+              persistAndMergeBlockTagValuesRef.current(mergedTagValues)
             }
           } else {
-            const pastedNode = view.state.schema.nodeFromJSON(payload.nodeJSON)
-            insertPastedNode(view, pastedNode)
+            const pastedNodes = rawNodes.map((raw) => view.state.schema.nodeFromJSON(raw))
+            const sourceListTypes =
+              payload.sourceListTypes ?? (payload.sourceListType ? [payload.sourceListType] : undefined)
+            insertPastedNodes(view, pastedNodes, { sourceListTypes })
           }
         } catch {
           return false
@@ -295,36 +405,91 @@ export function createEditorProps({
         const crossDragRaw = event.dataTransfer?.getData(CROSS_EDITOR_DRAG_MIME) ?? ''
         const crossPayload =
           parseCrossEditorDragPayload(crossDragRaw) ?? getActiveCrossEditorDrag()
-        if (!crossPayload || crossPayload.sourceEditorId === editorId) {
+        if (!crossPayload) {
           return false
         }
+
+        const isSameDocCrossPane =
+          crossPayload.sourceEditorId !== editorId &&
+          crossPayload.sourceDocumentId === documentIdRef.current
+        const isIntraMulti =
+          crossPayload.sourceEditorId === editorId &&
+          Boolean(
+            (crossPayload.multiItems && crossPayload.multiItems.length > 1) ||
+            (crossPayload.excludedBlockIds && crossPayload.excludedBlockIds.length > 0)
+          )
+        const isIntraListItem =
+          crossPayload.sourceEditorId === editorId && isListItemType(crossPayload.nodeJSON.type)
+
+        if (crossPayload.sourceEditorId === editorId && !isIntraMulti && !isIntraListItem) {
+          return false
+        }
+
         event.preventDefault()
         event.stopPropagation()
 
         const resolvedBox =
           crossPayload.kind === 'boxBlock' ? resolveBoxShellTarget(view, event) : null
+        const boxPlacement =
+          resolvedBox && resolvedBox.placement
+            ? { targetPos: resolvedBox.pos, placement: resolvedBox.placement }
+            : null
         const coords = view.posAtCoords({ left: event.clientX, top: event.clientY })
-        const sourceEntry = getRegisteredEditor(crossPayload.sourceEditorId)
         const isCopy = Boolean(event.ctrlKey || event.altKey)
+        const sourceEntry = getRegisteredEditor(crossPayload.sourceEditorId)
 
+        // Branch A: Same-document drop (intra multi-drag, intra single listItem drag, OR dual-open cross-pane drag)
+        if (isIntraMulti || isIntraListItem || isSameDocCrossPane) {
+          const result = transferSameDocumentDrop({
+            editor: currentEditor,
+            sourceEditor: sourceEntry?.editor ?? null,
+            payload: crossPayload,
+            isCopy,
+            boxPlacement,
+            dropPos: coords?.pos ?? null,
+          })
+          cleanupAfterCrossEditorDrop(sourceEntry?.editor ?? null, currentEditor)
+          clearActiveCrossEditorDrag()
+          if (result.moved && result.newTagValues.length > 0) {
+            persistAndMergeBlockTagValuesRef.current(result.newTagValues)
+          }
+          return true
+        }
+
+        // Branch B: Cross-document Box drop without Ctrl/Alt -> Move / Sync / Copy menu
+        const allItemsAreBoxes =
+          crossPayload.multiItems && crossPayload.multiItems.length > 0
+            ? crossPayload.multiItems.every((i) => i.kind === 'boxBlock')
+            : crossPayload.kind === 'boxBlock'
+        if (!isCopy && allItemsAreBoxes && onRequestCrossDocBoxDropRef?.current) {
+          cleanupAfterCrossEditorDrop(sourceEntry?.editor ?? null, currentEditor)
+          clearActiveCrossEditorDrag()
+          onRequestCrossDocBoxDropRef.current({
+            payload: crossPayload,
+            boxPlacement,
+            dropPos: coords?.pos ?? null,
+            anchor: { x: event.clientX, y: event.clientY },
+          })
+          return true
+        }
+
+        // Branch C: Cross-document direct drop (block, mixed items, or Ctrl/Alt copy)
         const result = transferCrossEditorDrop({
           sourceEditor: sourceEntry?.editor ?? null,
           targetEditor: currentEditor,
           targetEditorId: editorId,
           payload: crossPayload,
           isCopy,
-          boxPlacement:
-            resolvedBox && resolvedBox.placement
-              ? { targetPos: resolvedBox.pos, placement: resolvedBox.placement }
-              : null,
+          boxPlacement,
           dropPos: coords?.pos ?? null,
         })
 
-        view.dom
-          .querySelectorAll('[data-drop-position]')
-          .forEach((el) => el.removeAttribute('data-drop-position'))
+        cleanupAfterCrossEditorDrop(sourceEntry?.editor ?? null, currentEditor)
         clearActiveCrossEditorDrag()
 
+        if (result.blockedByCycle) {
+          showImageLinkHintRef.current('无法将同步盒嵌套到自身内部')
+        }
         if (result.inserted && result.newTagValues.length > 0) {
           persistAndMergeBlockTagValuesRef.current(result.newTagValues)
         }
@@ -359,21 +524,21 @@ export function createEditorProps({
                   asset.asset_kind === 'image' && !NON_BROWSER_IMAGE_EXTS.has(extLower)
                 const nodeContent = isRenderableImage
                   ? {
-                      type: 'image',
-                      attrs: { src, alt: asset.original_name, mediaId: asset.id },
-                    }
+                    type: 'image',
+                    attrs: { src, alt: asset.original_name, mediaId: asset.id },
+                  }
                   : {
-                      type: 'assetFile',
-                      attrs: {
-                        assetId: asset.id,
-                        name: asset.original_name,
-                        ext: asset.ext || '',
-                        mimeType: asset.mime_type || '',
-                        sizeBytes: typeof asset.size_bytes === 'number' ? asset.size_bytes : null,
-                        assetKind: asset.asset_kind || 'other',
-                        src,
-                      },
-                    }
+                    type: 'assetFile',
+                    attrs: {
+                      assetId: asset.id,
+                      name: asset.original_name,
+                      ext: asset.ext || '',
+                      mimeType: asset.mime_type || '',
+                      sizeBytes: typeof asset.size_bytes === 'number' ? asset.size_bytes : null,
+                      assetKind: asset.asset_kind || 'other',
+                      src,
+                    },
+                  }
 
                 if (typeof insertPos === 'number') {
                   const clamped = Math.min(Math.max(0, insertPos), liveEditor.state.doc.content.size)

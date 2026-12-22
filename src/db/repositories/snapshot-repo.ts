@@ -11,7 +11,7 @@ import type {
   SnapshotTrigger,
 } from '../../types/domain'
 import { computeSnapshotDiff } from '../../services/snapshot-diff'
-import { generateBlockId } from '../../editor/block-operations'
+import { generateBlockId } from '../../utils/id'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const MAX_AUTO_SNAPSHOTS_PER_DOC = 100

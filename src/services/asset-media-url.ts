@@ -1,4 +1,4 @@
-import type { Asset } from '../../types/domain'
+import type { Asset } from '../types/domain'
 
 export const BROWSER_IMAGE_EXTS = new Set([
   'png',

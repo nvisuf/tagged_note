@@ -14,9 +14,7 @@ import type { Asset } from '../../types/domain'
 import { HomeView } from '../../views/HomeView'
 import { CalendarView } from '../../views/calendar_view/CalendarView'
 import { TiptapEditorView } from '../../views/tiptap-editor'
-import { GalleryView } from '../../views/GalleryView'
 import { DatabaseView } from '../../views/databaseview'
-import { TestView } from '../../views/test_editor/TestView'
 import { TagManagerView } from '../../views/TagManagerView'
 import { QuerySearchView } from '../../views/QuerySearchView'
 import { TrashView } from '../../views/TrashView'
@@ -39,6 +37,7 @@ interface WorkspaceLayoutProps {
 
 interface PaneContentProps {
   paneId: string
+  isActivePane: boolean
   tab: WorkspaceTab
   repos: AppRepositories | null
   entityTagVersion: number
@@ -55,6 +54,7 @@ interface PaneContentProps {
 
 const PaneContent: React.FC<PaneContentProps> = ({
   paneId,
+  isActivePane,
   tab,
   repos,
   entityTagVersion,
@@ -108,7 +108,16 @@ const PaneContent: React.FC<PaneContentProps> = ({
   if (tab.view === 'home') {
     return (
       <div data-testid="view-home" className="max-w-[86rem] mx-auto py-8 px-6">
-        <HomeView onNavigate={(view) => openTab({ view }, { paneId })} />
+        <HomeView
+          onNavigate={(view) =>
+            openTab(
+              view === 'editor'
+                ? { view: 'editor', documentId: documents[0]?.id ?? null }
+                : { view },
+              { paneId }
+            )
+          }
+        />
       </div>
     )
   }
@@ -121,46 +130,23 @@ const PaneContent: React.FC<PaneContentProps> = ({
     )
   }
 
-  if (tab.view === 'tiptap') {
-    return (
-      <div data-testid="view-tiptap" className="max-w-[86rem] mx-auto py-8 px-6">
-        <TiptapEditorView
-          documentId={tab.documentId || (documents[0]?.id ?? 'doc_default')}
-          documentTitle={doc?.title || (documents[0]?.title ?? 'TipTap 编辑器测试')}
-          docRepo={repos?.docRepo}
-          folderRepo={repos?.folderRepo}
-          assetRepo={repos?.assetRepo}
-          blockRepo={repos?.blockRepo}
-          tagRepo={repos?.tagRepo}
-          snapshotRepo={repos?.snapshotRepo}
-          tagSchemaCache={repos?.tagSchemaCache}
-          externalTagVersion={entityTagVersion}
-          onNavigateToDocument={handleNavigateToDocument}
-          onTagClick={handleTagClick}
-          onOpenAssetInDatabase={handleOpenAssetInDatabase}
-        />
-      </div>
-    )
-  }
-
-  if (tab.view === 'gallery') {
-    return (
-      <div data-testid="view-gallery" className="max-w-[86rem] mx-auto py-8 px-6">
-        <GalleryView />
-      </div>
-    )
-  }
-
   if (tab.view === 'database') {
     return (
       <div data-testid="view-database" className="h-full flex flex-col overflow-hidden">
         <DatabaseView
+          key={tab.id}
           repos={repos}
           externalTagVersion={entityTagVersion}
           paneTabState={{
             folderId: tab.databaseFolderId,
             rootId: tab.databaseRootId,
             showMissingOnly: tab.databaseShowMissingOnly,
+            viewMode: tab.databaseViewMode,
+            entityScope: tab.databaseEntityScope,
+            sortBy: tab.databaseSortBy,
+            sortOrder: tab.databaseSortOrder,
+            zoomSize: tab.databaseZoomSize,
+            includeSubfolders: tab.databaseIncludeSubfolders,
           }}
           onSelectFolder={(folderId, rootId = null) => {
             updateTabState(paneId, tab.id, {
@@ -168,6 +154,9 @@ const PaneContent: React.FC<PaneContentProps> = ({
               databaseFolderId: folderId,
               databaseRootId: rootId,
               databaseShowMissingOnly: false,
+              ...(tab.databaseEntityScope === 'documents'
+                ? { databaseEntityScope: 'assets' as const }
+                : {}),
             })
           }}
           onSetShowMissingOnly={(showMissingOnly) => {
@@ -175,6 +164,9 @@ const PaneContent: React.FC<PaneContentProps> = ({
               view: 'database',
               databaseShowMissingOnly: showMissingOnly,
             })
+          }}
+          onUpdateTabViewState={(patch) => {
+            updateTabState(paneId, tab.id, patch)
           }}
           onNavigateToDocument={handleNavigateToDocument}
           onDocumentsChanged={onDocumentsChanged}
@@ -184,19 +176,11 @@ const PaneContent: React.FC<PaneContentProps> = ({
     )
   }
 
-  if (tab.view === 'test') {
-    return (
-      <div data-testid="view-test" className="max-w-[86rem] mx-auto py-8 px-6">
-        <TestView />
-      </div>
-    )
-  }
-
   if (tab.view === 'editor' && tab.documentId && repos) {
     return (
       <div data-testid="view-editor" className="max-w-[86rem] mx-auto py-8 px-6">
         <TiptapEditorView
-          key={`${tab.documentId}:${editorReloadKey}`}
+          key={`${tab.id}:${tab.documentId}:${editorReloadKey}`}
           documentId={tab.documentId}
           documentTitle={doc?.title}
           onTitleChange={(newTitle) => onTitleChange(tab.documentId!, newTitle)}
@@ -206,11 +190,13 @@ const PaneContent: React.FC<PaneContentProps> = ({
           blockRepo={repos.blockRepo}
           tagRepo={repos.tagRepo}
           snapshotRepo={repos.snapshotRepo}
+          documentSync={repos.documentSync}
           tagSchemaCache={repos.tagSchemaCache}
           externalTagVersion={entityTagVersion}
           onNavigateToDocument={handleNavigateToDocument}
           onTagClick={handleTagClick}
           onOpenAssetInDatabase={handleOpenAssetInDatabase}
+          isActivePane={isActivePane}
         />
       </div>
     )
@@ -418,6 +404,7 @@ export const WorkspaceLayout: React.FC<WorkspaceLayoutProps> = ({
             {activeTab && (
               <PaneContent
                 paneId={node.paneId}
+                isActivePane={isActivePane}
                 tab={activeTab}
                 repos={repos}
                 entityTagVersion={entityTagVersion}

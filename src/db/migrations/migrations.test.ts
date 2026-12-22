@@ -428,6 +428,7 @@ describe('Database Schema v0 -> v1 Migrations & Triggers', () => {
         id TEXT PRIMARY KEY,
         root_id TEXT NOT NULL,
         relative_path TEXT NOT NULL,
+        sha256 TEXT,
         original_name TEXT NOT NULL,
         ext TEXT NOT NULL,
         mime_type TEXT NOT NULL,
@@ -448,7 +449,7 @@ describe('Database Schema v0 -> v1 Migrations & Triggers', () => {
       INSERT INTO blocks VALUES ('b_v1', 'd_v1', NULL, 'boxBlock', '{"type":"boxBlock","content":[{"type":"paragraph"}]}', 'hello v1', 'a0', 100, 100);
       INSERT INTO tags VALUES ('t_v1', 'TagV1', NULL, NULL, 100, 100, NULL, NULL);
       INSERT INTO entity_tags VALUES ('block', 'b_v1', 't_v1', '', NULL, 100);
-      INSERT INTO assets VALUES ('a_v1', 'root_local_managed', 'assets/a.png', 'a.png', 'png', 'image/png', 'image', 100, 100);
+      INSERT INTO assets VALUES ('a_v1', 'root_local_managed', 'assets/a.png', NULL, 'a.png', 'png', 'image/png', 'image', 100, 100);
       INSERT INTO block_assets VALUES ('b_v1', 'a_v1', 'inline', 100);
       INSERT INTO block_assets VALUES ('b_missing', 'a_v1', 'inline', 100);
     `)
@@ -460,10 +461,10 @@ describe('Database Schema v0 -> v1 Migrations & Triggers', () => {
 
     expect(onBeforeMigrate).toHaveBeenCalledTimes(1)
     expect(onBeforeMigrate.mock.calls[0][1]).toBe(1)
-    expect(onBeforeMigrate.mock.calls[0][2]).toBe(2)
+    expect(onBeforeMigrate.mock.calls[0][2]).toBe(LATEST_SCHEMA_VERSION)
 
     const versionRow = db.queryOne<{ user_version: number }>('PRAGMA user_version;')
-    expect(versionRow?.user_version).toBe(2)
+    expect(versionRow?.user_version).toBe(LATEST_SCHEMA_VERSION)
 
     const blockCols = db.query<{ name: string }>('PRAGMA table_info(blocks);')
     expect(blockCols.some((c) => c.name === 'deleted_at')).toBe(true)
@@ -485,5 +486,129 @@ describe('Database Schema v0 -> v1 Migrations & Triggers', () => {
     expect(b?.content_text).toBe('hello v1')
     expect(b?.deleted_at ?? null).toBeNull()
     expect(tagRepo.getBlockTags('b_v1')).toEqual(['t_v1'])
+  })
+
+  it('adds v3 lookup indexes on fresh databases and when migrating from v2 to v3', async () => {
+    const fresh = await createSqliteAdapter({ inMemory: true })
+    const freshIndexes = fresh
+      .query<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'index'")
+      .map((r) => r.name)
+    expect(freshIndexes).toContain('idx_folders_fs_id')
+    expect(freshIndexes).toContain('idx_assets_sha256')
+    expect(freshIndexes).toContain('idx_etv_property')
+
+    const SQL = await initSqlJs()
+    const rawDb = new SQL.Database()
+    rawDb.run(`
+      PRAGMA user_version = 2;
+      CREATE TABLE storage_roots (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        root_type TEXT NOT NULL DEFAULT 'local',
+        volume_marker TEXT NOT NULL,
+        last_mount_path TEXT,
+        is_online INTEGER NOT NULL DEFAULT 1,
+        last_seen_at INTEGER NOT NULL
+      );
+      CREATE TABLE folders (
+        id TEXT PRIMARY KEY,
+        parent_id TEXT,
+        root_id TEXT,
+        relative_path TEXT,
+        fs_file_id TEXT,
+        name TEXT NOT NULL,
+        icon TEXT,
+        color TEXT,
+        sort_order TEXT NOT NULL DEFAULT 'a0',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        deleted_at INTEGER
+      );
+      CREATE TABLE assets (
+        id TEXT PRIMARY KEY,
+        root_id TEXT NOT NULL,
+        folder_id TEXT,
+        relative_path TEXT NOT NULL,
+        fs_file_id TEXT,
+        quick_hash TEXT,
+        sha256 TEXT,
+        original_name TEXT NOT NULL,
+        ext TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        asset_kind TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL DEFAULT 0,
+        thumb_path TEXT,
+        preview_status TEXT NOT NULL DEFAULT 'pending',
+        rating INTEGER NOT NULL DEFAULT 0,
+        annotation TEXT NOT NULL DEFAULT '',
+        source_url TEXT,
+        meta_json TEXT NOT NULL DEFAULT '{}',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        missing_at INTEGER,
+        deleted_at INTEGER
+      );
+      CREATE TABLE documents (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        folder_id TEXT,
+        sort_order TEXT NOT NULL DEFAULT 'a0',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        deleted_at INTEGER
+      );
+      CREATE TABLE blocks (
+        id TEXT PRIMARY KEY,
+        document_id TEXT NOT NULL,
+        parent_block_id TEXT,
+        type TEXT NOT NULL DEFAULT 'paragraph',
+        content_json TEXT NOT NULL,
+        content_text TEXT NOT NULL,
+        sort_order TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        deleted_at INTEGER
+      );
+      CREATE TABLE entity_tag_values (
+        entity_type TEXT NOT NULL,
+        entity_id TEXT NOT NULL,
+        tag_id TEXT NOT NULL,
+        instance_id TEXT NOT NULL DEFAULT '',
+        property_id TEXT NOT NULL,
+        val_json TEXT NOT NULL,
+        val_num_min REAL,
+        val_num_max REAL,
+        PRIMARY KEY (entity_type, entity_id, tag_id, instance_id, property_id)
+      );
+    `)
+    const v2Bytes = rawDb.export()
+    rawDb.close()
+
+    const onBeforeMigrate = vi.fn()
+    const migrated = await createSqliteAdapter({ initialData: v2Bytes, onBeforeMigrate })
+    expect(onBeforeMigrate).toHaveBeenCalledTimes(1)
+    expect(onBeforeMigrate.mock.calls[0][1]).toBe(2)
+    expect(onBeforeMigrate.mock.calls[0][2]).toBe(LATEST_SCHEMA_VERSION)
+    expect(migrated.queryOne<{ user_version: number }>('PRAGMA user_version;')?.user_version).toBe(
+      LATEST_SCHEMA_VERSION
+    )
+
+    const migratedIndexes = migrated
+      .query<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'index'")
+      .map((r) => r.name)
+    expect(migratedIndexes).toContain('idx_folders_fs_id')
+    expect(migratedIndexes).toContain('idx_assets_sha256')
+    expect(migratedIndexes).toContain('idx_etv_property')
+    expect(migratedIndexes).toContain('idx_blocks_sync_group')
+
+    const syncGroupTable = migrated.queryOne<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sync_groups'"
+    )
+    expect(syncGroupTable?.name).toBe('sync_groups')
+    const docCols = migrated
+      .query<{ name: string }>('PRAGMA table_info(documents)')
+      .map((r) => r.name)
+    expect(docCols).toContain('sort_mode')
+    expect(docCols).toContain('manual_order_json')
   })
 })

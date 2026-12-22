@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS folders (
 
 CREATE INDEX IF NOT EXISTS idx_folders_parent ON folders(parent_id, sort_order);
 CREATE INDEX IF NOT EXISTS idx_folders_deleted ON folders(deleted_at);
+CREATE INDEX IF NOT EXISTS idx_folders_fs_id ON folders(root_id, fs_file_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_folders_root_path
     ON folders(root_id, relative_path) WHERE root_id IS NOT NULL AND deleted_at IS NULL;
 
@@ -40,6 +41,8 @@ CREATE TABLE IF NOT EXISTS documents (
     title TEXT NOT NULL,
     folder_id TEXT REFERENCES folders(id) ON DELETE SET NULL,
     sort_order TEXT NOT NULL DEFAULT 'a0',
+    sort_mode TEXT NOT NULL DEFAULT 'manual',
+    manual_order_json TEXT,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     deleted_at INTEGER
@@ -48,11 +51,21 @@ CREATE TABLE IF NOT EXISTS documents (
 CREATE INDEX IF NOT EXISTS idx_docs_deleted ON documents(deleted_at);
 CREATE INDEX IF NOT EXISTS idx_docs_folder ON documents(folder_id, sort_order);
 
+-- 3b. Sync Groups Table (Shared content source for Synced Boxes)
+CREATE TABLE IF NOT EXISTS sync_groups (
+    id TEXT PRIMARY KEY,
+    content_json TEXT NOT NULL,
+    content_text TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
 -- 4. Blocks Table (Atomic Block Entities)
 CREATE TABLE IF NOT EXISTS blocks (
     id TEXT PRIMARY KEY,
     document_id TEXT NOT NULL,
     parent_block_id TEXT,
+    sync_group_id TEXT REFERENCES sync_groups(id) ON DELETE SET NULL,
     type TEXT NOT NULL DEFAULT 'paragraph',
     content_json TEXT NOT NULL,
     content_text TEXT NOT NULL,
@@ -66,6 +79,7 @@ CREATE TABLE IF NOT EXISTS blocks (
 CREATE INDEX IF NOT EXISTS idx_blocks_doc_order ON blocks(document_id, sort_order);
 CREATE INDEX IF NOT EXISTS idx_blocks_parent ON blocks(parent_block_id);
 CREATE INDEX IF NOT EXISTS idx_blocks_deleted ON blocks(document_id, deleted_at);
+CREATE INDEX IF NOT EXISTS idx_blocks_sync_group ON blocks(sync_group_id);
 
 -- 5. Assets Table
 CREATE TABLE IF NOT EXISTS assets (
@@ -100,6 +114,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_assets_root_path
 CREATE INDEX IF NOT EXISTS idx_assets_folder ON assets(folder_id);
 CREATE INDEX IF NOT EXISTS idx_assets_kind ON assets(asset_kind);
 CREATE INDEX IF NOT EXISTS idx_assets_quick_hash ON assets(quick_hash);
+CREATE INDEX IF NOT EXISTS idx_assets_sha256 ON assets(sha256);
 CREATE INDEX IF NOT EXISTS idx_assets_fs_id ON assets(root_id, fs_file_id);
 CREATE INDEX IF NOT EXISTS idx_assets_deleted ON assets(deleted_at);
 
@@ -190,6 +205,8 @@ CREATE TABLE IF NOT EXISTS entity_tag_values (
 
 CREATE INDEX IF NOT EXISTS idx_etv_query
     ON entity_tag_values(tag_id, property_id, entity_type, val_num_min, val_num_max);
+CREATE INDEX IF NOT EXISTS idx_etv_property
+    ON entity_tag_values(property_id, entity_type, val_num_min, val_num_max);
 
 -- 12. Tag Relations (Knowledge Graph Edges)
 CREATE TABLE IF NOT EXISTS tag_relations (

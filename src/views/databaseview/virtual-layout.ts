@@ -1,6 +1,6 @@
 import type { DatabaseCardDisplayOptions } from '../../store/useAppStore'
 import type { Asset, Tag } from '../../types/domain'
-import { BROWSER_IMAGE_EXTS } from './asset-media-url'
+import { BROWSER_IMAGE_EXTS } from '../../services/asset-media-url'
 import { getAssetDimensions } from './database-utils'
 
 export const VIRTUAL_OVERSCAN_PX = 600

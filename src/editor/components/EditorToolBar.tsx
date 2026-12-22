@@ -13,6 +13,13 @@ import {
 } from 'lucide-react'
 import { uploadImageFile } from '../../services/asset-storage'
 import { useAppStore } from '../../store/useAppStore'
+import {
+  batchApplyInlineMark,
+  batchConvertInnerBlocks,
+  getMultiSelectSummary,
+  isMarkActiveInMultiSelection,
+  type MultiSelectState,
+} from '../extensions/MultiSelect'
 import { pasteHtmlBlockFromClipboard } from '../extensions/RawHtmlBlock'
 
 interface EditorToolbarProps {
@@ -20,6 +27,7 @@ interface EditorToolbarProps {
   leadingActions?: React.ReactNode
   extraActions?: React.ReactNode
   className?: string
+  multiSelectState?: MultiSelectState
 }
 
 const FONT_FAMILY_OPTIONS = [
@@ -74,7 +82,13 @@ const FORMAT_BUTTONS: Array<{
 const SELECT_CLASS =
   'h-7 px-1.5 rounded border border-border bg-background text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring'
 
-export const Toolbar = ({ editor, leadingActions, extraActions, className }: EditorToolbarProps) => {
+export const Toolbar = ({
+  editor,
+  leadingActions,
+  extraActions,
+  className,
+  multiSelectState,
+}: EditorToolbarProps) => {
   const [pasteError, setPasteError] = useState<string | null>(null)
   const errorTimerRef = useRef<number | null>(null)
   const inlineFileInputRef = useRef<HTMLInputElement | null>(null)
@@ -111,6 +125,11 @@ export const Toolbar = ({ editor, leadingActions, extraActions, className }: Edi
   const hasTextStyle = Boolean(editor.schema.marks.textStyle)
   const currentFontFamily = (editor.getAttributes('textStyle').fontFamily as string) || ''
   const currentFontSize = (editor.getAttributes('textStyle').fontSize as string) || ''
+  const hasMultiSelect = Boolean(multiSelectState && multiSelectState.selectedPositions.length > 0)
+  const multiSummary =
+    hasMultiSelect && multiSelectState
+      ? getMultiSelectSummary(editor.state.doc, multiSelectState)
+      : null
 
   const handleInsertInlineMath = () => {
     const latex = window.prompt('输入行内 LaTeX 公式', 'x^2 + y^2 = z^2')
@@ -148,11 +167,21 @@ export const Toolbar = ({ editor, leadingActions, extraActions, className }: Edi
           <select
             title="字体"
             aria-label="字体"
-            value={currentFontFamily}
+            value={hasMultiSelect ? '' : currentFontFamily}
             onChange={(e) => {
               const value = e.target.value
-              if (!value) editor.chain().focus().unsetFontFamily().run()
-              else editor.chain().focus().setFontFamily(value).run()
+              if (hasMultiSelect && multiSelectState) {
+                batchApplyInlineMark(
+                  editor,
+                  multiSelectState.selectedPositions,
+                  multiSelectState.excludedPositions,
+                  { type: 'fontFamily', value: value || null }
+                )
+              } else if (!value) {
+                editor.chain().focus().unsetFontFamily().run()
+              } else {
+                editor.chain().focus().setFontFamily(value).run()
+              }
             }}
             className={SELECT_CLASS}
           >
@@ -165,11 +194,21 @@ export const Toolbar = ({ editor, leadingActions, extraActions, className }: Edi
           <select
             title="字号"
             aria-label="字号"
-            value={currentFontSize}
+            value={hasMultiSelect ? '' : currentFontSize}
             onChange={(e) => {
               const value = e.target.value
-              if (!value) editor.chain().focus().unsetFontSize().run()
-              else editor.chain().focus().setFontSize(value).run()
+              if (hasMultiSelect && multiSelectState) {
+                batchApplyInlineMark(
+                  editor,
+                  multiSelectState.selectedPositions,
+                  multiSelectState.excludedPositions,
+                  { type: 'fontSize', value: value || null }
+                )
+              } else if (!value) {
+                editor.chain().focus().unsetFontSize().run()
+              } else {
+                editor.chain().focus().setFontSize(value).run()
+              }
             }}
             className={SELECT_CLASS}
           >
@@ -184,19 +223,64 @@ export const Toolbar = ({ editor, leadingActions, extraActions, className }: Edi
 
       <div className="w-px h-4 bg-border mx-1" />
 
-      {FORMAT_BUTTONS.map(({ name, title, icon: Icon, iconClassName, toggle }) => (
-        <button
-          key={name}
-          type="button"
-          onClick={() => toggle(editor)}
-          className={`p-1.5 rounded hover:bg-accent text-xs ${
-            editor.isActive(name) ? 'bg-accent text-accent-foreground' : 'text-muted-foreground'
-          }`}
-          title={title}
-        >
-          <Icon className={`w-4 h-4${iconClassName ? ` ${iconClassName}` : ''}`} />
-        </button>
-      ))}
+      {FORMAT_BUTTONS.map(({ name, title, icon: Icon, iconClassName, toggle }) => {
+        const isBullet = name === 'bulletList'
+        const disabledInMulti = Boolean(hasMultiSelect && isBullet && !multiSummary?.allInnerBlocks)
+        const isActive =
+          hasMultiSelect && multiSelectState && !isBullet
+            ? isMarkActiveInMultiSelection(
+                editor.state,
+                multiSelectState.selectedPositions,
+                multiSelectState.excludedPositions,
+                name
+              )
+            : editor.isActive(name)
+
+        const handleFormatClick = () => {
+          if (hasMultiSelect && multiSelectState) {
+            if (isBullet) {
+              if (multiSummary?.allInnerBlocks) {
+                batchConvertInnerBlocks(editor, multiSelectState.selectedPositions, 'bulletList')
+              }
+              return
+            }
+            if (
+              name === 'bold' ||
+              name === 'italic' ||
+              name === 'strike' ||
+              name === 'underline' ||
+              name === 'code'
+            ) {
+              batchApplyInlineMark(
+                editor,
+                multiSelectState.selectedPositions,
+                multiSelectState.excludedPositions,
+                { type: 'toggleMark', mark: name }
+              )
+              return
+            }
+          }
+          toggle(editor)
+        }
+
+        return (
+          <button
+            key={name}
+            type="button"
+            disabled={disabledInMulti}
+            onMouseDown={(e) => {
+              if (hasMultiSelect) e.preventDefault()
+            }}
+            onClick={handleFormatClick}
+            className={`p-1.5 rounded hover:bg-accent text-xs disabled:opacity-40 disabled:pointer-events-none ${
+              isActive ? 'bg-accent text-accent-foreground' : 'text-muted-foreground'
+            }`}
+            title={disabledInMulti ? '选中盒子时不批量转换列表结构' : title}
+          >
+            <Icon className={`w-4 h-4${iconClassName ? ` ${iconClassName}` : ''}`} />
+          </button>
+        )
+      })}
 
       <div className="w-px h-4 bg-border mx-1" />
 

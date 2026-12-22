@@ -24,6 +24,26 @@ function getFallbackTag(ctx: BoxEditorContextValue, tagId: string): Tag {
   )
 }
 
+export function collectBoxChainBlockIds(
+  editor: Editor,
+  pos: number | undefined,
+  blockId: string
+): string[] {
+  const ids: string[] = []
+  if (blockId) ids.push(blockId)
+  if (typeof pos === 'number' && pos >= 0 && pos <= editor.state.doc.content.size) {
+    const $pos = editor.state.doc.resolve(pos)
+    for (let d = 1; d <= $pos.depth; d++) {
+      const ancestor = $pos.node(d)
+      if (ancestor.type.name === 'boxBlock') {
+        const ancestorBlockId = (ancestor.attrs.blockId as string) || ''
+        if (ancestorBlockId) ids.push(ancestorBlockId)
+      }
+    }
+  }
+  return ids
+}
+
 export function resolveBoxEffectiveTags({
   editor,
   node,
@@ -38,7 +58,7 @@ export function resolveBoxEffectiveTags({
   ctx: BoxEditorContextValue
 }): EffectiveTagInstance[] {
   const tagBindings = getBoxTagBindings(node.attrs)
-  const blockValues = blockId ? ctx.blockValuesMap[blockId] || [] : []
+  const blockValues = ctx.blockValuesStore.getBlockValues(blockId)
   let ancestorEffective = ctx.docInheritedTags || []
 
   if (typeof pos === 'number') {
@@ -48,9 +68,7 @@ export function resolveBoxEffectiveTags({
       if (ancestor.type.name === 'boxBlock') {
         const ancestorBlockId = (ancestor.attrs.blockId as string) || ''
         const ancestorBindings = getBoxTagBindings(ancestor.attrs)
-        const ancestorBlockValues = ancestorBlockId
-          ? ctx.blockValuesMap[ancestorBlockId] || []
-          : []
+        const ancestorBlockValues = ctx.blockValuesStore.getBlockValues(ancestorBlockId)
         ancestorEffective = resolveEffectiveTags(
           ancestorEffective,
           ancestorBindings,

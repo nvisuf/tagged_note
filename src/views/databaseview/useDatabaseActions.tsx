@@ -11,6 +11,7 @@ import {
 } from 'lucide-react'
 import { useContextMenu, type ContextMenuItem } from '@/components/ui'
 import type { AppRepositories } from '../../db/database-service'
+import { broadcastSyncRefsInvalidated } from '../../editor/editor-registry'
 import { UNDO_HISTORY_LIMIT, UndoManager } from '../../services/undo-manager'
 import type { CopiedTagEntry, DatabaseEntityScope } from '../../store/useAppStore'
 import type { Asset, Document, EntityTagInstance, Folder } from '../../types/domain'
@@ -202,6 +203,7 @@ export function useDatabaseActions(params: UseDatabaseActionsParams) {
       for (const id of targetIds) {
         await repos.docRepo.trashDocument(id)
       }
+      broadcastSyncRefsInvalidated()
       undoManagerRef.current!.push({
         label:
           targetIds.length === 1
@@ -211,12 +213,14 @@ export function useDatabaseActions(params: UseDatabaseActionsParams) {
           for (const id of targetIds) {
             await repos.docRepo.restoreDocument(id)
           }
+          broadcastSyncRefsInvalidated()
           await onDocumentsChanged?.()
         },
         redo: async () => {
           for (const id of targetIds) {
             await repos.docRepo.trashDocument(id)
           }
+          broadcastSyncRefsInvalidated()
           await onDocumentsChanged?.()
         },
       })

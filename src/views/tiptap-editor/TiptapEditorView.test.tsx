@@ -1,6 +1,18 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { TiptapEditorView } from './TiptapEditorView'
+import {
+  broadcastSyncRefsInvalidated,
+  getActiveCrossEditorDrag,
+  clearActiveCrossEditorDrag,
+  CROSS_EDITOR_DRAG_MIME,
+  registerEditor,
+  unregisterEditor,
+} from '../../editor/editor-registry'
+import { Editor } from '@tiptap/core'
+import StarterKit from '@tiptap/starter-kit'
+import { BoxBlock, BoxDocument } from '../../editor/extensions/BoxBlock'
+import { BlockMetadata } from '../../editor/extensions/block-metadata'
 import { useAppStore } from '../../store/useAppStore'
 import { createSqliteAdapter, type DatabaseAdapter } from '../../db/sqlite-adapter'
 import { DocumentRepository } from '../../db/repositories/document-repo'
@@ -58,7 +70,7 @@ describe('TiptapEditorView Component Integration', () => {
       />
     )
 
-    expect(screen.getByText('TipTap 核心测试文档')).toBeInTheDocument()
+    expect(screen.queryByText('TipTap 核心测试文档')).not.toBeInTheDocument()
 
     await waitFor(() => {
       expect(screen.getByText(/段落 A 内容/)).toBeInTheDocument()
@@ -1039,5 +1051,721 @@ describe('TiptapEditorView Component Integration', () => {
     expect(titleInput.value).toBe('初始标题你好')
     expect(onTitleChange).toHaveBeenCalledTimes(1)
     expect(onTitleChange).toHaveBeenCalledWith('初始标题你好')
+  })
+
+  it('batch-tags multiple selected boxes via BoxActionMenu drag handle dropdown', async () => {
+    docRepo.createDocument({ id: 'doc_batch_tag', title: '批量打标测试' })
+    const tag = tagRepo.createTag({ id: 'tag_batch', name: '重点' })
+    blockRepo.createBlock({
+      id: 'b_bt_1',
+      document_id: 'doc_batch_tag',
+      type: 'boxBlock',
+      content_json: JSON.stringify({
+        type: 'boxBlock',
+        attrs: { width: 100, collapsed: false },
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: '盒子一' }] }],
+      }),
+      content_text: '盒子一',
+      sort_order: 'a0',
+    })
+    blockRepo.createBlock({
+      id: 'b_bt_2',
+      document_id: 'doc_batch_tag',
+      type: 'boxBlock',
+      content_json: JSON.stringify({
+        type: 'boxBlock',
+        attrs: { width: 100, collapsed: false },
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: '盒子二' }] }],
+      }),
+      content_text: '盒子二',
+      sort_order: 'a1',
+    })
+
+    render(
+      <TiptapEditorView
+        documentId="doc_batch_tag"
+        documentTitle="批量打标测试"
+        docRepo={docRepo}
+        blockRepo={blockRepo}
+        tagRepo={tagRepo}
+      />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('盒子一')).toBeInTheDocument()
+      expect(screen.getByText('盒子二')).toBeInTheDocument()
+    })
+
+    // Show tags so we can see badges appear
+    fireEvent.click(screen.getByTitle('切换正文中显示标签'))
+
+    const handles = document.querySelectorAll('.box-drag-handle')
+    expect(handles.length).toBe(2)
+
+    // Ctrl+Click both drag handles to multi-select
+    fireEvent.click(handles[0], { ctrlKey: true })
+    fireEvent.click(handles[1], { ctrlKey: true })
+
+    await waitFor(() => {
+      expect(screen.getByTestId('toolbar-multi-select-pill')).toHaveTextContent('已选 2 项')
+    })
+
+    // Click drag handle without modifiers -> opens batch menu inside drag handle dropdown
+    fireEvent.pointerDown(handles[0], { button: 0 })
+    fireEvent.click(handles[0])
+
+    const batchTagBtn = await screen.findByTestId('box-menu-batch-tag')
+    fireEvent.click(batchTagBtn)
+
+    const tagOption = await screen.findByTestId(`select-tag-${tag.id}`)
+    fireEvent.click(tagOption)
+
+    await waitFor(() => {
+      expect(screen.getAllByTestId(`tag-badge-${tag.id}`)).toHaveLength(2)
+    })
+  })
+
+  it('overrides Ctrl+S for manual snapshot save and handles Ctrl+Z when focus is outside editor', async () => {
+    docRepo.createDocument({ id: 'doc_shortcuts', title: '快捷键测试' })
+    blockRepo.createBlock({
+      id: 'b_sc_1',
+      document_id: 'doc_shortcuts',
+      type: 'boxBlock',
+      content_json: JSON.stringify({
+        type: 'boxBlock',
+        attrs: { width: 100, collapsed: false },
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: '原始文本' }] }],
+      }),
+      content_text: '原始文本',
+      sort_order: 'a0',
+    })
+
+    const mockCaptureSnapshot = vi.fn().mockResolvedValue(null)
+    const mockSnapshotRepo = {
+      captureSnapshot: mockCaptureSnapshot,
+      captureAutoSnapshotIfDue: vi.fn().mockResolvedValue(null),
+      listSnapshots: vi.fn().mockResolvedValue([]),
+      getSnapshot: vi.fn().mockResolvedValue(null),
+      deleteSnapshot: vi.fn().mockResolvedValue(undefined),
+      buildLiveSnapshotPayload: vi.fn().mockResolvedValue(null),
+      restoreDocumentFromSnapshot: vi.fn().mockResolvedValue(undefined),
+      insertSingleBlockFromSnapshot: vi.fn().mockResolvedValue(undefined),
+    } as any
+
+    render(
+      <TiptapEditorView
+        documentId="doc_shortcuts"
+        documentTitle="快捷键测试"
+        docRepo={docRepo}
+        blockRepo={blockRepo}
+        tagRepo={tagRepo}
+        snapshotRepo={mockSnapshotRepo}
+        isActivePane={true}
+      />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('原始文本')).toBeInTheDocument()
+    })
+
+    // Ctrl+S prevents browser default and triggers manual snapshot capture
+    const saveEvent = new KeyboardEvent('keydown', {
+      key: 's',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    window.dispatchEvent(saveEvent)
+    expect(saveEvent.defaultPrevented).toBe(true)
+    await waitFor(() => {
+      expect(mockCaptureSnapshot).toHaveBeenCalledWith(
+        'doc_shortcuts',
+        expect.objectContaining({ trigger: 'manual' })
+      )
+    })
+
+    // Trigger a box collapse change via button (leaves focus outside contenteditable)
+    const collapseBtn = document.querySelector('.box-collapse-btn') as HTMLElement
+    fireEvent.click(collapseBtn)
+    await waitFor(() => {
+      expect(document.querySelector('[data-type="box-block"]')?.getAttribute('data-collapsed')).toBe('true')
+    })
+
+    // Ctrl+Z dispatched on document.body (outside .tiptap) undoes the collapse
+    const undoEvent = new KeyboardEvent('keydown', {
+      key: 'z',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    document.body.dispatchEvent(undoEvent)
+    expect(undoEvent.defaultPrevented).toBe(true)
+    await waitFor(() => {
+      expect(document.querySelector('[data-type="box-block"]')?.getAttribute('data-collapsed')).toBe('false')
+    })
+  })
+
+  it('keeps multi-select state on box handle mousedown and populates multiItems payload on dragstart', async () => {
+    clearActiveCrossEditorDrag()
+    docRepo.createDocument({ id: 'doc_multi_drag', title: '多选拖拽测试' })
+    for (const [id, text, order] of [
+      ['b_md_1', '拖拽盒1', 'a0'],
+      ['b_md_2', '拖拽盒2', 'a1'],
+      ['b_md_3', '拖拽盒3', 'a2'],
+    ] as const) {
+      blockRepo.createBlock({
+        id,
+        document_id: 'doc_multi_drag',
+        type: 'boxBlock',
+        content_json: JSON.stringify({
+          type: 'boxBlock',
+          attrs: { width: 100, collapsed: false },
+          content: [{ type: 'paragraph', content: [{ type: 'text', text }] }],
+        }),
+        content_text: text,
+        sort_order: order,
+      })
+    }
+
+    render(
+      <TiptapEditorView
+        documentId="doc_multi_drag"
+        documentTitle="多选拖拽测试"
+        docRepo={docRepo}
+        blockRepo={blockRepo}
+        tagRepo={tagRepo}
+      />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('拖拽盒1')).toBeInTheDocument()
+      expect(screen.getByText('拖拽盒2')).toBeInTheDocument()
+      expect(screen.getByText('拖拽盒3')).toBeInTheDocument()
+    })
+
+    const handles = document.querySelectorAll('.box-drag-handle')
+    expect(handles.length).toBe(3)
+
+    // Ctrl+Click first two boxes
+    fireEvent.click(handles[0], { ctrlKey: true })
+    fireEvent.click(handles[1], { ctrlKey: true })
+
+    await waitFor(() => {
+      expect(screen.getByTestId('toolbar-multi-select-pill')).toHaveTextContent('已选 2 项')
+    })
+
+    // Fire mousedown (bubbles unless stopped) + dragstart on Box 1 handle
+    const mousedownEvent = new MouseEvent('mousedown', {
+      button: 0,
+      bubbles: true,
+      cancelable: true,
+    })
+    handles[0].dispatchEvent(mousedownEvent)
+
+    // Multi-select pill MUST remain intact after mousedown
+    expect(screen.getByTestId('toolbar-multi-select-pill')).toHaveTextContent('已选 2 项')
+
+    const store: Record<string, string> = {}
+    const mockDt = {
+      effectAllowed: 'all',
+      setData: (k: string, v: string) => {
+        store[k] = v
+      },
+      getData: (k: string) => store[k] ?? '',
+      setDragImage: () => {},
+    }
+    fireEvent.dragStart(handles[0], { dataTransfer: mockDt })
+
+    const active = getActiveCrossEditorDrag()
+    expect(active).not.toBeNull()
+    expect(active?.multiItems).toHaveLength(2)
+    expect(active?.multiItems?.map((i) => i.sourceBlockId)).toEqual(['b_md_1', 'b_md_2'])
+    clearActiveCrossEditorDrag()
+  })
+
+  it('shows Move / Sync / Copy menu when dropping a box from another document and syncs without removing source', async () => {
+    docRepo.createDocument({ id: 'doc_drop_dst', title: '目标文档' })
+    blockRepo.createBlock({
+      id: 'b_dst_only',
+      document_id: 'doc_drop_dst',
+      type: 'boxBlock',
+      content_json: JSON.stringify({
+        type: 'boxBlock',
+        attrs: { width: 100, collapsed: false },
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: '目标原有内容' }] }],
+      }),
+      content_text: '目标原有内容',
+      sort_order: 'a0',
+    })
+
+    const srcEditor = new Editor({
+      extensions: [
+        BoxDocument,
+        BoxBlock,
+        StarterKit.configure({ document: false }),
+        BlockMetadata.configure({ types: ['boxBlock'] }),
+      ],
+      content: '<div data-type="box-block" data-block-id="b_other_src"><p>来自源文档的盒子</p></div>',
+    })
+    registerEditor('ed_other_src', {
+      editor: srcEditor,
+      documentId: 'doc_other_src',
+      getBlockValuesMap: () => ({}),
+    })
+
+    const origElementFromPoint = document.elementFromPoint
+    document.elementFromPoint = () => null
+    try {
+      render(
+        <TiptapEditorView
+          documentId="doc_drop_dst"
+          documentTitle="目标文档"
+          docRepo={docRepo}
+          blockRepo={blockRepo}
+          tagRepo={tagRepo}
+        />
+      )
+
+      await waitFor(() => {
+        expect(screen.getByText('目标原有内容')).toBeInTheDocument()
+      })
+
+      const tiptapEl = document.querySelector('.tiptap') as HTMLElement
+      expect(tiptapEl).not.toBeNull()
+
+      const payload = {
+        version: 1,
+        sourceEditorId: 'ed_other_src',
+        sourceDocumentId: 'doc_other_src',
+        kind: 'boxBlock' as const,
+        sourcePos: 0,
+        sourceBlockId: 'b_other_src',
+        nodeJSON: srcEditor.state.doc.child(0).toJSON(),
+      }
+      const makeDropEvent = () => {
+        const dropEvent = new Event('drop', { bubbles: true, cancelable: true }) as Event & {
+          clientX: number
+          clientY: number
+          ctrlKey: boolean
+          altKey: boolean
+          dataTransfer: DataTransfer
+        }
+        dropEvent.clientX = 100
+        dropEvent.clientY = 100
+        dropEvent.ctrlKey = false
+        dropEvent.altKey = false
+        dropEvent.dataTransfer = {
+          getData: (type: string) =>
+            type === CROSS_EDITOR_DRAG_MIME ? JSON.stringify(payload) : '',
+        } as DataTransfer
+        return dropEvent
+      }
+
+      tiptapEl.dispatchEvent(makeDropEvent())
+
+      const menu = await screen.findByTestId('cross-doc-box-drop-menu')
+      expect(menu).toBeInTheDocument()
+      expect(screen.getByTestId('drop-action-move')).toBeInTheDocument()
+      expect(screen.getByTestId('drop-action-sync')).toBeInTheDocument()
+      expect(screen.getByTestId('drop-action-copy')).toBeInTheDocument()
+
+      // Escape cancels without modifying source or target
+      fireEvent.keyDown(window, { key: 'Escape' })
+      await waitFor(() => {
+        expect(screen.queryByTestId('cross-doc-box-drop-menu')).not.toBeInTheDocument()
+      })
+      expect(screen.queryByText('来自源文档的盒子')).not.toBeInTheDocument()
+
+      // Drop again and choose Sync
+      tiptapEl.dispatchEvent(makeDropEvent())
+      const syncBtn = await screen.findByTestId('drop-action-sync')
+      fireEvent.click(syncBtn)
+
+      await waitFor(() => {
+        expect(screen.getByText('来自源文档的盒子')).toBeInTheDocument()
+      })
+      // Source box still exists and now has a syncGroupId
+      expect(srcEditor.state.doc.childCount).toBe(1)
+      expect(srcEditor.state.doc.child(0).attrs.syncGroupId).toBeTruthy()
+    } finally {
+      document.elementFromPoint = origElementFromPoint
+      unregisterEditor('ed_other_src')
+      srcEditor.destroy()
+      clearActiveCrossEditorDrag()
+    }
+  })
+
+  it('activates lasso marquee on right-click drag and suppresses contextmenu', async () => {
+    const origElementFromPoint = document.elementFromPoint
+    document.elementFromPoint = () => null
+    const createPointer = (
+      type: 'pointerdown' | 'pointermove' | 'pointerup',
+      props: { button?: number; clientX: number; clientY: number }
+    ) =>
+      new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        button: props.button ?? 0,
+        clientX: props.clientX,
+        clientY: props.clientY,
+      })
+    try {
+      const { container } = render(
+        <TiptapEditorView
+          documentId="doc_1"
+          documentTitle="TipTap 核心测试文档"
+          blockRepo={blockRepo}
+          tagRepo={tagRepo}
+        />
+      )
+
+      await waitFor(() => {
+        expect(screen.getByText(/段落 A 内容/)).toBeInTheDocument()
+      })
+
+      const surface = container.querySelector('[data-date-sorted]') as HTMLElement
+      expect(surface).not.toBeNull()
+
+      fireEvent(surface, createPointer('pointerdown', { button: 2, clientX: 10, clientY: 10 }))
+      fireEvent(window, createPointer('pointermove', { clientX: 80, clientY: 80 }))
+
+      expect(container.querySelector('.lasso-marquee-rect')).not.toBeNull()
+
+      fireEvent(window, createPointer('pointerup', { button: 2, clientX: 80, clientY: 80 }))
+      expect(container.querySelector('.lasso-marquee-rect')).toBeNull()
+
+      const ctxEvent = new MouseEvent('contextmenu', { bubbles: true, cancelable: true })
+      surface.dispatchEvent(ctxEvent)
+      expect(ctxEvent.defaultPrevented).toBe(true)
+    } finally {
+      document.elementFromPoint = origElementFromPoint
+    }
+  })
+
+  it('does not activate lasso or suppress contextmenu on plain right-click (< 5px drag)', async () => {
+    const origElementFromPoint = document.elementFromPoint
+    document.elementFromPoint = () => null
+    const createPointer = (
+      type: 'pointerdown' | 'pointermove' | 'pointerup',
+      props: { button?: number; clientX: number; clientY: number }
+    ) =>
+      new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        button: props.button ?? 0,
+        clientX: props.clientX,
+        clientY: props.clientY,
+      })
+    try {
+      const { container } = render(
+        <TiptapEditorView
+          documentId="doc_1"
+          documentTitle="TipTap 核心测试文档"
+          blockRepo={blockRepo}
+          tagRepo={tagRepo}
+        />
+      )
+
+      await waitFor(() => {
+        expect(screen.getByText(/段落 A 内容/)).toBeInTheDocument()
+      })
+
+      const surface = container.querySelector('[data-date-sorted]') as HTMLElement
+      expect(surface).not.toBeNull()
+
+      fireEvent(surface, createPointer('pointerdown', { button: 2, clientX: 10, clientY: 10 }))
+      fireEvent(window, createPointer('pointermove', { clientX: 12, clientY: 12 }))
+
+      expect(container.querySelector('.lasso-marquee-rect')).toBeNull()
+
+      fireEvent(window, createPointer('pointerup', { button: 2, clientX: 12, clientY: 12 }))
+
+      const ctxEvent = new MouseEvent('contextmenu', { bubbles: true, cancelable: true })
+      surface.dispatchEvent(ctxEvent)
+      expect(ctxEvent.defaultPrevented).toBe(false)
+    } finally {
+      document.elementFromPoint = origElementFromPoint
+    }
+  })
+
+  it('does not start lasso on left-click drag', async () => {
+    const origElementFromPoint = document.elementFromPoint
+    document.elementFromPoint = () => null
+    const createPointer = (
+      type: 'pointerdown' | 'pointermove' | 'pointerup',
+      props: { button?: number; clientX: number; clientY: number }
+    ) =>
+      new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        button: props.button ?? 0,
+        clientX: props.clientX,
+        clientY: props.clientY,
+      })
+    try {
+      const { container } = render(
+        <TiptapEditorView
+          documentId="doc_1"
+          documentTitle="TipTap 核心测试文档"
+          blockRepo={blockRepo}
+          tagRepo={tagRepo}
+        />
+      )
+
+      await waitFor(() => {
+        expect(screen.getByText(/段落 A 内容/)).toBeInTheDocument()
+      })
+
+      const surface = container.querySelector('[data-date-sorted]') as HTMLElement
+      expect(surface).not.toBeNull()
+
+      fireEvent(surface, createPointer('pointerdown', { button: 0, clientX: 10, clientY: 10 }))
+      fireEvent(window, createPointer('pointermove', { clientX: 80, clientY: 80 }))
+
+      expect(container.querySelector('.lasso-marquee-rect')).toBeNull()
+
+      fireEvent(window, createPointer('pointerup', { button: 0, clientX: 80, clientY: 80 }))
+    } finally {
+      document.elementFromPoint = origElementFromPoint
+    }
+  })
+
+  it('hides sync dot and cyan border highlight when the other synced box is deleted', async () => {
+    docRepo.createDocument({ id: 'doc_sync_1', title: '同步源文档' })
+    docRepo.createDocument({ id: 'doc_sync_2', title: '同步目标文档' })
+    blockRepo.createBlock({
+      id: 'b_sync_1',
+      document_id: 'doc_sync_1',
+      sync_group_id: 'sg_live_1',
+      type: 'boxBlock',
+      content_json: JSON.stringify({
+        type: 'boxBlock',
+        attrs: { width: 100, collapsed: false },
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: '同步内容块' }] }],
+      }),
+      content_text: '同步内容块',
+      sort_order: 'a0',
+    })
+    blockRepo.createBlock({
+      id: 'b_sync_2',
+      document_id: 'doc_sync_2',
+      sync_group_id: 'sg_live_1',
+      type: 'boxBlock',
+      content_json: JSON.stringify({
+        type: 'boxBlock',
+        attrs: { width: 100, collapsed: false },
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: '同步内容块' }] }],
+      }),
+      content_text: '同步内容块',
+      sort_order: 'a0',
+    })
+
+    const { container } = render(
+      <TiptapEditorView
+        documentId="doc_sync_1"
+        documentTitle="同步源文档"
+        blockRepo={blockRepo}
+        tagRepo={tagRepo}
+      />
+    )
+
+    const dot = await waitFor(() => {
+      const el = container.querySelector('[data-testid="sync-box-badge-b_sync_1"]')
+      expect(el).not.toBeNull()
+      return el!
+    })
+    const card = dot.closest('.box-card') as HTMLElement
+    expect(card).not.toBeNull()
+    expect(card.className).toContain('border-cyan-500/45')
+
+    blockRepo.trashBlock('b_sync_2')
+    broadcastSyncRefsInvalidated()
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-testid="sync-box-badge-b_sync_1"]')).toBeNull()
+    })
+    expect(card.className).not.toContain('border-cyan-500/45')
+  })
+
+  it('places box collapse button inside .box-left-controls above .box-drag-handle', async () => {
+    const { container } = render(
+      <TiptapEditorView
+        documentId="doc_1"
+        documentTitle="TipTap 核心测试文档"
+        blockRepo={blockRepo}
+        tagRepo={tagRepo}
+      />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText(/段落 A 内容/)).toBeInTheDocument()
+    })
+
+    const leftControls = container.querySelector('.box-left-controls') as HTMLElement
+    const collapseBtn = container.querySelector('.box-collapse-btn') as HTMLElement
+    const dragHandle = container.querySelector('.box-drag-handle') as HTMLElement
+    const card = container.querySelector('.box-card') as HTMLElement
+
+    expect(leftControls).not.toBeNull()
+    expect(collapseBtn).not.toBeNull()
+    expect(dragHandle).not.toBeNull()
+    expect(leftControls.contains(collapseBtn)).toBe(true)
+    expect(card.contains(collapseBtn)).toBe(false)
+    expect(
+      Boolean(collapseBtn.compareDocumentPosition(dragHandle) & Node.DOCUMENT_POSITION_FOLLOWING)
+    ).toBe(true)
+  })
+
+  it('orders BoxActionMenu with convert & insert submenus at top', async () => {
+    render(
+      <TiptapEditorView
+        documentId="doc_1"
+        documentTitle="TipTap 核心测试文档"
+        blockRepo={blockRepo}
+        tagRepo={tagRepo}
+      />
+    )
+
+    const handle = await waitFor(() => {
+      const el = document.querySelector('.box-drag-handle') as HTMLElement | null
+      expect(el).not.toBeNull()
+      return el!
+    })
+
+    fireEvent.pointerDown(handle, { button: 0 })
+    fireEvent.click(handle)
+
+    const convertItem = await screen.findByText('首块转换为')
+    const insertItem = await screen.findByText('新建块')
+    const tagItem = await screen.findByText('添加标签 (Tag)')
+
+    expect(
+      Boolean(convertItem.compareDocumentPosition(insertItem) & Node.DOCUMENT_POSITION_FOLLOWING)
+    ).toBe(true)
+    expect(
+      Boolean(insertItem.compareDocumentPosition(tagItem) & Node.DOCUMENT_POSITION_FOLLOWING)
+    ).toBe(true)
+  })
+
+  it('opens box menu with Ctrl+Shift+/ and block menu with Ctrl+/', async () => {
+    render(
+      <TiptapEditorView
+        documentId="doc_1"
+        documentTitle="TipTap 核心测试文档"
+        blockRepo={blockRepo}
+        tagRepo={tagRepo}
+      />
+    )
+
+    const tiptapEl = await waitFor(() => {
+      expect(screen.getByText(/段落 A 内容/)).toBeInTheDocument()
+      return document.querySelector('.tiptap') as HTMLElement
+    })
+
+    fireEvent.keyDown(tiptapEl, { key: '/', code: 'Slash', ctrlKey: true, shiftKey: true })
+    await waitFor(() => {
+      expect(screen.getByText('盒子宽度')).toBeInTheDocument()
+      expect(screen.getByText('首块转换为')).toBeInTheDocument()
+    })
+
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    await waitFor(() => {
+      expect(screen.queryByText('盒子宽度')).not.toBeInTheDocument()
+    })
+
+    fireEvent.keyDown(tiptapEl, { key: '/', code: 'Slash', ctrlKey: true })
+    await waitFor(() => {
+      expect(screen.getByText('转换为')).toBeInTheDocument()
+      expect(screen.getByText('新建块')).toBeInTheDocument()
+    })
+  })
+
+  it('omits document title from toolbar and hides box borders by default with per-document toggle persistence', async () => {
+    docRepo.createDocument({ id: 'doc_border_2', title: '边框测试文档二' })
+    blockRepo.createBlock({
+      id: 'b_border_2',
+      document_id: 'doc_border_2',
+      type: 'paragraph',
+      content_json: JSON.stringify({ type: 'doc', content: [{ type: 'text', text: '文档二正文' }] }),
+      content_text: '文档二正文',
+      sort_order: 'a0',
+    })
+
+    const onTitleChange = vi.fn()
+    const { container, unmount } = render(
+      <TiptapEditorView
+        documentId="doc_1"
+        documentTitle="TipTap 核心测试文档"
+        onTitleChange={onTitleChange}
+        blockRepo={blockRepo}
+        tagRepo={tagRepo}
+      />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText(/段落 A 内容/)).toBeInTheDocument()
+    })
+
+    // Title appears only in body input, not as a toolbar text node
+    const titleInput = screen.getByTestId('editor-document-title-input') as HTMLInputElement
+    expect(titleInput.value).toBe('TipTap 核心测试文档')
+    expect(screen.queryByText('TipTap 核心测试文档')).not.toBeInTheDocument()
+
+    // Box borders hidden by default without dropping border class
+    const editorContent = container.querySelector('.box-mvp-editor') as HTMLElement
+    const firstCard = container.querySelector('.box-card') as HTMLElement
+    expect(editorContent.getAttribute('data-show-box-borders')).toBe('false')
+    expect(firstCard.className).toContain('border-transparent')
+    expect(firstCard.className).not.toContain('border-border/70')
+
+    // Toggle box borders on for doc_1
+    const borderBtn = screen.getByTitle('切换正文中显示盒子边框')
+    fireEvent.click(borderBtn)
+
+    await waitFor(() => {
+      expect(editorContent.getAttribute('data-show-box-borders')).toBe('true')
+      expect(firstCard.className).toContain('border-border/70')
+      expect(firstCard.className).not.toContain('border-transparent')
+    })
+
+    unmount()
+
+    // Another document stays hidden by default
+    const { container: container2, unmount: unmount2 } = render(
+      <TiptapEditorView
+        documentId="doc_border_2"
+        documentTitle="边框测试文档二"
+        blockRepo={blockRepo}
+        tagRepo={tagRepo}
+      />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText(/文档二正文/)).toBeInTheDocument()
+    })
+    const editorContent2 = container2.querySelector('.box-mvp-editor') as HTMLElement
+    const card2 = container2.querySelector('.box-card') as HTMLElement
+    expect(editorContent2.getAttribute('data-show-box-borders')).toBe('false')
+    expect(card2.className).toContain('border-transparent')
+    unmount2()
+
+    // Remount doc_1: border toggle remains persisted as true
+    const { container: container3 } = render(
+      <TiptapEditorView
+        documentId="doc_1"
+        documentTitle="TipTap 核心测试文档"
+        blockRepo={blockRepo}
+        tagRepo={tagRepo}
+      />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText(/段落 A 内容/)).toBeInTheDocument()
+    })
+    const editorContent3 = container3.querySelector('.box-mvp-editor') as HTMLElement
+    const card3 = container3.querySelector('.box-card') as HTMLElement
+    expect(editorContent3.getAttribute('data-show-box-borders')).toBe('true')
+    expect(card3.className).toContain('border-border/70')
+    expect(screen.getByTitle('切换正文中显示盒子边框').className).toContain('bg-violet-500/20')
   })
 })

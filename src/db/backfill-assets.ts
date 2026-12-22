@@ -1,5 +1,5 @@
 import type { DatabaseAdapter } from './adapter'
-import { DEFAULT_STORAGE_ROOT_ID } from './migrations'
+import { DEFAULT_STORAGE_ROOT_ID } from '../types/domain'
 import { AssetRepository } from './repositories/asset-repo'
 import type { BlockAssetRole } from '../types/domain'
 

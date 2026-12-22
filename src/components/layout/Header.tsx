@@ -6,10 +6,7 @@ import {
   FileText,
   PanelLeft,
   Home,
-  PenTool,
-  Image,
   Database,
-  FlaskConical,
   Trash2,
   Calendar,
   ChevronLeft,
@@ -31,12 +28,9 @@ export const VIEW_META: Record<string, { icon: React.ComponentType<{ className?:
   editor: { icon: FileText, iconClass: 'text-muted-foreground', title: '文档编辑' },
   home: { icon: Home, iconClass: 'text-emerald-500', title: '主页' },
   calendar: { icon: Calendar, iconClass: 'text-yellow-500', title: '日历' },
-  tiptap: { icon: PenTool, iconClass: 'text-violet-500', title: 'TipTap 编辑器' },
-  gallery: { icon: Image, iconClass: 'text-pink-500', title: '相册' },
   tags: { icon: Tag, iconClass: 'text-blue-500', title: '标签管理与关系图谱' },
   search: { icon: Search, iconClass: 'text-purple-500', title: '全局检索与属性查询' },
   database: { icon: Database, iconClass: 'text-cyan-500', title: '数据库' },
-  test: { icon: FlaskConical, iconClass: 'text-orange-500', title: '集成测试与调试' },
   trash: { icon: Trash2, iconClass: 'text-rose-500', title: '回收站' },
 }
 

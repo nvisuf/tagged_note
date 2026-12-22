@@ -16,10 +16,7 @@ import {
   PanelLeft,
   PanelLeftClose,
   Home,
-  PenTool,
-  Image,
   Database,
-  FlaskConical,
   Calendar,
   X,
   GripVertical,
@@ -35,7 +32,7 @@ import {
   Columns2,
   Rows2,
 } from 'lucide-react'
-import { DEFAULT_STORAGE_ROOT_ID } from '../../db/migrations'
+import { DEFAULT_STORAGE_ROOT_ID } from '../../types/domain'
 import {
   cancelCloseSidebarPeek,
   closeSidebarPeekImmediately,
@@ -103,12 +100,9 @@ const NAV_ITEMS: {
 }[] = [
     { id: 'home', label: '主页', testId: 'nav-home', icon: Home, iconClass: 'text-emerald-500' },
     { id: 'calendar', label: '日历', testId: 'nav-calendar', icon: Calendar, iconClass: 'text-yellow-500' },
-    { id: 'tiptap', label: 'TipTap 编辑器', testId: 'nav-tiptap', icon: PenTool, iconClass: 'text-violet-500' },
-    { id: 'gallery', label: '相册', testId: 'nav-gallery', icon: Image, iconClass: 'text-pink-500' },
     { id: 'tags', label: '标签管理', testId: 'nav-tags', icon: Tag, iconClass: 'text-yellow-500' },
     { id: 'search', label: '搜索', testId: 'nav-search', icon: Search, iconClass: 'text-purple-500' },
     { id: 'database', label: '数据库', testId: 'nav-database', icon: Database, iconClass: 'text-cyan-500' },
-    { id: 'test', label: '测试', testId: 'nav-test', icon: FlaskConical, iconClass: 'text-orange-500' },
     { id: 'trash', label: '回收站', testId: 'nav-trash', icon: Trash2, iconClass: 'text-rose-500' },
   ]
 
@@ -154,8 +148,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
     databaseShowMissingOnly,
     editorImageUploadFolderId,
     setEditorImageUploadFolderId,
-    setDatabaseEntityScope,
-    setDatabaseViewMode,
     selectDatabaseFolder,
     setDatabaseShowMissingOnly,
     openTab,
@@ -609,6 +601,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
             setActiveDocumentId(doc.id)
           }
         }}
+        onMouseDown={(e) => {
+          if (e.button === 1) e.preventDefault()
+        }}
         onAuxClick={(e) => {
           if (e.button === 1) {
             e.preventDefault()
@@ -879,6 +874,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
               selectDatabaseFolder(folder.id, folder.root_id ?? null)
             }
           }}
+          onMouseDown={(e) => {
+            if (e.button === 1) e.preventDefault()
+          }}
           onAuxClick={(e) => {
             if (e.button === 1) {
               e.preventDefault()
@@ -1133,9 +1131,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
               size="sm"
               className="h-5 w-5 p-0 hover:bg-accent"
               onClick={() => {
-                setDatabaseEntityScope('documents')
-                setDatabaseViewMode('table')
-                setActiveView('database')
+                openTab(
+                  {
+                    view: 'database',
+                    databaseEntityScope: 'documents',
+                    databaseViewMode: 'table',
+                  },
+                  { replaceActiveTab: true }
+                )
               }}
               title="在数据库表格中管理文档"
               data-testid="sidebar-manage-docs-in-db-btn"
@@ -1280,6 +1283,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   selectDatabaseFolder(null, null)
                 }
               }}
+              onMouseDown={(e) => {
+                if (e.button === 1) e.preventDefault()
+              }}
               onAuxClick={(e) => {
                 if (e.button === 1) {
                   e.preventDefault()
@@ -1319,6 +1325,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 } else {
                   selectDatabaseFolder(null, DEFAULT_STORAGE_ROOT_ID)
                 }
+              }}
+              onMouseDown={(e) => {
+                if (e.button === 1) e.preventDefault()
               }}
               onAuxClick={(e) => {
                 if (e.button === 1) {
@@ -1362,6 +1371,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     setDatabaseShowMissingOnly(true)
                     setActiveView('database')
                   }
+                }}
+                onMouseDown={(e) => {
+                  if (e.button === 1) e.preventDefault()
                 }}
                 onAuxClick={(e) => {
                   if (e.button === 1) {
@@ -1503,6 +1515,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   setActiveView(id)
                 }
               }}
+              onMouseDown={(e) => {
+                if (e.button === 1) e.preventDefault()
+              }}
               onAuxClick={(e) => {
                 if (e.button === 1) {
                   e.preventDefault()
@@ -1531,8 +1546,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   },
                 ])
               }}
-              className={`w-full justify-start gap-1.5 px-2 py-1 h-7 text-xs font-medium ${id === 'tiptap' ? 'col-span-2' : ''
-                } ${activeView === id
+              className={`w-full justify-start gap-1.5 px-2 py-1 h-7 text-xs font-medium ${activeView === id
                   ? 'bg-accent text-accent-foreground font-semibold'
                   : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
                 }`}

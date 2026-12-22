@@ -1,20 +1,27 @@
 import React, { useMemo, useRef, useState } from 'react'
 import { NodeViewContent, NodeViewWrapper, type NodeViewProps } from '@tiptap/react'
-import { ChevronDown, ChevronRight, Plus } from 'lucide-react'
+import { ChevronDown, ChevronRight, FileText, Plus } from 'lucide-react'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { formatBoxTimestampDisplay, type TimestampSource } from '../../utils/box-timestamp'
 import { getBoxSummaryText } from '../extensions/BoxBlock'
+import { applyMultiSelectClick } from '../extensions/MultiSelect'
 import { removeNodeAtPos } from '../box-clipboard'
 import { BoxActionMenu } from './BoxActionMenu'
-import { useBoxEditorContext } from './BoxEditorContext'
+import { useBoxEditorContext, useBlockTagValuesVersion } from './BoxEditorContext'
 import {
   BoxInheritedTagBadges,
   BoxOwnTagBadges,
+  collectBoxChainBlockIds,
   resolveBoxEffectiveTags,
 } from './BoxTagList'
 import { useResizableNodeWidth } from './useResizableNodeWidth'
 import type { EffectiveTagInstance } from '../../services/tag-inheritance'
 
-export const BoxNodeView: React.FC<NodeViewProps> = ({
+const BoxNodeViewImpl: React.FC<NodeViewProps> = ({
   editor,
   node,
   getPos,
@@ -27,18 +34,27 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
   const [menuOpen, setMenuOpen] = useState(false)
 
   const blockId = (node.attrs.blockId as string) || ''
+  const syncGroupId = (node.attrs.syncGroupId as string) || ''
+  const syncRefs = syncGroupId ? ctx.syncGroupRefs?.[syncGroupId] ?? [] : []
+  const isSynced = Boolean(syncGroupId && syncRefs.length > 1)
   const createdAt = node.attrs.createdAt as number | undefined
   const updatedAt = node.attrs.updatedAt as number | undefined
   const customCreatedAt = node.attrs.customCreatedAt as number | null | undefined
   const customCreatedAtHasTime = node.attrs.customCreatedAtHasTime as boolean | undefined
   const timestampSource = node.attrs.timestampSource as TimestampSource | undefined
-  const timestampDisplay = formatBoxTimestampDisplay({
-    createdAt,
-    updatedAt,
-    customCreatedAt,
-    customCreatedAtHasTime,
-    timestampSource,
-  })
+  const timestampDisplay = useMemo(
+    () =>
+      ctx.showTimestamps
+        ? formatBoxTimestampDisplay({
+            createdAt,
+            updatedAt,
+            customCreatedAt,
+            customCreatedAtHasTime,
+            timestampSource,
+          })
+        : null,
+    [ctx.showTimestamps, createdAt, updatedAt, customCreatedAt, customCreatedAtHasTime, timestampSource]
+  )
   const attrWidth =
     typeof node.attrs.width === 'number'
       ? node.attrs.width
@@ -53,8 +69,19 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
 
   const hasMetaBar = ctx.showTags || ctx.showTimestamps || ctx.showUid
 
+  const relevantBlockIds = useMemo(
+    () => (ctx.showTags ? collectBoxChainBlockIds(editor, getPos(), blockId) : []),
+    [ctx.showTags, editor, getPos, blockId, node]
+  )
+  const blockValuesVersion = useBlockTagValuesVersion(
+    ctx.blockValuesStore,
+    relevantBlockIds,
+    ctx.showTags
+  )
+
   const effectiveTags: EffectiveTagInstance[] = useMemo(() => {
     if (!ctx.showTags) return []
+    void blockValuesVersion
     return resolveBoxEffectiveTags({
       editor,
       node,
@@ -62,7 +89,7 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
       blockId,
       ctx,
     })
-  }, [ctx, editor, node, getPos, blockId])
+  }, [ctx, editor, node, getPos, blockId, blockValuesVersion])
 
   const ownOrMergedTags = effectiveTags.filter(
     (item) => item.origin === 'own' || item.origin === 'merged'
@@ -80,6 +107,34 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
     deleteNode()
   }
 
+  const handleShellMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || !(e.ctrlKey || e.metaKey || e.shiftKey)) return
+    const target = e.target as HTMLElement | null
+    if (!target) return
+    if (target.closest('button, a, input, select, textarea, [data-drag-handle], .box-resize-handle')) {
+      return
+    }
+    const shellEl = wrapperRef.current
+    if (!shellEl) return
+    // Ctrl+Alt+Click anywhere inside a nested box toggles sub-box exclusion.
+    // Otherwise only intercept clicks on the outer shell / card border.
+    const isCtrlAlt = (e.ctrlKey || e.metaKey) && e.altKey
+    const isInsideCardContent = Boolean(target.closest('.box-block-content'))
+    if (!isCtrlAlt && isInsideCardContent) {
+      return
+    }
+    const pos = getPos()
+    if (typeof pos === 'number' && pos >= 0) {
+      e.preventDefault()
+      e.stopPropagation()
+      applyMultiSelectClick(editor, pos, {
+        ctrl: e.ctrlKey || e.metaKey,
+        shift: e.shiftKey,
+        alt: e.altKey,
+      })
+    }
+  }
+
   return (
     <NodeViewWrapper
       ref={wrapperRef}
@@ -88,14 +143,31 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
       data-width={String(activeWidth)}
       data-collapsed={collapsed ? 'true' : 'false'}
       data-menu-open={menuOpen ? 'true' : 'false'}
+      onMouseDown={handleShellMouseDown}
       className="box-block-shell relative flex items-stretch p-0.5 min-w-0 w-full box-border"
     >
       {/* 左侧控制区：与方框同属 .box-block-shell，无断层连接，鼠标在模块和手柄间移动不会消失 */}
       <div
         contentEditable={false}
         style={{ userSelect: 'none' }}
-        className="box-left-controls flex items-stretch shrink-0 pr-0.5 select-none"
+        className="box-left-controls flex flex-col items-center shrink-0 pr-0.5 select-none"
       >
+        <button
+          type="button"
+          contentEditable={false}
+          data-collapsed={collapsed ? 'true' : 'false'}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => updateAttributes({ collapsed: !collapsed })}
+          className="box-collapse-btn shrink-0 p-0.5 mt-0.5 mb-0.5 rounded text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
+          title={collapsed ? '展开盒子' : '折叠为一行摘要'}
+          aria-label={collapsed ? '展开盒子' : '折叠为一行摘要'}
+        >
+          {collapsed ? (
+            <ChevronRight className="w-3.5 h-3.5" />
+          ) : (
+            <ChevronDown className="w-3.5 h-3.5" />
+          )}
+        </button>
         <BoxActionMenu
           editor={editor}
           node={node}
@@ -113,26 +185,86 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
       <div
         className={`box-card flex-1 min-w-0 relative rounded-lg border bg-card/60 transition-colors ${isResizing || selected
           ? 'border-primary/70 ring-1 ring-primary/30'
-          : 'border-border/70 hover:border-border'
+          : isSynced
+            ? 'border-cyan-500/45 hover:border-cyan-500/70'
+            : ctx.showBoxBorders
+              ? 'border-border/70 hover:border-border'
+              : 'border-transparent'
           }`}
       >
-        <button
-          type="button"
-          contentEditable={false}
-          data-collapsed={collapsed ? 'true' : 'false'}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => updateAttributes({ collapsed: !collapsed })}
-          className="box-collapse-btn absolute top-1 left-1 z-20 p-0.5 rounded text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
-          title={collapsed ? '展开盒子' : '折叠为一行摘要'}
-          aria-label={collapsed ? '展开盒子' : '折叠为一行摘要'}
-        >
-          {collapsed ? (
-            <ChevronRight className="w-3.5 h-3.5" />
-          ) : (
-            <ChevronDown className="w-3.5 h-3.5" />
-          )}
-        </button>
-
+        {isSynced && (
+          <div
+            contentEditable={false}
+            style={{ userSelect: 'none' }}
+            className="absolute top-0.5 right-0.5 z-20 select-none flex items-center justify-center"
+          >
+            <DropdownMenu
+              modal={false}
+              onOpenChange={(open) => {
+                if (open) ctx.onSyncBoxChanged?.()
+              }}
+            >
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  data-testid={`sync-box-badge-${blockId}`}
+                  onMouseDown={(e) => {
+                    e.preventDefault()
+                    e.stopPropagation()
+                  }}
+                  onClick={(e) => e.stopPropagation()}
+                  className="group p-1 rounded-full cursor-pointer transition-colors hover:bg-cyan-500/15"
+                  title={`同步盒子（${syncRefs.length} 处引用）：点击查看全部引用位置`}
+                  aria-label={`同步盒子（${syncRefs.length} 处引用）：点击查看全部引用位置`}
+                >
+                  <span className="block w-2 h-2 rounded-full bg-cyan-500 ring-2 ring-cyan-500/20 group-hover:scale-125 transition-transform" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                align="end"
+                side="bottom"
+                contentEditable={false}
+                className="w-60 p-2 space-y-1.5 text-xs"
+              >
+                <div className="font-semibold text-foreground px-1">引用此同步盒的文档</div>
+                {syncRefs.length === 0 ? (
+                  <div className="text-[11px] text-muted-foreground px-1 py-1">
+                    仅当前文档引用，粘贴「复制为同步盒」可同步到其他文档
+                  </div>
+                ) : (
+                  <div className="space-y-0.5 max-h-48 overflow-y-auto">
+                    {syncRefs.map((ref) => {
+                      const isCurrent = ref.blockId === blockId
+                      return (
+                        <button
+                          key={`${ref.documentId}:${ref.blockId}`}
+                          type="button"
+                          disabled={isCurrent}
+                          onClick={() => {
+                            if (!isCurrent) ctx.onNavigateToDocument?.(ref.documentId)
+                          }}
+                          className={`w-full flex items-center gap-1.5 px-2 py-1 rounded text-left transition-colors ${
+                            isCurrent
+                              ? 'bg-muted/60 text-muted-foreground cursor-default'
+                              : 'hover:bg-accent text-foreground'
+                          }`}
+                        >
+                          <FileText className="w-3 h-3 text-cyan-500 shrink-0" />
+                          <span className="truncate flex-1">
+                            {ref.documentTitle || ref.documentId}
+                          </span>
+                          {isCurrent && (
+                            <span className="text-[10px] opacity-70 shrink-0">(当前)</span>
+                          )}
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        )}
         {isResizing && (
           <div
             contentEditable={false}
@@ -147,11 +279,11 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
           <div
             contentEditable={false}
             style={{ userSelect: 'none' }}
-            className="select-none flex flex-wrap items-center gap-x-2.5 gap-y-1 pl-6 pr-2.5 pt-1.5 pb-1 border-b border-border/40 text-[11px] text-muted-foreground/80"
+            className="select-none flex flex-wrap items-center gap-x-2.5 gap-y-1 pl-3 pr-2.5 pt-1.5 pb-1 border-b border-border/40 text-[11px] text-muted-foreground/80"
           >
             {(ctx.showTimestamps || ctx.showUid) && (
               <span className="font-mono tracking-tight truncate">
-                {ctx.showTimestamps && (
+                {ctx.showTimestamps && timestampDisplay && (
                   <button
                     type="button"
                     onMouseDown={(e) => {
@@ -215,7 +347,7 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
           <div
             contentEditable={false}
             onClick={() => updateAttributes({ collapsed: false })}
-            className="flex items-center justify-between gap-2 pl-5 pr-2 py-1.5 cursor-pointer hover:bg-accent/40 transition-colors select-none rounded-lg"
+            className="flex items-center justify-between gap-2 pl-3 pr-2 py-1.5 cursor-pointer hover:bg-accent/40 transition-colors select-none rounded-lg"
             title="点击展开盒子"
           >
             <span className="text-sm text-foreground/90 truncate">{summaryText}</span>
@@ -229,7 +361,7 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
 
         {/* 实际内容区域（始终保留在 DOM 中避免 ProseMirror 选区异常） */}
         <NodeViewContent
-          className={`box-block-content pl-3 pr-2 py-1.5 ${collapsed ? 'hidden' : ''}`}
+          className={`box-block-content pl-3 ${isSynced ? 'pr-4' : 'pr-2'} py-1.5 ${collapsed ? 'hidden' : ''}`}
         />
 
         {/* 右侧边缘拖拽调宽手柄 */}
@@ -258,3 +390,11 @@ export const BoxNodeView: React.FC<NodeViewProps> = ({
     </NodeViewWrapper>
   )
 }
+
+export const BoxNodeView = React.memo(
+  BoxNodeViewImpl,
+  (prev, next) =>
+    prev.node === next.node &&
+    prev.selected === next.selected &&
+    prev.editor === next.editor
+)

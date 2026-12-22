@@ -6,7 +6,7 @@ import {
   Image as ImageIcon,
   Music,
 } from 'lucide-react'
-import { DEFAULT_STORAGE_ROOT_ID } from '../../db/migrations'
+import { DEFAULT_STORAGE_ROOT_ID } from '../../types/domain'
 import type {
   DatabaseCardDisplayOptions,
   DatabaseEntityScope,
