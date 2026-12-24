@@ -4,6 +4,7 @@ import {
   ArrowRightLeft,
   Box,
   Code2,
+  Globe,
   Heading,
   Heading1,
   Heading2,
@@ -19,6 +20,7 @@ import {
   Quote,
   Sigma,
   Table,
+  Upload,
 } from 'lucide-react'
 import {
   DropdownMenuItem,
@@ -242,12 +244,21 @@ export const InsertBlockSubmenu: React.FC<{
   editor: Editor
   onInsertNode: (content: Record<string, unknown>) => void
   onInsertImage: () => void
+  onInsertImageFromUrl?: () => void
   onInsertBlockMath?: () => void
   onInsertNestedBox?: () => void
-}> = ({ editor, onInsertNode, onInsertImage, onInsertBlockMath, onInsertNestedBox }) => {
+}> = ({
+  editor,
+  onInsertNode,
+  onInsertImage,
+  onInsertImageFromUrl,
+  onInsertBlockMath,
+  onInsertNestedBox,
+}) => {
   const hasBlockMath = Boolean(editor.schema.nodes.blockMath)
   const hasTable = Boolean(editor.schema.nodes.table)
   const hasHorizontalRule = Boolean(editor.schema.nodes.horizontalRule)
+  const hasMultipleImageSources = Boolean(onInsertImageFromUrl)
 
   return (
     <DropdownMenuSub>
@@ -341,10 +352,31 @@ export const InsertBlockSubmenu: React.FC<{
 
         <DropdownMenuSeparator />
 
-        <DropdownMenuItem onSelect={onInsertImage}>
-          <ImageIcon className="w-3.5 h-3.5 mr-2 text-sky-500" />
-          <span>图片</span>
-        </DropdownMenuItem>
+        {hasMultipleImageSources ? (
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger>
+              <ImageIcon className="w-3.5 h-3.5 mr-2 text-sky-500" />
+              <span>图片</span>
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent className="w-44">
+              <DropdownMenuItem onSelect={onInsertImage}>
+                <Upload className="w-3.5 h-3.5 mr-2 text-muted-foreground" />
+                <span>从本机上传</span>
+              </DropdownMenuItem>
+              {onInsertImageFromUrl && (
+                <DropdownMenuItem onSelect={onInsertImageFromUrl}>
+                  <Globe className="w-3.5 h-3.5 mr-2 text-sky-500" />
+                  <span>从 URL 导入</span>
+                </DropdownMenuItem>
+              )}
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        ) : (
+          <DropdownMenuItem onSelect={onInsertImage}>
+            <ImageIcon className="w-3.5 h-3.5 mr-2 text-sky-500" />
+            <span>图片</span>
+          </DropdownMenuItem>
+        )}
 
         {hasBlockMath && onInsertBlockMath && (
           <DropdownMenuItem onSelect={onInsertBlockMath}>

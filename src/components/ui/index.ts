@@ -44,6 +44,12 @@ export {
   DropdownMenuSubContent,
 } from "./dropdown-menu"
 export {
+  Popover,
+  PopoverTrigger,
+  PopoverContent,
+  PopoverAnchor,
+} from "./popover"
+export {
   ContextMenuProvider,
   useContextMenu,
   type ContextMenuItem,

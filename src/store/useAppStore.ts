@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import type { Document, DocumentSortMode, Folder, Tag } from '../types/domain'
+import { formatCssColor, normalizeColorKey, parseColor } from '../utils/color'
 import {
   activateTabInWorkspace,
   applyDatabaseTabDefaults,
@@ -61,6 +62,7 @@ export const DATABASE_ZOOM_MIN = 80
 export const DATABASE_ZOOM_MAX = 420
 export const DATABASE_ZOOM_DEFAULT = 210
 export const NAV_HISTORY_MAX = 100
+export const RECENT_COLORS_MAX = 10
 
 export interface NavigationEntry {
   activeView: ActiveView
@@ -289,6 +291,7 @@ export interface AppState {
   databaseInspectorWidth: number
   databaseCardDisplayOptions: DatabaseCardDisplayOptions
   copiedAssetTags: CopiedTagEntry[]
+  recentColors: string[]
   editorImageUploadFolderId: string | null
   focusedDatabaseAssetId: string | null
   navHistory: NavigationEntry[]
@@ -346,6 +349,7 @@ export interface AppState {
   setDatabaseInspectorWidth: (width: number) => void
   toggleDatabaseCardDisplayOption: (key: keyof DatabaseCardDisplayOptions) => void
   setCopiedAssetTags: (tags: CopiedTagEntry[]) => void
+  addRecentColor: (color: string) => void
   setEditorImageUploadFolderId: (folderId: string | null) => void
   setFocusedDatabaseAssetId: (assetId: string | null) => void
   setDocuments: (docs: Document[]) => void
@@ -393,6 +397,7 @@ export const useAppStore = create<AppState>()(
       databaseInspectorWidth: INSPECTOR_DEFAULT_WIDTH,
       databaseCardDisplayOptions: { ...DEFAULT_DATABASE_CARD_DISPLAY_OPTIONS },
       copiedAssetTags: [],
+      recentColors: [],
       editorImageUploadFolderId: null,
       focusedDatabaseAssetId: null,
       navHistory: [INITIAL_NAV_ENTRY],
@@ -759,6 +764,16 @@ export const useAppStore = create<AppState>()(
           },
         })),
       setCopiedAssetTags: (copiedAssetTags) => set({ copiedAssetTags }),
+      addRecentColor: (color) =>
+        set((state) => {
+          const parsed = parseColor(color)
+          if (!parsed) return {}
+          const formatted = formatCssColor(parsed)
+          const key = normalizeColorKey(formatted)
+          if (!key) return {}
+          const filtered = state.recentColors.filter((c) => normalizeColorKey(c) !== key)
+          return { recentColors: [formatted, ...filtered].slice(0, RECENT_COLORS_MAX) }
+        }),
       setEditorImageUploadFolderId: (editorImageUploadFolderId) => set({ editorImageUploadFolderId }),
       setFocusedDatabaseAssetId: (focusedDatabaseAssetId) => set({ focusedDatabaseAssetId }),
       setDocuments: (documents) => set({ documents }),
@@ -835,6 +850,7 @@ export const useAppStore = create<AppState>()(
         databaseInspectorOpen: state.databaseInspectorOpen,
         databaseInspectorWidth: state.databaseInspectorWidth,
         databaseCardDisplayOptions: state.databaseCardDisplayOptions,
+        recentColors: state.recentColors,
         editorImageUploadFolderId: state.editorImageUploadFolderId,
         navHistory: state.navHistory,
         navHistoryIndex: state.navHistoryIndex,

@@ -6,7 +6,7 @@ import { BlockRepository } from '../db/repositories/block-repo'
 import { TagRepository } from '../db/repositories/tag-repo'
 import { SnapshotRepository } from '../db/repositories/snapshot-repo'
 import { DocumentSyncService, extractBoxDocSyncPayload } from '../db/document-sync'
-import { saveBoxDocToSqlite } from './box-sqlite-sync'
+import { loadBoxDocFromSqlite, saveBoxDocToSqlite } from './box-sqlite-sync'
 
 function mockEditor(content: any[]): Editor {
   return {
@@ -217,5 +217,51 @@ describe('saveBoxDocToSqlite soft-delete, undo-resurrection, and major-change sn
       // Entire transaction must have rolled back: zero partial blocks persisted!
       expect(blockRepo.getBlocksByDocument(doc.id)).toHaveLength(0)
     })
+  })
+
+  it('persists and reloads boxBlock height and lastHeight via SQLite and document-sync', async () => {
+    const { db, doc, blockRepo, tagRepo } = await setup()
+    const snapRepo = new SnapshotRepository(db)
+    const documentSync = new DocumentSyncService(db, blockRepo, tagRepo, undefined, snapRepo)
+
+    const editorJson = {
+      type: 'doc',
+      content: [
+        {
+          type: 'boxBlock',
+          attrs: {
+            blockId: 'b_win',
+            width: 50,
+            collapsed: false,
+            height: 240,
+            lastHeight: 310,
+            tags: [],
+            tagInstances: [],
+          },
+          content: [{ type: 'paragraph', content: [{ type: 'text', text: '窗口化内容' }] }],
+        },
+      ],
+    }
+
+    const payload = extractBoxDocSyncPayload(doc.id, editorJson)
+    const persistedAttrs = JSON.parse(payload.entries[0].content_json).attrs
+    expect(persistedAttrs.height).toBe(240)
+    expect(persistedAttrs.lastHeight).toBe(310)
+
+    await saveBoxDocToSqlite(
+      doc.id,
+      { getJSON: () => editorJson } as any,
+      blockRepo,
+      tagRepo,
+      undefined,
+      snapRepo,
+      documentSync
+    )
+
+    const reloaded = await loadBoxDocFromSqlite(doc.id, blockRepo, tagRepo)
+    const reloadedBox = reloaded.content[0]
+    expect(reloadedBox.attrs.height).toBe(240)
+    expect(reloadedBox.attrs.lastHeight).toBe(310)
+    expect(reloadedBox.attrs.width).toBe(50)
   })
 })

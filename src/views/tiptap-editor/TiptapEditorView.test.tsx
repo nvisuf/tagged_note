@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { render, screen, waitFor, fireEvent } from '@testing-library/react'
+import { render, screen, waitFor, fireEvent, act } from '@testing-library/react'
 import { TiptapEditorView } from './TiptapEditorView'
 import {
   broadcastSyncRefsInvalidated,
@@ -1527,6 +1527,152 @@ describe('TiptapEditorView Component Integration', () => {
       fireEvent(window, createPointer('pointerup', { button: 0, clientX: 80, clientY: 80 }))
     } finally {
       document.elementFromPoint = origElementFromPoint
+    }
+  })
+
+  it('auto-scrolls scrollable ancestor on right-click lasso drag near bottom and top edges, syncs on scroll, and stops on pointerup', async () => {
+    const origElementFromPoint = document.elementFromPoint
+    const origRaf = window.requestAnimationFrame
+    const origCancelRaf = window.cancelAnimationFrame
+    document.elementFromPoint = () => null
+
+    const rafCallbacks = new Map<number, FrameRequestCallback>()
+    let nextRafId = 1
+    window.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      const id = nextRafId++
+      rafCallbacks.set(id, cb)
+      return id
+    }
+    window.cancelAnimationFrame = (id: number) => {
+      rafCallbacks.delete(id)
+    }
+    const flushRaf = (times = 1) => {
+      act(() => {
+        for (let i = 0; i < times; i++) {
+          const pending = Array.from(rafCallbacks.values())
+          rafCallbacks.clear()
+          for (const cb of pending) cb(performance.now())
+        }
+      })
+    }
+
+    const createPointer = (
+      type: 'pointerdown' | 'pointermove' | 'pointerup',
+      props: { button?: number; clientX: number; clientY: number }
+    ) =>
+      new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        button: props.button ?? 0,
+        clientX: props.clientX,
+        clientY: props.clientY,
+      })
+
+    try {
+      const { container } = render(
+        <div data-testid="scroll-container" style={{ overflowY: 'auto' }}>
+          <TiptapEditorView
+            documentId="doc_1"
+            documentTitle="TipTap 核心测试文档"
+            blockRepo={blockRepo}
+            tagRepo={tagRepo}
+          />
+        </div>
+      )
+
+      await waitFor(() => {
+        expect(screen.getByText(/段落 A 内容/)).toBeInTheDocument()
+      })
+
+      const scroller = container.querySelector('[data-testid="scroll-container"]') as HTMLElement
+      const surface = container.querySelector('[data-date-sorted]') as HTMLElement
+      expect(scroller).not.toBeNull()
+      expect(surface).not.toBeNull()
+
+      let scrollTopVal = 0
+      Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 1200 })
+      Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 400 })
+      Object.defineProperty(scroller, 'scrollTop', {
+        configurable: true,
+        get: () => scrollTopVal,
+        set: (v: number) => {
+          scrollTopVal = v
+        },
+      })
+      scroller.getBoundingClientRect = () =>
+        ({
+          left: 0,
+          top: 0,
+          right: 800,
+          bottom: 400,
+          width: 800,
+          height: 400,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        }) as DOMRect
+      surface.getBoundingClientRect = () =>
+        ({
+          left: 0,
+          top: -scrollTopVal,
+          right: 800,
+          bottom: 1200 - scrollTopVal,
+          width: 800,
+          height: 1200,
+          x: 0,
+          y: -scrollTopVal,
+          toJSON: () => ({}),
+        }) as DOMRect
+
+      // 1. Plain right-click (< 5px drag) near bottom edge does NOT auto-scroll
+      fireEvent(surface, createPointer('pointerdown', { button: 2, clientX: 50, clientY: 385 }))
+      fireEvent(window, createPointer('pointermove', { clientX: 51, clientY: 386 }))
+      expect(rafCallbacks.size).toBe(0)
+      flushRaf(2)
+      expect(scrollTopVal).toBe(0)
+      fireEvent(window, createPointer('pointerup', { button: 2, clientX: 51, clientY: 386 }))
+
+      // 2. Active right-click lasso drag to bottom edge auto-scrolls downward and grows marquee height
+      fireEvent(surface, createPointer('pointerdown', { button: 2, clientX: 50, clientY: 100 }))
+      fireEvent(window, createPointer('pointermove', { clientX: 120, clientY: 390 }))
+
+      const marqueeBefore = container.querySelector('.lasso-marquee-rect') as HTMLElement
+      expect(marqueeBefore).not.toBeNull()
+      expect(parseFloat(marqueeBefore.style.top)).toBe(100)
+      expect(parseFloat(marqueeBefore.style.height)).toBe(290)
+      expect(rafCallbacks.size).toBeGreaterThan(0)
+
+      flushRaf(2)
+      expect(scrollTopVal).toBeGreaterThan(0)
+      const scrolledDownTop = scrollTopVal
+      const marqueeAfterDown = container.querySelector('.lasso-marquee-rect') as HTMLElement
+      expect(parseFloat(marqueeAfterDown.style.top)).toBe(100)
+      expect(parseFloat(marqueeAfterDown.style.height)).toBe(290 + scrolledDownTop)
+
+      // 3. Manual scroll during active lasso updates marquee immediately
+      scrollTopVal += 50
+      fireEvent.scroll(scroller)
+      const marqueeAfterManualScroll = container.querySelector('.lasso-marquee-rect') as HTMLElement
+      expect(parseFloat(marqueeAfterManualScroll.style.top)).toBe(100)
+      expect(parseFloat(marqueeAfterManualScroll.style.height)).toBe(290 + scrolledDownTop + 50)
+
+      // 4. Dragging to top edge when scrollTop > 0 auto-scrolls upward
+      const beforeUpScroll = scrollTopVal
+      fireEvent(window, createPointer('pointermove', { clientX: 120, clientY: 10 }))
+      flushRaf(2)
+      expect(scrollTopVal).toBeLessThan(beforeUpScroll)
+
+      // 5. Releasing right-click cancels auto-scroll RAF and hides marquee
+      const afterUpScroll = scrollTopVal
+      fireEvent(window, createPointer('pointerup', { button: 2, clientX: 120, clientY: 10 }))
+      expect(container.querySelector('.lasso-marquee-rect')).toBeNull()
+      expect(rafCallbacks.size).toBe(0)
+      flushRaf(2)
+      expect(scrollTopVal).toBe(afterUpScroll)
+    } finally {
+      document.elementFromPoint = origElementFromPoint
+      window.requestAnimationFrame = origRaf
+      window.cancelAnimationFrame = origCancelRaf
     }
   })
 

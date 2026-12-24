@@ -43,11 +43,12 @@ export function ingestUploadedImageAsset(params: {
   ext: string
   mimeType: string
   originalName?: string
+  sourceUrl?: string | null
   targetFolderId?: string | null
   dataDir: string
   ctx: Pick<NodeDbContext, 'assetRepo' | 'folderRepo' | 'storageRootRepo' | 'fileSync'>
 }): IngestUploadedImageResult {
-  const { buffer, ext, mimeType, originalName, targetFolderId, dataDir, ctx } = params
+  const { buffer, ext, mimeType, originalName, sourceUrl, targetFolderId, dataDir, ctx } = params
   const sizeBytes = buffer.byteLength
   const sha256 = crypto.createHash('sha256').update(buffer).digest('hex')
   const quickHash = computeQuickHashFromBuffer(buffer)
@@ -98,6 +99,10 @@ export function ingestUploadedImageAsset(params: {
       matchedAsset = ctx.assetRepo.updateAsset(candidate.id, { sha256 }) ?? candidate
     }
 
+    if (sourceUrl && !matchedAsset.source_url) {
+      matchedAsset = ctx.assetRepo.updateAsset(matchedAsset.id, { source_url: sourceUrl }) ?? matchedAsset
+    }
+
     return {
       asset: matchedAsset,
       matchedExisting: true,
@@ -120,6 +125,7 @@ export function ingestUploadedImageAsset(params: {
           mimeType,
           sha256,
           quickHash,
+          sourceUrl: sourceUrl ?? null,
         })
         return {
           asset: createdAsset,
@@ -166,16 +172,18 @@ export function ingestUploadedImageAsset(params: {
     asset_kind: 'image',
     size_bytes: sizeBytes,
     preview_status: 'ready',
+    source_url: sourceUrl ?? null,
     meta_json: dims ? JSON.stringify(dims) : '{}',
   })
 
   let finalAsset = upserted
   if (!created) {
-    const patch: Partial<Pick<Asset, 'quick_hash' | 'sha256' | 'size_bytes' | 'meta_json' | 'missing_at'>> = {}
+    const patch: Partial<Pick<Asset, 'quick_hash' | 'sha256' | 'size_bytes' | 'meta_json' | 'missing_at' | 'source_url'>> = {}
     if (!upserted.quick_hash) patch.quick_hash = quickHash
     if (!upserted.sha256) patch.sha256 = sha256
     if (!upserted.size_bytes) patch.size_bytes = sizeBytes
     if (upserted.missing_at) patch.missing_at = null
+    if (sourceUrl && !upserted.source_url) patch.source_url = sourceUrl
     if (dims && (!upserted.meta_json || upserted.meta_json === '{}')) {
       patch.meta_json = JSON.stringify(dims)
     }

@@ -9,6 +9,9 @@ import {
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuShortcut,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import {
@@ -18,6 +21,7 @@ import {
   ChevronRight,
   Copy,
   Link2,
+  PaintBucket,
   Scissors,
   Tag as TagIcon,
   Trash2,
@@ -45,6 +49,7 @@ import {
   applyMultiSelectClick,
   batchRemoveSelectedNodes,
   batchSetBoxesCollapsed,
+  batchSetNodesBackgroundColor,
   batchWrapSelectedInBox,
   clearMultiSelect,
   getMultiSelectState,
@@ -53,6 +58,7 @@ import {
   isPosCoveredByMultiSelect,
 } from '../extensions/MultiSelect'
 import { useBoxEditorContext, useBlockTagValuesVersion } from './BoxEditorContext'
+import { ColorPickerPanel } from './ColorPickerPanel'
 import {
   BoxInheritedTagBadges,
   BoxOwnTagBadges,
@@ -68,6 +74,7 @@ import {
   type OpenBoxMenuDetail,
 } from './menu-shared'
 import { uploadImageFile } from '../../services/asset-storage'
+import { useAppStore } from '../../store/useAppStore'
 import { formatBoxTimestampDisplay, type TimestampSource } from '../../utils/box-timestamp'
 import type { EffectiveTagInstance } from '../../services/tag-inheritance'
 
@@ -281,6 +288,33 @@ const BoxActionMenuDropdown: React.FC<BoxActionMenuDropdownProps> = ({
               <span>批量展开</span>
             </DropdownMenuItem>
 
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>
+                <PaintBucket className="w-3.5 h-3.5 mr-2 text-muted-foreground" />
+                <span>批量盒子背景色</span>
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="p-2.5 w-auto">
+                <ColorPickerPanel
+                  title="批量盒子背景"
+                  presetVariant="surface"
+                  value={null}
+                  onChange={(color) => {
+                    batchSetNodesBackgroundColor(
+                      editor,
+                      getSelectedBoxPositions(editor.state.doc, ms),
+                      color,
+                      'boxBlock'
+                    )
+                  }}
+                  onCommit={(_c, meta) => {
+                    if (meta?.source === 'swatch' || meta?.source === 'clear') {
+                      handleOpenChange(false)
+                    }
+                  }}
+                />
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+
             <DropdownMenuSeparator />
 
             <DropdownMenuItem
@@ -403,6 +437,19 @@ const BoxActionMenuDropdown: React.FC<BoxActionMenuDropdownProps> = ({
               editor={editor}
               onInsertNode={insertNodeAtBoxEnd}
               onInsertImage={() => fileInputRef.current?.click()}
+              onInsertImageFromUrl={
+                ctx.onOpenImageDialog
+                  ? () => {
+                      const p = getPos()
+                      if (typeof p !== 'number' || p < 0) return
+                      ctx.onOpenImageDialog?.({
+                        kind: 'url',
+                        mode: 'insert',
+                        targetPos: p + node.nodeSize - 1,
+                      })
+                    }
+                  : undefined
+              }
               onInsertBlockMath={handleInsertBlockMath}
               onInsertNestedBox={() =>
                 insertNodeAtBoxEnd({
@@ -457,6 +504,39 @@ const BoxActionMenuDropdown: React.FC<BoxActionMenuDropdownProps> = ({
               )}
               <span>{collapsed ? '展开盒子' : '折叠为一行摘要'}</span>
             </DropdownMenuItem>
+
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>
+                <PaintBucket className="w-3.5 h-3.5 mr-2 text-muted-foreground" />
+                <span className="flex-1">盒子背景色</span>
+                {node.attrs.backgroundColor && (
+                  <span className="color-checkerboard relative w-3.5 h-3.5 rounded-sm border border-border overflow-hidden mr-1 shrink-0">
+                    <span
+                      className="absolute inset-0"
+                      style={{ backgroundColor: String(node.attrs.backgroundColor) }}
+                    />
+                  </span>
+                )}
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="p-2.5 w-auto">
+                <ColorPickerPanel
+                  title="盒子背景色"
+                  presetVariant="surface"
+                  value={(node.attrs.backgroundColor as string) || null}
+                  onChange={(color) => {
+                    const p = getPos()
+                    if (typeof p === 'number' && p >= 0) {
+                      editor.commands.setNodeBackgroundColorAtPos(p, color)
+                    }
+                  }}
+                  onCommit={(_c, meta) => {
+                    if (meta?.source === 'swatch' || meta?.source === 'clear') {
+                      handleOpenChange(false)
+                    }
+                  }}
+                />
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
 
             <DropdownMenuSeparator />
 
@@ -708,7 +788,11 @@ const BoxActionMenuImpl: React.FC<BoxActionMenuProps> = (props) => {
     const file = e.target.files?.[0]
     e.target.value = ''
     if (!file) return
-    const { src, mediaId } = await uploadImageFile(file, file.name)
+    const targetFolderId = useAppStore.getState().editorImageUploadFolderId
+    const { src, mediaId, matched } = await uploadImageFile(file, file.name, { targetFolderId })
+    if (matched) {
+      ctx.onNotifyHint?.('已识别素材库原图（直接引用，未重复拷贝）')
+    }
     if (src) {
       const pos = getPos()
       if (typeof pos === 'number' && pos >= 0) {

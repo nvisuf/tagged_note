@@ -13,14 +13,18 @@ import {
 import { Button } from '../ui/button'
 import type { TagRepository } from '../../db/repositories/tag-repo'
 import type { MaybeAsyncRepo } from '../../db/rpc-client'
-import type { EffectiveTagProperty } from '../../services/tag-schema-cache'
 import {
   formatSpatialSourceLabel,
   resolveEffectiveTags,
   type EffectiveTagInstance,
 } from '../../services/tag-inheritance'
-import type { EntityTagInstance, EntityTagValue, Tag, TagPreset } from '../../types/domain'
-import { generateTagInstanceId } from '../../utils/tag-instance'
+import type { EntityTagInstance, EntityTagValue, Tag, TagPreset, TagProperty } from '../../types/domain'
+import { generateTagInstanceId, areTagPropertiesEqual } from '../../utils/tag-instance'
+
+type TagPropertyWithSource = TagProperty & {
+  inheritedFromTagId?: string | null
+  inheritedFromTagName?: string
+}
 
 interface EntityTagBarProps {
   entityType: 'document' | 'folder' | 'asset'
@@ -29,8 +33,11 @@ interface EntityTagBarProps {
   tagRepo: MaybeAsyncRepo<TagRepository>
   allTags: Tag[]
   presets: TagPreset[]
-  tagPropertiesMap: Record<string, EffectiveTagProperty[]>
+  tagPropertiesMap: Record<string, TagPropertyWithSource[]>
   parentEffectiveTags?: EffectiveTagInstance[]
+  extraInheritedTags?: EffectiveTagInstance[]
+  allowOverrideInherited?: boolean
+  externalVersion?: number
   showInherited?: boolean
   onChanged?: () => void
   onNavigateToTag?: (tagId: string) => void
@@ -54,6 +61,9 @@ export const EntityTagBar: React.FC<EntityTagBarProps> = ({
   presets,
   tagPropertiesMap,
   parentEffectiveTags = [],
+  extraInheritedTags = [],
+  allowOverrideInherited = true,
+  externalVersion = 0,
   showInherited = true,
   onChanged,
   onNavigateToTag,
@@ -88,7 +98,7 @@ export const EntityTagBar: React.FC<EntityTagBarProps> = ({
     return () => {
       cancelled = true
     }
-  }, [tagRepo, entityType, entityId, localVersion])
+  }, [tagRepo, entityType, entityId, localVersion, externalVersion])
 
   const effectiveTags = useMemo(
     () =>
@@ -104,6 +114,20 @@ export const EntityTagBar: React.FC<EntityTagBarProps> = ({
 
   const ownOrMerged = effectiveTags.filter((t) => t.origin === 'own' || t.origin === 'merged')
   const inheritedOnly = showInherited ? effectiveTags.filter((t) => t.origin === 'inherited') : []
+  const dedupedExtraInherited = useMemo(() => {
+    if (!showInherited || extraInheritedTags.length === 0) return []
+    return extraInheritedTags.filter((extra) => {
+      const props = tagPropertiesMap[extra.tagId] || []
+      const duplicated = effectiveTags.some(
+        (existing) =>
+          existing.tagId === extra.tagId &&
+          (existing.instanceId === extra.instanceId ||
+            ((existing.presetId ?? '') === (extra.presetId ?? '') &&
+              areTagPropertiesEqual(existing.values, extra.values, props)))
+      )
+      return !duplicated
+    })
+  }, [showInherited, extraInheritedTags, effectiveTags, tagPropertiesMap])
 
   const bump = () => {
     setLocalVersion((v) => v + 1)
@@ -295,14 +319,47 @@ export const EntityTagBar: React.FC<EntityTagBarProps> = ({
             allTags={allTags}
             inherited
             inheritedSourceLabel={formatSpatialSourceLabel(item.inheritedFrom ?? item.source)}
-            onOverride={item.instanceId !== '' ? () => handleOverrideInherited(item) : undefined}
+            onOverride={
+              allowOverrideInherited && item.instanceId !== ''
+                ? () => handleOverrideInherited(item)
+                : undefined
+            }
+          />
+        )
+      })}
+
+      {dedupedExtraInherited.map((item) => {
+        const tagDef: Tag = tagDefinitions[item.tagId] || {
+          id: item.tagId,
+          name: item.tagId,
+          color: '#8b5cf6',
+          created_at: 0,
+          updated_at: 0,
+        }
+        return (
+          <TagBadge
+            key={`extra-inherited-${item.source.entityType}-${item.source.entityId}-${item.tagId}::${item.instanceId}`}
+            tag={tagDef}
+            presetId={item.presetId}
+            properties={tagPropertiesMap[item.tagId] || []}
+            values={item.values}
+            presets={presets}
+            allTags={allTags}
+            onNavigateToTag={onNavigateToTag}
+            inherited
+            inheritedSourceLabel={formatSpatialSourceLabel(item.inheritedFrom ?? item.source)}
           />
         )
       })}
 
       <button
         type="button"
+        onMouseDown={(e) => {
+          e.preventDefault()
+          e.stopPropagation()
+        }}
         onClick={(e) => {
+          e.stopPropagation()
           const rect = e.currentTarget.getBoundingClientRect()
           setPickerAnchor({ x: rect.left, y: rect.bottom + 4 })
         }}

@@ -384,6 +384,7 @@ export default function App() {
           if (!repos) return
           setTags(await repos.tagRepo.listTags())
         }}
+        onEntityTagsChanged={() => setEntityTagVersion((v) => v + 1)}
         onDocumentRestored={async (docId) => {
           if (!repos) return
           const updatedDocs = await repos.docRepo.listDocuments()

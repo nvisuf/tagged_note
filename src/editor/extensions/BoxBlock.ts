@@ -34,6 +34,55 @@ export const SNAP_WIDTHS = [25, 33, 50, 66, 75, 100] as const
 const SNAP_THRESHOLD = 2.5
 const MIN_BOX_WIDTH = 20
 const MAX_BOX_WIDTH = 100
+export const MIN_BOX_HEIGHT = 80
+export const DEFAULT_BOX_HEIGHT = 300
+
+/**
+ * Normalize a persisted or attribute box height in px.
+ * Returns null for unset/invalid/non-positive values (meaning auto-expanding).
+ */
+export function normalizeBoxHeight(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === '') return null
+  const parsed = typeof raw === 'number' ? raw : Number(raw)
+  if (!Number.isFinite(parsed) || parsed <= 0) return null
+  return Math.max(MIN_BOX_HEIGHT, Math.round(parsed))
+}
+
+/**
+ * Clamp a dragged box height between minHeight and naturalMaxHeight.
+ * Within 2px of naturalMaxHeight snaps to unconstrained max (isAtMax: true).
+ */
+export function clampBoxHeightDrag(
+  rawHeight: number,
+  naturalMaxHeight: number,
+  minHeight = MIN_BOX_HEIGHT
+): { height: number; isAtMax: boolean } {
+  const effectiveMax = Math.max(1, Math.round(naturalMaxHeight))
+  const effectiveMin = Math.min(minHeight, effectiveMax)
+  if (!Number.isFinite(rawHeight)) {
+    return { height: effectiveMax, isAtMax: true }
+  }
+  const clamped = Math.min(effectiveMax, Math.max(effectiveMin, Math.round(rawHeight)))
+  const isAtMax = clamped >= effectiveMax - 2
+  return {
+    height: isAtMax ? effectiveMax : clamped,
+    isAtMax,
+  }
+}
+
+/**
+ * Toggle box height on double-click of the bottom resize handle.
+ */
+export function resolveBoxHeightDoubleClick(
+  attrHeight: number | null,
+  attrLastHeight: number | null
+): { height: number | null; lastHeight: number | null } {
+  if (attrHeight != null) {
+    return { height: null, lastHeight: attrHeight }
+  }
+  const target = attrLastHeight ?? DEFAULT_BOX_HEIGHT
+  return { height: target, lastHeight: target }
+}
 
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
@@ -45,6 +94,8 @@ declare module '@tiptap/core' {
       wrapBlockAtPosInNestedBox: (pos: number) => ReturnType
       mergeNextBoxForward: () => ReturnType
       mergePrevBoxBackward: () => ReturnType
+      handleImageBackspace: () => ReturnType
+      handleImageDelete: () => ReturnType
     }
   }
 }
@@ -173,6 +224,51 @@ function commitMergedBox(
   tr.setMeta('skipAutoDateDivider', true)
 }
 
+function isGapCursorBlockNode(node: ProseMirrorNode | null | undefined): boolean {
+  if (!node) return false
+  return node.type.name === 'image' || (node.isAtom && !node.isTextblock)
+}
+
+function deleteBlockImageAtPos(
+  state: Editor['state'],
+  tr: Transaction,
+  imgPos: number,
+  imgNode: ProseMirrorNode
+): void {
+  const $imgPos = state.doc.resolve(imgPos)
+  const parent = $imgPos.parent
+  const childIndex = $imgPos.index($imgPos.depth)
+  const paragraphType = state.schema.nodes.paragraph
+
+  if (
+    parent.childCount === 1 &&
+    paragraphType &&
+    parent.type.contentMatch.matchType(paragraphType)
+  ) {
+    tr.replaceWith(imgPos, imgPos + imgNode.nodeSize, paragraphType.create())
+    tr.setSelection(TextSelection.create(tr.doc, imgPos + 1))
+    return
+  }
+
+  tr.delete(imgPos, imgPos + imgNode.nodeSize)
+  const clampedPos = Math.min(imgPos, tr.doc.content.size)
+  if (childIndex > 0) {
+    const prevSibling = parent.child(childIndex - 1)
+    if (isGapCursorBlockNode(prevSibling)) {
+      tr.setSelection(new GapCursor(tr.doc.resolve(clampedPos)))
+    } else {
+      tr.setSelection(TextSelection.near(tr.doc.resolve(clampedPos), -1))
+    }
+  } else {
+    const nextSibling = tr.doc.nodeAt(clampedPos)
+    if (isGapCursorBlockNode(nextSibling)) {
+      tr.setSelection(new GapCursor(tr.doc.resolve(clampedPos)))
+    } else {
+      tr.setSelection(TextSelection.near(tr.doc.resolve(clampedPos), 1))
+    }
+  }
+}
+
 export const BoxDocument = Document.extend({
   content: 'boxBlock+',
 })
@@ -207,6 +303,30 @@ export const BoxBlock = Node.create({
         renderHTML: (attributes) => {
           if (!attributes.collapsed) return {}
           return { 'data-collapsed': 'true' }
+        },
+      },
+      backgroundColor: {
+        default: null,
+        parseHTML: (element) => element.getAttribute('data-bg-color') || null,
+        renderHTML: (attributes) => {
+          if (!attributes.backgroundColor) return {}
+          return { 'data-bg-color': String(attributes.backgroundColor) }
+        },
+      },
+      height: {
+        default: null,
+        parseHTML: (element) => normalizeBoxHeight(element.getAttribute('data-height')),
+        renderHTML: (attributes) => {
+          if (attributes.height == null) return {}
+          return { 'data-height': String(attributes.height) }
+        },
+      },
+      lastHeight: {
+        default: null,
+        parseHTML: (element) => normalizeBoxHeight(element.getAttribute('data-last-height')),
+        renderHTML: (attributes) => {
+          if (attributes.lastHeight == null) return {}
+          return { 'data-last-height': String(attributes.lastHeight) }
         },
       },
     }
@@ -330,6 +450,9 @@ export const BoxBlock = Node.create({
                 tags: [],
                 tagInstances: [],
                 collapsed: false,
+                backgroundColor: null,
+                height: null,
+                lastHeight: null,
                 width: boxNode.attrs.width ?? 100,
               },
               tailChildren
@@ -783,6 +906,275 @@ export const BoxBlock = Node.create({
           }
           return true
         },
+
+      handleImageBackspace:
+        () =>
+        ({ state, tr, dispatch }) => {
+          const { selection } = state
+
+          // Case 1: NodeSelection on block image -> delete it
+          if (selection instanceof NodeSelection && selection.node.type.name === 'image') {
+            if (dispatch) {
+              deleteBlockImageAtPos(state, tr, selection.from, selection.node)
+              dispatch(tr.scrollIntoView())
+            }
+            return true
+          }
+
+          // Case 2: GapCursor right AFTER image -> delete that image (check before nodeAfter for [img1, img2])
+          if (selection instanceof GapCursor && selection.$from.nodeBefore?.type.name === 'image') {
+            const imgNode = selection.$from.nodeBefore
+            const imgPos = selection.$from.pos - imgNode.nodeSize
+            if (dispatch) {
+              deleteBlockImageAtPos(state, tr, imgPos, imgNode)
+              dispatch(tr.scrollIntoView())
+            }
+            return true
+          }
+
+          // Case 3: GapCursor right BEFORE image -> move back, delete preceding empty paragraph/HR, or unwrap/merge box
+          if (selection instanceof GapCursor && selection.$from.nodeAfter?.type.name === 'image') {
+            const { $from } = selection
+            const depth = $from.depth
+            const parentNode = $from.parent
+            const childIndex = $from.index(depth)
+
+            if (childIndex > 0) {
+              const prevSibling = parentNode.child(childIndex - 1)
+              const prevPos = $from.pos - prevSibling.nodeSize
+
+              if (prevSibling.type.name === 'paragraph' && prevSibling.content.size === 0) {
+                if (dispatch) {
+                  tr.delete(prevPos, $from.pos)
+                  tr.setSelection(new GapCursor(tr.doc.resolve(prevPos)))
+                  dispatch(tr.scrollIntoView())
+                }
+                return true
+              }
+
+              if (prevSibling.type.name === 'horizontalRule') {
+                if (dispatch) {
+                  tr.delete(prevPos, $from.pos)
+                  tr.setSelection(new GapCursor(tr.doc.resolve(prevPos)))
+                  dispatch(tr.scrollIntoView())
+                }
+                return true
+              }
+
+              if (prevSibling.isAtom && !prevSibling.isTextblock) {
+                if (dispatch) {
+                  tr.setSelection(NodeSelection.create(tr.doc, prevPos))
+                  dispatch(tr.scrollIntoView())
+                }
+                return true
+              }
+
+              if (dispatch) {
+                if (
+                  prevSibling.type.name === 'boxBlock' &&
+                  prevSibling.lastChild?.type.name === 'image'
+                ) {
+                  tr.setSelection(new GapCursor(tr.doc.resolve($from.pos - 1)))
+                } else {
+                  const candidate = TextSelection.near(tr.doc.resolve($from.pos - 1), -1)
+                  if (candidate.from >= prevPos && candidate.from < $from.pos) {
+                    tr.setSelection(candidate)
+                  } else {
+                    tr.setSelection(new GapCursor(tr.doc.resolve($from.pos - 1)))
+                  }
+                }
+                dispatch(tr.scrollIntoView())
+              }
+              return true
+            }
+
+            if (parentNode.type.name === 'boxBlock' && depth >= 1) {
+              const boxType = state.schema.nodes.boxBlock
+              if (!boxType) return false
+
+              const outerNode = $from.node(depth - 1)
+              const indexInOuter = $from.index(depth - 1)
+              const curBox = parentNode
+              const curBoxPos = $from.before(depth)
+              const curBoxEnd = $from.after(depth)
+
+              if (indexInOuter === 0) {
+                if (outerNode.type.name === 'boxBlock') {
+                  const outerPos = $from.before(depth - 1)
+                  const outerEnd = $from.after(depth - 1)
+                  const mergedChildren: ProseMirrorNode[] = []
+                  for (let i = 0; i < curBox.childCount; i++) mergedChildren.push(curBox.child(i))
+                  for (let i = 1; i < outerNode.childCount; i++) mergedChildren.push(outerNode.child(i))
+                  const mergedParentBox = boxType.create(
+                    {
+                      ...outerNode.attrs,
+                      ...mergeBoxTagAttrs(outerNode, curBox),
+                      updatedAt: Date.now(),
+                    },
+                    mergedChildren
+                  )
+                  if (dispatch) {
+                    tr.replaceWith(outerPos, outerEnd, mergedParentBox)
+                    tr.setSelection(new GapCursor(tr.doc.resolve(outerPos + 1)))
+                    tr.setMeta('blockContainerMerged', true)
+                    tr.setMeta('skipAutoDateDivider', true)
+                    dispatch(tr.scrollIntoView())
+                  }
+                  return true
+                }
+                return false
+              }
+
+              let prevIndex = indexInOuter - 1
+              while (prevIndex >= 0 && outerNode.child(prevIndex).type.name === 'dateDivider') {
+                prevIndex -= 1
+              }
+
+              if (prevIndex < 0) {
+                // Only dateDividers precede this box; keep them intact
+                return true
+              }
+
+              const prevNode = outerNode.child(prevIndex)
+              if (prevNode.type.name === 'boxBlock') {
+                const interveningDividers: ProseMirrorNode[] = []
+                for (let i = prevIndex + 1; i < indexInOuter; i++) {
+                  interveningDividers.push(outerNode.child(i))
+                }
+                const outerStart = depth - 1 === 0 ? 0 : $from.start(depth - 1)
+                let prevBoxPos = outerStart
+                for (let i = 0; i < prevIndex; i++) {
+                  prevBoxPos += outerNode.child(i).nodeSize
+                }
+                const mergedTagAttrs = mergeBoxTagAttrs(prevNode, curBox)
+
+                if (isEmptySingleTextblockBox(prevNode)) {
+                  const mergedBox = boxType.create(
+                    { ...curBox.attrs, ...mergedTagAttrs, updatedAt: Date.now() },
+                    curBox.content
+                  )
+                  if (dispatch) {
+                    tr.replaceWith(
+                      prevBoxPos,
+                      curBoxEnd,
+                      interveningDividers.length > 0
+                        ? [mergedBox, ...interveningDividers]
+                        : mergedBox
+                    )
+                    tr.setSelection(new GapCursor(tr.doc.resolve(prevBoxPos + 1)))
+                    tr.setMeta('blockContainerMerged', true)
+                    tr.setMeta('skipAutoDateDivider', true)
+                    dispatch(tr.scrollIntoView())
+                  }
+                  return true
+                }
+
+                const mergedChildren: ProseMirrorNode[] = []
+                for (let i = 0; i < prevNode.childCount; i++) {
+                  mergedChildren.push(prevNode.child(i))
+                }
+                for (let i = 0; i < curBox.childCount; i++) {
+                  mergedChildren.push(curBox.child(i))
+                }
+                const joinPos = prevBoxPos + 1 + prevNode.content.size
+                const mergedBox = boxType.create(
+                  { ...prevNode.attrs, ...mergedTagAttrs, updatedAt: Date.now() },
+                  mergedChildren
+                )
+                if (dispatch) {
+                  tr.replaceWith(
+                    prevBoxPos,
+                    curBoxEnd,
+                    interveningDividers.length > 0
+                      ? [mergedBox, ...interveningDividers]
+                      : mergedBox
+                  )
+                  tr.setSelection(new GapCursor(tr.doc.resolve(joinPos)))
+                  tr.setMeta('blockContainerMerged', true)
+                  tr.setMeta('skipAutoDateDivider', true)
+                  dispatch(tr.scrollIntoView())
+                }
+                return true
+              }
+
+              if (outerNode.type.name === 'boxBlock') {
+                const outerPos = $from.before(depth - 1)
+                const outerEnd = $from.after(depth - 1)
+                const mergedChildren: ProseMirrorNode[] = []
+                for (let i = 0; i < indexInOuter; i++) mergedChildren.push(outerNode.child(i))
+                for (let i = 0; i < curBox.childCount; i++) mergedChildren.push(curBox.child(i))
+                for (let i = indexInOuter + 1; i < outerNode.childCount; i++) {
+                  mergedChildren.push(outerNode.child(i))
+                }
+                const mergedParentBox = boxType.create(
+                  {
+                    ...outerNode.attrs,
+                    ...mergeBoxTagAttrs(outerNode, curBox),
+                    updatedAt: Date.now(),
+                  },
+                  mergedChildren
+                )
+                if (dispatch) {
+                  tr.replaceWith(outerPos, outerEnd, mergedParentBox)
+                  tr.setSelection(new GapCursor(tr.doc.resolve(curBoxPos)))
+                  tr.setMeta('blockContainerMerged', true)
+                  tr.setMeta('skipAutoDateDivider', true)
+                  dispatch(tr.scrollIntoView())
+                }
+                return true
+              }
+            }
+          }
+
+          // Case 4: Empty paragraph immediately after a block image -> delete empty paragraph & land on GapCursor after image
+          if (
+            selection instanceof TextSelection &&
+            selection.empty &&
+            selection.$from.parent.type.name === 'paragraph' &&
+            selection.$from.parent.content.size === 0 &&
+            selection.$from.depth >= 2 &&
+            selection.$from.node(selection.$from.depth - 1).type.name === 'boxBlock'
+          ) {
+            const { $from } = selection
+            const boxNode = $from.node($from.depth - 1)
+            const paraIdx = $from.index($from.depth - 1)
+            if (paraIdx > 0 && boxNode.child(paraIdx - 1).type.name === 'image') {
+              const paraStart = $from.before($from.depth)
+              const paraEnd = $from.after($from.depth)
+              if (dispatch) {
+                tr.delete(paraStart, paraEnd)
+                tr.setSelection(new GapCursor(tr.doc.resolve(paraStart)))
+                dispatch(tr.scrollIntoView())
+              }
+              return true
+            }
+          }
+
+          return false
+        },
+
+      handleImageDelete:
+        () =>
+        ({ state, tr, dispatch }) => {
+          const { selection } = state
+          if (selection instanceof NodeSelection && selection.node.type.name === 'image') {
+            if (dispatch) {
+              deleteBlockImageAtPos(state, tr, selection.from, selection.node)
+              dispatch(tr.scrollIntoView())
+            }
+            return true
+          }
+          if (selection instanceof GapCursor && selection.$from.nodeAfter?.type.name === 'image') {
+            const imgNode = selection.$from.nodeAfter
+            const imgPos = selection.$from.pos
+            if (dispatch) {
+              deleteBlockImageAtPos(state, tr, imgPos, imgNode)
+              dispatch(tr.scrollIntoView())
+            }
+            return true
+          }
+          return false
+        },
     }
   },
 
@@ -809,12 +1201,16 @@ export const BoxBlock = Node.create({
       'Mod-Shift-Enter': () => this.editor.commands.insertNestedBox(),
       'Alt-Enter': () => this.editor.commands.exitToParentBoxNextLine(),
       Tab: () => this.editor.commands.wrapParagraphInNestedBox(),
-      Delete: () => this.editor.commands.mergeNextBoxForward(),
+      Delete: () =>
+        this.editor.commands.handleImageDelete() || this.editor.commands.mergeNextBoxForward(),
       Backspace: () => {
         if (isImeComposingOrJustEnded(this.editor.view)) {
           return false
         }
-        return this.editor.commands.mergePrevBoxBackward()
+        return (
+          this.editor.commands.handleImageBackspace() ||
+          this.editor.commands.mergePrevBoxBackward()
+        )
       },
     }
   },

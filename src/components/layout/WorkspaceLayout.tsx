@@ -30,6 +30,7 @@ interface WorkspaceLayoutProps {
   onDocumentsChanged: () => Promise<void>
   onFoldersChanged: () => Promise<void>
   onTagsChanged: () => Promise<void>
+  onEntityTagsChanged?: () => void
   onDocumentRestored: (docId: string) => Promise<void>
   onBlockRestored: (result: { documentId: string }) => Promise<void>
   onTrashCleared: () => Promise<void>
@@ -47,6 +48,7 @@ interface PaneContentProps {
   onDocumentsChanged: () => Promise<void>
   onFoldersChanged: () => Promise<void>
   onTagsChanged: () => Promise<void>
+  onEntityTagsChanged?: () => void
   onDocumentRestored: (docId: string) => Promise<void>
   onBlockRestored: (result: { documentId: string }) => Promise<void>
   onTrashCleared: () => Promise<void>
@@ -64,6 +66,7 @@ const PaneContent: React.FC<PaneContentProps> = ({
   onDocumentsChanged,
   onFoldersChanged,
   onTagsChanged,
+  onEntityTagsChanged,
   onDocumentRestored,
   onBlockRestored,
   onTrashCleared,
@@ -171,6 +174,7 @@ const PaneContent: React.FC<PaneContentProps> = ({
           onNavigateToDocument={handleNavigateToDocument}
           onDocumentsChanged={onDocumentsChanged}
           onFoldersChanged={onFoldersChanged}
+          onEntityTagsChanged={onEntityTagsChanged}
         />
       </div>
     )
@@ -196,6 +200,7 @@ const PaneContent: React.FC<PaneContentProps> = ({
           onNavigateToDocument={handleNavigateToDocument}
           onTagClick={handleTagClick}
           onOpenAssetInDatabase={handleOpenAssetInDatabase}
+          onEntityTagsChanged={onEntityTagsChanged}
           isActivePane={isActivePane}
         />
       </div>
@@ -352,6 +357,7 @@ export const WorkspaceLayout: React.FC<WorkspaceLayoutProps> = ({
   onDocumentsChanged,
   onFoldersChanged,
   onTagsChanged,
+  onEntityTagsChanged,
   onDocumentRestored,
   onBlockRestored,
   onTrashCleared,
@@ -414,6 +420,7 @@ export const WorkspaceLayout: React.FC<WorkspaceLayoutProps> = ({
                 onDocumentsChanged={onDocumentsChanged}
                 onFoldersChanged={onFoldersChanged}
                 onTagsChanged={onTagsChanged}
+                onEntityTagsChanged={onEntityTagsChanged}
                 onDocumentRestored={onDocumentRestored}
                 onBlockRestored={onBlockRestored}
                 onTrashCleared={onTrashCleared}

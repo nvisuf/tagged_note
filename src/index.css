@@ -171,6 +171,14 @@ ul[data-type='taskList'] ul[data-type='taskList'] {
   @apply bg-transparent p-0 text-inherit;
 }
 
+.tiptap a {
+  @apply text-blue-600 dark:text-blue-400 underline decoration-blue-600/40 dark:decoration-blue-400/40 underline-offset-2 cursor-pointer transition-colors;
+}
+
+.tiptap a:hover {
+  @apply text-blue-700 dark:text-blue-300 decoration-blue-700 dark:decoration-blue-300;
+}
+
 .custom-drag-handle {
   z-index: 20;
 }
@@ -231,7 +239,8 @@ ul[data-type='taskList'] ul[data-type='taskList'] {
 
 .box-block-shell>.box-left-controls .box-drag-handle,
 .box-block-shell>.box-left-controls>.box-collapse-btn,
-.box-block-shell>.box-card>.box-resize-handle {
+.box-block-shell>.box-card>.box-resize-handle,
+.box-block-shell>.box-card>.box-height-resize-handle {
   opacity: 0;
   transition: opacity 120ms ease;
 }
@@ -240,20 +249,54 @@ ul[data-type='taskList'] ul[data-type='taskList'] {
   opacity: 0.85;
 }
 
-.box-block-shell>.box-card>.box-resize-handle[data-resizing="true"] {
+.box-block-shell>.box-card>.box-height-resize-handle[data-windowed="true"] {
+  opacity: 0.45;
+}
+
+.box-block-shell>.box-card>.box-resize-handle[data-resizing="true"],
+.box-block-shell>.box-card>.box-height-resize-handle[data-resizing="true"] {
   opacity: 1;
 }
 
 .box-block-shell:hover:not(:has(.box-block-shell:hover))>.box-left-controls .box-drag-handle,
 .box-block-shell:hover:not(:has(.box-block-shell:hover))>.box-left-controls>.box-collapse-btn,
 .box-block-shell:hover:not(:has(.box-block-shell:hover))>.box-card>.box-resize-handle,
+.box-block-shell:hover:not(:has(.box-block-shell:hover))>.box-card>.box-height-resize-handle,
 .box-block-shell[data-menu-open="true"]>.box-left-controls .box-drag-handle,
 .box-block-shell[data-menu-open="true"]>.box-left-controls>.box-collapse-btn {
   opacity: 1;
 }
 
-.box-block-shell:hover:not(:has(.box-block-shell:hover))>.box-card>.box-resize-handle>.box-resize-bar {
-  background: hsl(var(--primary) / 0.6);
+.box-block-shell:hover:not(:has(.box-block-shell:hover))>.box-card>.box-resize-handle>.box-resize-bar,
+.box-block-shell:hover:not(:has(.box-block-shell:hover))>.box-card>.box-height-resize-handle>.box-height-resize-bar {
+  background: hsl(var(--primary) / 0.55);
+}
+
+.box-block-shell>.box-card>.box-resize-handle:hover>.box-resize-bar,
+.box-block-shell>.box-card>.box-height-resize-handle:hover>.box-height-resize-bar {
+  background: hsl(var(--primary));
+}
+
+.box-block-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: hsl(var(--muted-foreground) / 0.28) transparent;
+}
+
+.box-block-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+
+.box-block-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.box-block-scroll::-webkit-scrollbar-thumb {
+  background: hsl(var(--muted-foreground) / 0.25);
+  border-radius: 9999px;
+}
+
+.box-block-scroll::-webkit-scrollbar-thumb:hover {
+  background: hsl(var(--muted-foreground) / 0.45);
 }
 
 .box-drag-handle {
@@ -276,7 +319,7 @@ ul[data-type='taskList'] ul[data-type='taskList'] {
 .box-drag-handle::after {
   content: '';
   display: block;
-  width: 3px;
+  width: 2px;
   height: 100%;
   border-radius: 9999px;
   background: hsl(var(--muted-foreground) / 0.45);
@@ -285,7 +328,7 @@ ul[data-type='taskList'] ul[data-type='taskList'] {
 
 .box-drag-handle:hover::after,
 .box-block-shell[data-menu-open="true"]>.box-left-controls .box-drag-handle::after {
-  width: 4px;
+  width: 3px;
   background: hsl(var(--primary));
 }
 
@@ -636,4 +679,39 @@ div.tiptap-mathematics-render[data-type="block-math"] {
   border: 1.5px solid hsl(221 83% 53% / 0.85);
   background-color: hsl(221 83% 53% / 0.12);
   border-radius: 0.25rem;
+}
+
+/* Color picker checkerboard & colored block/highlight styles */
+.color-checkerboard {
+  background-color: #ffffff;
+  background-image:
+    linear-gradient(45deg, rgba(0, 0, 0, 0.12) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(0, 0, 0, 0.12) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(0, 0, 0, 0.12) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(0, 0, 0, 0.12) 75%);
+  background-size: 8px 8px;
+  background-position: 0 0, 0 4px, 4px -4px, -4px 0;
+}
+
+.dark .color-checkerboard {
+  background-color: #1f2937;
+  background-image:
+    linear-gradient(45deg, rgba(255, 255, 255, 0.14) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(255, 255, 255, 0.14) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(255, 255, 255, 0.14) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(255, 255, 255, 0.14) 75%);
+}
+
+.box-mvp-editor .tiptap :is(p, h1, h2, h3, h4, h5, h6, li)[data-bg-color] {
+  border-radius: 0.375rem;
+  padding: 0.125rem 0.375rem;
+}
+
+.box-mvp-editor .tiptap :is(blockquote, pre)[data-bg-color] {
+  border-radius: 0.375rem;
+}
+
+.tiptap span[style*="background-color"] {
+  border-radius: 0.2rem;
+  padding: 0.05em 0.15em;
 }

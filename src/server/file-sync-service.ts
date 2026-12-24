@@ -1263,6 +1263,7 @@ export class FileSyncService {
     mimeType: string
     sha256: string
     quickHash: string
+    sourceUrl?: string | null
   }): Asset {
     const { root: dstRoot, folder: dstFolder, absPath: dstDirAbs } = this.resolveFolderAbsPath(
       params.targetFolderId
@@ -1323,6 +1324,7 @@ export class FileSyncService {
       asset_kind: assetKind,
       size_bytes: meta.sizeBytes,
       preview_status: 'ready',
+      source_url: params.sourceUrl ?? null,
       meta_json: dims ? JSON.stringify(dims) : '{}',
       created_at: meta.birthtimeMs,
       updated_at: meta.mtimeMs,

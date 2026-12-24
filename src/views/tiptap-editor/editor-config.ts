@@ -1,12 +1,13 @@
 import type React from 'react'
 import { Extension, type Editor } from '@tiptap/core'
+import { CharacterCount } from '@tiptap/extensions'
 import { TaskItem, TaskList } from '@tiptap/extension-list'
 import Mathematics from '@tiptap/extension-mathematics'
 import Placeholder from '@tiptap/extension-placeholder'
 import { TableKit } from '@tiptap/extension-table'
 import { TextStyleKit } from '@tiptap/extension-text-style'
 import type { Node as ProseMirrorNode, ResolvedPos } from '@tiptap/pm/model'
-import type { EditorProps } from '@tiptap/pm/view'
+import type { EditorProps, EditorView } from '@tiptap/pm/view'
 import StarterKit from '@tiptap/starter-kit'
 import 'katex/dist/katex.min.css'
 import type { AssetRepository } from '../../db/repositories/asset-repo'
@@ -34,6 +35,7 @@ import {
   type CrossEditorDragPayload,
 } from '../../editor/editor-registry'
 import { AssetFileBlock } from '../../editor/extensions/AssetFileBlock'
+import { BlockBackgroundColor } from '../../editor/extensions/BlockBackgroundColor'
 import { BlockMetadata } from '../../editor/extensions/block-metadata'
 import { BoxBlock, PreventTabFocusEscape, resolveBoxShellTarget } from '../../editor/extensions/BoxBlock'
 import { BoxTimelineDocument, DateDivider } from '../../editor/extensions/DateDivider'
@@ -41,14 +43,29 @@ import { BoxImage, InlineImage } from '../../editor/extensions/InlineImage'
 import { ImeInputRuleFix } from '../../editor/extensions/ImeInputRuleFix'
 import { MarkdownMathInputRules } from '../../editor/extensions/MarkdownMathInputRules'
 import { OPEN_BLOCK_MENU_EVENT, OPEN_BOX_MENU_EVENT } from '../../editor/components/menu-shared'
+import {
+  extractSingleUrlFromText,
+  normalizeLinkHref,
+  OPEN_LINK_EDITOR_EVENT,
+} from '../../editor/link-utils'
 import { isListItemType } from '../../editor/list-helpers'
+import {
+  cleanWebClipboardHtml,
+  hasSemanticRichHtml,
+  insertHtmlIntoCurrentBox,
+  insertPlainTextPreserveLines,
+  isCursorInCodeBlock,
+  looksLikeMarkdown,
+  markdownToEditorHtml,
+} from '../../editor/paste-utils'
 import { MultiSelect } from '../../editor/extensions/MultiSelect'
 import { RawHtmlBlock } from '../../editor/extensions/RawHtmlBlock'
 import { TagSuggestion } from '../../editor/extensions/tag-suggestion'
 import { collectSyncGroupIdsFromJson, hasAncestorSyncGroup } from '../../editor/sync-box'
+import { countCharsNoSpaces, countWords } from '../../editor/word-count'
 import { uploadImageFile } from '../../services/asset-storage'
 import { useAppStore } from '../../store/useAppStore'
-import type { BlockTagValue, Tag, TagPreset } from '../../types/domain'
+import type { Asset, BlockTagValue, Tag, TagPreset } from '../../types/domain'
 import { getAssetOriginalUrl } from '../../services/asset-media-url'
 
 export const INNER_DRAG_HANDLE_POSITION = {
@@ -171,6 +188,22 @@ export function createEditorExtensions({
         color: 'hsl(var(--primary))',
         width: 3,
       },
+      link: {
+        openOnClick: false,
+        autolink: true,
+        linkOnPaste: true,
+        markdownLinks: true,
+        defaultProtocol: 'https',
+        HTMLAttributes: {
+          target: '_blank',
+          rel: 'noopener noreferrer nofollow',
+          class: 'tiptap-link',
+        },
+      },
+    }),
+    CharacterCount.configure({
+      textCounter: countCharsNoSpaces,
+      wordCounter: countWords,
     }),
     BlockMetadata.configure({
       types: ['boxBlock'],
@@ -199,6 +232,7 @@ export function createEditorExtensions({
       },
     }),
     TextStyleKit,
+    BlockBackgroundColor,
     TableKit,
     TaskList,
     TaskItem.configure({
@@ -237,6 +271,80 @@ export interface CrossDocBoxDropRequest {
   anchor: { x: number; y: number }
 }
 
+export interface ImageDropTarget {
+  pos: number
+  nodeType: 'image' | 'inlineImage'
+}
+
+export type PendingImageDropRequest =
+  | {
+      source: 'files'
+      files: File[]
+      dropPos: number | null
+      targetImage: ImageDropTarget | null
+      anchor: { x: number; y: number }
+    }
+  | {
+      source: 'assets'
+      assets: Asset[]
+      dropPos: number | null
+      targetImage: ImageDropTarget | null
+      anchor: { x: number; y: number }
+    }
+
+export function resolveDropImageTarget(
+  view: EditorView,
+  event: DragEvent
+): ImageDropTarget | null {
+  const doc = view.state.doc
+  const matchCandidate = (pos: number): ImageDropTarget | null => {
+    if (pos < 0 || pos >= doc.content.size) return null
+    const node = doc.nodeAt(pos)
+    if (node && (node.type.name === 'image' || node.type.name === 'inlineImage')) {
+      return { pos, nodeType: node.type.name }
+    }
+    return null
+  }
+
+  const rawTarget = event.target as HTMLElement | null
+  if (!rawTarget || rawTarget.closest?.('[data-image-tag-bar="true"]')) {
+    return null
+  }
+
+  const container = rawTarget.closest?.('[data-resize-container]') as HTMLElement | null
+  const imgEl = rawTarget.closest?.('img') as HTMLElement | null
+  const hitEl = container ?? imgEl
+
+  if (hitEl && view.dom.contains(hitEl)) {
+    const domTargets: HTMLElement[] = [hitEl]
+    if (hitEl.parentElement?.classList.contains('react-renderer')) {
+      domTargets.push(hitEl.parentElement)
+    }
+    for (const el of domTargets) {
+      try {
+        const domPos = view.posAtDOM(el, 0)
+        const hit = matchCandidate(domPos) ?? matchCandidate(domPos - 1)
+        if (hit) return hit
+      } catch {
+        // Continue trying fallback resolution
+      }
+    }
+  }
+
+  if (hitEl) {
+    const coords = view.posAtCoords({ left: event.clientX, top: event.clientY })
+    if (coords) {
+      const hit =
+        matchCandidate(coords.inside) ??
+        matchCandidate(coords.pos) ??
+        matchCandidate(coords.pos - 1)
+      if (hit) return hit
+    }
+  }
+
+  return null
+}
+
 interface CreateEditorPropsParams {
   editorId: string
   editorRef: React.MutableRefObject<Editor | null>
@@ -246,6 +354,9 @@ interface CreateEditorPropsParams {
   persistAndMergeBlockTagValuesRef: React.MutableRefObject<(records: BlockTagValue[]) => void>
   onRequestCrossDocBoxDropRef?: React.MutableRefObject<
     ((req: CrossDocBoxDropRequest) => void) | null
+  >
+  onRequestImageDropRef?: React.MutableRefObject<
+    ((req: PendingImageDropRequest) => void) | null
   >
 }
 
@@ -257,9 +368,31 @@ export function createEditorProps({
   showImageLinkHintRef,
   persistAndMergeBlockTagValuesRef,
   onRequestCrossDocBoxDropRef,
+  onRequestImageDropRef,
 }: CreateEditorPropsParams): EditorProps {
+  let forcePlainPasteUntil = 0
+
   return {
     handleKeyDown(view, event) {
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        event.shiftKey &&
+        !event.altKey &&
+        event.key.toLowerCase() === 'v'
+      ) {
+        forcePlainPasteUntil = Date.now() + 500
+        return false
+      }
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === 'k'
+      ) {
+        event.preventDefault()
+        view.dom.dispatchEvent(new CustomEvent(OPEN_LINK_EDITOR_EVENT))
+        return true
+      }
       if (
         (event.ctrlKey || event.metaKey) &&
         !event.altKey &&
@@ -305,7 +438,23 @@ export function createEditorProps({
       return false
     },
     handlePaste(view, event) {
+      const isPlainPaste = Date.now() <= forcePlainPasteUntil
+      forcePlainPasteUntil = 0
+
+      const plain = event.clipboardData?.getData('text/plain') ?? ''
       const html = event.clipboardData?.getData('text/html') ?? ''
+
+      // 1. Ctrl+Shift+V: force raw plain-text paste (skip HTML and Markdown parsing)
+      if (isPlainPaste) {
+        if (plain) {
+          event.preventDefault()
+          insertPlainTextPreserveLines(view, plain)
+          return true
+        }
+        return false
+      }
+
+      // 2. Internal app clipboard payload (Box / Block)
       const payload = parseClipboardPayloadFromHtml(html)
       if (payload) {
         event.preventDefault()
@@ -393,12 +542,79 @@ export function createEditorProps({
       const files = Array.from(event.clipboardData?.files ?? []).filter((f) =>
         f.type.startsWith('image/')
       )
-      if (files.length === 0) return false
-      event.preventDefault()
-      uploadAndInsertImageFiles(files, editorRef, showImageLinkHintRef)
-      return true
+      if (files.length > 0) {
+        event.preventDefault()
+        uploadAndInsertImageFiles(files, editorRef, showImageLinkHintRef)
+        return true
+      }
+
+      // 4. Inside a codeBlock: always paste raw plain text
+      if (isCursorInCodeBlock(view.state)) {
+        if (plain) {
+          event.preventDefault()
+          insertPlainTextPreserveLines(view, plain)
+          return true
+        }
+        return false
+      }
+
+      // 5. Selected-text single-URL paste protection (turn selection into link)
+      if (!view.state.selection.empty && plain) {
+        const href = extractSingleUrlFromText(plain)
+        if (href) {
+          if (plain !== plain.trim() && !html.includes('<a ') && editorRef.current) {
+            event.preventDefault()
+            editorRef.current.chain().focus().setLink({ href }).run()
+            return true
+          }
+          if (!html || !hasSemanticRichHtml(html, plain)) {
+            return false
+          }
+        }
+      }
+
+      // 6. External rich HTML (style-cleaned) vs Markdown vs unstyled HTML fallback
+      if (html && hasSemanticRichHtml(html, plain)) {
+        const cleaned = cleanWebClipboardHtml(html)
+        if (cleaned.trim() && insertHtmlIntoCurrentBox(view, cleaned)) {
+          event.preventDefault()
+          return true
+        }
+      }
+
+      if (plain && looksLikeMarkdown(plain)) {
+        const mdHtml = markdownToEditorHtml(plain)
+        if (mdHtml.trim() && insertHtmlIntoCurrentBox(view, mdHtml)) {
+          event.preventDefault()
+          return true
+        }
+      }
+
+      if (html && plain) {
+        event.preventDefault()
+        insertPlainTextPreserveLines(view, plain)
+        return true
+      }
+
+      return false
     },
     handleDOMEvents: {
+      click(view, event) {
+        const anchor = (event.target as HTMLElement | null)?.closest('a[href]')
+        if (!anchor || !view.dom.contains(anchor)) return false
+        if (event.ctrlKey || event.metaKey) {
+          event.preventDefault()
+          const href = anchor.getAttribute('href')
+          const normalized = href ? normalizeLinkHref(href) : null
+          if (normalized) {
+            window.open(normalized, '_blank', 'noopener,noreferrer')
+          }
+          return true
+        }
+        // Prevent accidental native anchor navigation; LinkBubbleBar opens preview bar on click
+        event.preventDefault()
+        return false
+      },
       drop(view, event) {
         const currentEditor = editorRef.current
         if (!currentEditor) return false
@@ -499,6 +715,8 @@ export function createEditorProps({
     handleDrop(view, event, _slice, moved) {
       if (moved) return false
       const coords = view.posAtCoords({ left: event.clientX, top: event.clientY })
+      const targetImage = resolveDropImageTarget(view, event)
+      const anchor = { x: event.clientX, y: event.clientY }
 
       // Support dragging assets (images and non-image files) directly from DatabaseView onto the editor
       const treePayloadRaw = event.dataTransfer?.getData('application/x-tagged-note-tree')
@@ -512,12 +730,35 @@ export function createEditorProps({
           ) {
             event.preventDefault()
             const repo = assetRepoRef.current
+            const assetIds = parsed.assetIds as string[]
             void (async () => {
-              let insertPos = coords?.pos
-              for (const assetId of parsed.assetIds as string[]) {
+              const resolvedAssets: Asset[] = []
+              for (const assetId of assetIds) {
                 const asset = await repo.getAsset(assetId)
+                if (asset) resolvedAssets.push(asset)
+              }
+              if (resolvedAssets.length === 0) return
+
+              const allRenderableImages = resolvedAssets.every(
+                (asset) =>
+                  asset.asset_kind === 'image' &&
+                  !NON_BROWSER_IMAGE_EXTS.has((asset.ext || '').toLowerCase())
+              )
+              if (allRenderableImages && onRequestImageDropRef?.current) {
+                onRequestImageDropRef.current({
+                  source: 'assets',
+                  assets: resolvedAssets,
+                  dropPos: coords?.pos ?? null,
+                  targetImage,
+                  anchor,
+                })
+                return
+              }
+
+              let insertPos = coords?.pos
+              for (const asset of resolvedAssets) {
                 const liveEditor = editorRef.current
-                if (!asset || !liveEditor || liveEditor.isDestroyed) continue
+                if (!liveEditor || liveEditor.isDestroyed) continue
                 const extLower = (asset.ext || '').toLowerCase()
                 const src = getAssetOriginalUrl(asset)
                 const isRenderableImage =
@@ -564,7 +805,17 @@ export function createEditorProps({
       )
       if (files.length === 0) return false
       event.preventDefault()
-      uploadAndInsertImageFiles(files, editorRef, showImageLinkHintRef, coords?.pos)
+      if (onRequestImageDropRef?.current) {
+        onRequestImageDropRef.current({
+          source: 'files',
+          files,
+          dropPos: coords?.pos ?? null,
+          targetImage,
+          anchor,
+        })
+      } else {
+        uploadAndInsertImageFiles(files, editorRef, showImageLinkHintRef, coords?.pos)
+      }
       return true
     },
   }

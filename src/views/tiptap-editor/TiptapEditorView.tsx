@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Editor } from '@tiptap/core'
+import { GapCursor } from '@tiptap/pm/gapcursor'
 import DragHandle from '@tiptap/extension-drag-handle-react'
 import { EditorContent, useEditor } from '@tiptap/react'
 import type { AssetRepository } from '../../db/repositories/asset-repo'
@@ -12,7 +13,10 @@ import type { TagRepository } from '../../db/repositories/tag-repo'
 import type { MaybeAsyncRepo } from '../../db/rpc-client'
 import { loadBoxDocFromSqlite, saveBoxDocToSqlite } from '../../editor/box-sqlite-sync'
 import { BlockActionMenu } from '../../editor/components/BlockActionMenu'
-import { BoxEditorProvider } from '../../editor/components/BoxEditorContext'
+import {
+  BoxEditorProvider,
+  type EditorImageDialogRequest,
+} from '../../editor/components/BoxEditorContext'
 import { collectDocumentImages, type LightboxImageItem } from '../../editor/components/ImageLightbox'
 import { copyMultiNodesToClipboard, cutMultiNodesToClipboard } from '../../editor/box-clipboard'
 import {
@@ -34,6 +38,7 @@ import {
   unregisterEditor,
 } from '../../editor/editor-registry'
 import { extractSyncableBodyContentJSON } from '../../editor/sync-box'
+import { findScrollableContainer } from '../../editor/extensions/box-block-plugins'
 import { snapshotTopLevelBoxOrder, sortTopLevelBoxesInEditor } from '../../editor/extensions/box-sort'
 import { getParentListTypeName } from '../../editor/list-helpers'
 import { getBoxTagBindings } from '../../utils/tag-instance'
@@ -55,13 +60,16 @@ import type {
   DocumentSortMode,
   SyncGroupReference,
 } from '../../types/domain'
-import { ArrowRight, Copy, Link2 } from 'lucide-react'
+import { ArrowRight, Copy, Image as ImageIcon, Link2, RefreshCw, Type } from 'lucide-react'
+import { getAssetOriginalUrl } from '../../services/asset-media-url'
+import { uploadImageFile } from '../../services/asset-storage'
 import {
   createEditorExtensions,
   createEditorProps,
   INNER_BLOCK_NESTED_CONFIG,
   INNER_DRAG_HANDLE_POSITION,
   type CrossDocBoxDropRequest,
+  type PendingImageDropRequest,
 } from './editor-config'
 import { EditorHeaderBar } from './EditorHeaderBar'
 import { EditorOverlays } from './EditorOverlays'
@@ -84,7 +92,23 @@ export interface TiptapEditorViewProps {
   onNavigateToDocument?: (docId: string) => void
   onTagClick?: (tagId: string) => void
   onOpenAssetInDatabase?: (asset: Asset) => void
+  onEntityTagsChanged?: () => void
   isActivePane?: boolean
+}
+
+const LASSO_AUTO_SCROLL_EDGE_PX = 80
+
+function isSameMultiSelectState(a: MultiSelectState, b: MultiSelectState): boolean {
+  if (a.anchorPos !== b.anchorPos) return false
+  if (a.selectedPositions.length !== b.selectedPositions.length) return false
+  if (a.excludedPositions.length !== b.excludedPositions.length) return false
+  for (let i = 0; i < a.selectedPositions.length; i++) {
+    if (a.selectedPositions[i] !== b.selectedPositions[i]) return false
+  }
+  for (let i = 0; i < a.excludedPositions.length; i++) {
+    if (a.excludedPositions[i] !== b.excludedPositions[i]) return false
+  }
+  return true
 }
 
 export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
@@ -103,6 +127,7 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
   onNavigateToDocument,
   onTagClick,
   onOpenAssetInDatabase,
+  onEntityTagsChanged,
   isActivePane = true,
 }) => {
   const editorRef = useRef<Editor | null>(null)
@@ -121,13 +146,19 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
   )
   const surfaceRef = useRef<HTMLDivElement | null>(null)
   const lassoSessionRef = useRef<{
-    startX: number
-    startY: number
+    startClientX: number
+    startClientY: number
+    startContentX: number
+    startContentY: number
+    lastClientX: number
+    lastClientY: number
+    startEl: HTMLElement | null
     mode: 'replace' | 'toggle'
     excludeMode: boolean
     baseState: MultiSelectState
     active: boolean
   } | null>(null)
+  const lassoCleanupRef = useRef<(() => void) | null>(null)
   const [lassoBox, setLassoBox] = useState<{
     left: number
     top: number
@@ -140,6 +171,11 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
     images: LightboxImageItem[]
     initialIndex: number
   } | null>(null)
+  const [imageDialogRequest, setImageDialogRequest] = useState<EditorImageDialogRequest | null>(
+    null
+  )
+  const [localAssetTagVersion, setLocalAssetTagVersion] = useState(0)
+  const assetTagVersion = externalTagVersion + localAssetTagVersion
 
   useEffect(() => {
     if (!isComposingTitleRef.current) {
@@ -169,6 +205,10 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
   const pendingBoxDropMenuRef = useRef<HTMLDivElement | null>(null)
   const onRequestCrossDocBoxDropRef = useRef<((req: CrossDocBoxDropRequest) => void) | null>(null)
   onRequestCrossDocBoxDropRef.current = (req) => setPendingBoxDrop(req)
+  const [pendingImageDrop, setPendingImageDrop] = useState<PendingImageDropRequest | null>(null)
+  const pendingImageDropMenuRef = useRef<HTMLDivElement | null>(null)
+  const onRequestImageDropRef = useRef<((req: PendingImageDropRequest) => void) | null>(null)
+  onRequestImageDropRef.current = (req) => setPendingImageDrop(req)
 
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const isDocLoadedRef = useRef<boolean>(!(blockRepo && tagRepo && documentId))
@@ -251,6 +291,7 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
       showImageLinkHintRef,
       persistAndMergeBlockTagValuesRef: tags.persistAndMergeBlockTagValuesRef,
       onRequestCrossDocBoxDropRef,
+      onRequestImageDropRef,
     }),
     content: initialContent,
     onTransaction({ editor: e, transaction }) {
@@ -702,15 +743,33 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
     return true
   }, [])
 
+  useEffect(() => {
+    return () => {
+      lassoCleanupRef.current?.()
+    }
+  }, [])
+
   const handleSurfacePointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (!editor || !shouldStartLasso(e)) return
+      lassoCleanupRef.current?.()
+      const surfaceEl = surfaceRef.current
+      if (!surfaceEl) return
+      const initSurfaceRect = surfaceEl.getBoundingClientRect()
+      const rawTarget = e.target as Node | null
+      const startEl =
+        rawTarget instanceof HTMLElement ? rawTarget : (rawTarget?.parentElement ?? null)
       const baseState = getMultiSelectState(editor.state)
       const isToggle = Boolean(e.ctrlKey || e.metaKey)
       const isExclude = Boolean((e.ctrlKey || e.metaKey) && e.altKey)
       lassoSessionRef.current = {
-        startX: e.clientX,
-        startY: e.clientY,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startContentX: e.clientX - initSurfaceRect.left,
+        startContentY: e.clientY - initSurfaceRect.top,
+        lastClientX: e.clientX,
+        lastClientY: e.clientY,
+        startEl,
         mode: isToggle ? 'toggle' : 'replace',
         excludeMode: isExclude,
         baseState,
@@ -719,6 +778,11 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
 
       let contextMenuAttached = false
       let contextMenuCleanupTimer: ReturnType<typeof setTimeout> | null = null
+      let scrollRafId: number | null = null
+      let scrollSpeed = 0
+      let scrollTargetEl: HTMLElement | null = null
+      let capturedPointerId: number | null = null
+      let tornDown = false
 
       const cleanupContextMenu = () => {
         if (contextMenuCleanupTimer !== null) {
@@ -731,18 +795,181 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
         }
       }
 
+      const stopAutoScroll = () => {
+        scrollSpeed = 0
+        scrollTargetEl = null
+        if (scrollRafId !== null) {
+          window.cancelAnimationFrame(scrollRafId)
+          scrollRafId = null
+        }
+      }
+
       const onWindowContextMenu = (ctxEvent: MouseEvent) => {
         ctxEvent.preventDefault()
         ctxEvent.stopPropagation()
         cleanupContextMenu()
       }
 
+      const updateLassoGeometryAndSelection = () => {
+        const session = lassoSessionRef.current
+        const currentSurface = surfaceRef.current
+        if (!session || !session.active || !currentSurface || editor.isDestroyed) return
+
+        const sRect = currentSurface.getBoundingClientRect()
+        const anchorClientX = sRect.left + session.startContentX
+        const anchorClientY = sRect.top + session.startContentY
+
+        const left = Math.min(anchorClientX, session.lastClientX)
+        const right = Math.max(anchorClientX, session.lastClientX)
+        const top = Math.min(anchorClientY, session.lastClientY)
+        const bottom = Math.max(anchorClientY, session.lastClientY)
+
+        let boxLeft = left - sRect.left
+        let boxRight = right - sRect.left
+        let boxTop = top - sRect.top
+        let boxBottom = bottom - sRect.top
+
+        if (sRect.width > 0 && sRect.height > 0) {
+          boxLeft = Math.max(0, Math.min(sRect.width, boxLeft))
+          boxRight = Math.max(0, Math.min(sRect.width, boxRight))
+          boxTop = Math.max(0, Math.min(sRect.height, boxTop))
+          boxBottom = Math.max(0, Math.min(sRect.height, boxBottom))
+        }
+
+        setLassoBox({
+          left: boxLeft,
+          top: boxTop,
+          width: Math.max(0, boxRight - boxLeft),
+          height: Math.max(0, boxBottom - boxTop),
+        })
+
+        const nextState = computeLassoSelection(
+          editor.view,
+          { left, top, right, bottom },
+          { x: anchorClientX, y: anchorClientY },
+          session.mode,
+          session.baseState,
+          session.excludeMode,
+          session.startEl
+        )
+        const currentState = getMultiSelectState(editor.state)
+        if (!isSameMultiSelectState(currentState, nextState)) {
+          setMultiSelectState(editor, nextState)
+        }
+      }
+
+      const stepAutoScroll = () => {
+        if (scrollSpeed === 0 || !scrollTargetEl || !lassoSessionRef.current?.active) {
+          scrollRafId = null
+          return
+        }
+        const maxScrollTop = Math.max(0, scrollTargetEl.scrollHeight - scrollTargetEl.clientHeight)
+        const prevScrollTop = scrollTargetEl.scrollTop
+        const nextScrollTop = Math.min(maxScrollTop, Math.max(0, prevScrollTop + scrollSpeed))
+        if (nextScrollTop !== prevScrollTop) {
+          scrollTargetEl.scrollTop = nextScrollTop
+          updateLassoGeometryAndSelection()
+        }
+        scrollRafId = window.requestAnimationFrame(stepAutoScroll)
+      }
+
+      const updateAutoScroll = (clientY: number) => {
+        const session = lassoSessionRef.current
+        const currentSurface = surfaceRef.current
+        if (!session?.active || !currentSurface) {
+          stopAutoScroll()
+          return
+        }
+        const container = findScrollableContainer(currentSurface)
+        if (!container) {
+          stopAutoScroll()
+          return
+        }
+
+        const isRootScroller =
+          container === document.scrollingElement ||
+          container === document.documentElement ||
+          container === document.body
+        const rect = isRootScroller
+          ? { top: 0, bottom: window.innerHeight }
+          : container.getBoundingClientRect()
+
+        const viewportHeight = Math.max(0, rect.bottom - rect.top)
+        const edgePx = Math.min(LASSO_AUTO_SCROLL_EDGE_PX, Math.max(24, Math.floor(viewportHeight * 0.25)))
+
+        let nextSpeed = 0
+        if (clientY < rect.top + edgePx) {
+          const overshoot = rect.top + edgePx - clientY
+          const factor = Math.min(2, overshoot / edgePx)
+          nextSpeed = -Math.round(4 + 14 * factor)
+        } else if (clientY > rect.bottom - edgePx) {
+          const overshoot = clientY - (rect.bottom - edgePx)
+          const factor = Math.min(2, overshoot / edgePx)
+          nextSpeed = Math.round(4 + 14 * factor)
+        }
+
+        if (nextSpeed === 0) {
+          stopAutoScroll()
+          return
+        }
+
+        scrollSpeed = nextSpeed
+        scrollTargetEl = container
+        if (scrollRafId === null) {
+          scrollRafId = window.requestAnimationFrame(stepAutoScroll)
+        }
+      }
+
+      const teardownSession = (keepContextMenuBriefly: boolean) => {
+        if (tornDown) return
+        tornDown = true
+        stopAutoScroll()
+        window.removeEventListener('pointermove', onWindowMove)
+        window.removeEventListener('pointerup', onWindowUp)
+        window.removeEventListener('pointercancel', onWindowUp)
+        window.removeEventListener('blur', onWindowBlur)
+        window.removeEventListener('scroll', onWindowScroll, true)
+        if (capturedPointerId !== null) {
+          const id = capturedPointerId
+          capturedPointerId = null
+          try {
+            if (typeof surfaceEl.releasePointerCapture === 'function') {
+              surfaceEl.releasePointerCapture(id)
+            }
+          } catch {
+            // Pointer capture may already be released by the browser
+          }
+        }
+        lassoSessionRef.current = null
+        setLassoBox(null)
+        if (lassoCleanupRef.current === forceCleanup) {
+          lassoCleanupRef.current = null
+        }
+        if (keepContextMenuBriefly) {
+          contextMenuCleanupTimer = setTimeout(cleanupContextMenu, 50)
+        } else {
+          cleanupContextMenu()
+        }
+      }
+
+      const forceCleanup = () => {
+        teardownSession(false)
+      }
+
+      const onWindowScroll = () => {
+        if (lassoSessionRef.current?.active) {
+          updateLassoGeometryAndSelection()
+        }
+      }
+
       const onWindowMove = (moveEvent: PointerEvent) => {
         const session = lassoSessionRef.current
-        const surfaceEl = surfaceRef.current
-        if (!session || !surfaceEl) return
-        const dx = moveEvent.clientX - session.startX
-        const dy = moveEvent.clientY - session.startY
+        if (!session) return
+        session.lastClientX = moveEvent.clientX
+        session.lastClientY = moveEvent.clientY
+
+        const dx = moveEvent.clientX - session.startClientX
+        const dy = moveEvent.clientY - session.startClientY
         if (!session.active) {
           if (Math.hypot(dx, dy) < 5) return
           session.active = true
@@ -750,55 +977,46 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
             window.addEventListener('contextmenu', onWindowContextMenu, true)
             contextMenuAttached = true
           }
+          if (
+            typeof e.pointerId === 'number' &&
+            typeof surfaceEl.setPointerCapture === 'function'
+          ) {
+            try {
+              surfaceEl.setPointerCapture(e.pointerId)
+              capturedPointerId = e.pointerId
+            } catch {
+              // Ignore synthetic/non-capturable pointers
+            }
+          }
         }
         moveEvent.preventDefault()
 
-        const sRect = surfaceEl.getBoundingClientRect()
-        const left = Math.min(session.startX, moveEvent.clientX)
-        const right = Math.max(session.startX, moveEvent.clientX)
-        const top = Math.min(session.startY, moveEvent.clientY)
-        const bottom = Math.max(session.startY, moveEvent.clientY)
-
-        setLassoBox({
-          left: left - sRect.left,
-          top: top - sRect.top,
-          width: right - left,
-          height: bottom - top,
-        })
-
-        const nextState = computeLassoSelection(
-          editor.view,
-          { left, top, right, bottom },
-          { x: session.startX, y: session.startY },
-          session.mode,
-          session.baseState,
-          session.excludeMode
-        )
-        setMultiSelectState(editor, nextState)
+        updateLassoGeometryAndSelection()
+        updateAutoScroll(moveEvent.clientY)
       }
 
       const onWindowUp = (upEvent: PointerEvent) => {
         if (upEvent.type === 'pointerup' && upEvent.button !== 2) return
-        window.removeEventListener('pointermove', onWindowMove)
-        window.removeEventListener('pointerup', onWindowUp)
-        window.removeEventListener('pointercancel', onWindowUp)
-        const session = lassoSessionRef.current
-        lassoSessionRef.current = null
-        setLassoBox(null)
-        if (session?.active) {
-          contextMenuCleanupTimer = setTimeout(cleanupContextMenu, 50)
+        const wasActive = Boolean(lassoSessionRef.current?.active)
+        teardownSession(wasActive)
+        if (wasActive && !editor.isDestroyed) {
           const finalState = getMultiSelectState(editor.state)
           if (finalState.selectedPositions.length > 0) {
             surfaceRef.current?.focus({ preventScroll: true })
           }
-        } else {
-          cleanupContextMenu()
         }
       }
 
+      const onWindowBlur = () => {
+        teardownSession(false)
+      }
+
+      lassoCleanupRef.current = forceCleanup
       window.addEventListener('pointermove', onWindowMove)
       window.addEventListener('pointerup', onWindowUp)
       window.addEventListener('pointercancel', onWindowUp)
+      window.addEventListener('blur', onWindowBlur)
+      window.addEventListener('scroll', onWindowScroll, true)
     },
     [editor, shouldStartLasso]
   )
@@ -914,7 +1132,150 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
 
   useEffect(() => {
     setPendingBoxDrop(null)
+    setPendingImageDrop(null)
   }, [documentId])
+
+  useEffect(() => {
+    if (!pendingImageDrop) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        setPendingImageDrop(null)
+      }
+    }
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null
+      if (
+        pendingImageDropMenuRef.current &&
+        target &&
+        pendingImageDropMenuRef.current.contains(target)
+      ) {
+        return
+      }
+      setPendingImageDrop(null)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('pointerdown', onPointerDown, true)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('pointerdown', onPointerDown, true)
+    }
+  }, [pendingImageDrop])
+
+  const handleConfirmImageDrop = useCallback(
+    (mode: 'replace' | 'block' | 'inline') => {
+      if (!pendingImageDrop) return
+      const req = pendingImageDrop
+      setPendingImageDrop(null)
+
+      void (async () => {
+        const items: Array<{
+          src: string
+          alt: string
+          mediaId: string | null
+          matched?: boolean
+        }> = []
+
+        if (req.source === 'assets') {
+          for (const asset of req.assets) {
+            items.push({
+              src: getAssetOriginalUrl(asset),
+              alt: asset.original_name,
+              mediaId: asset.id,
+              matched: false,
+            })
+          }
+        } else {
+          const targetFolderId = useAppStore.getState().editorImageUploadFolderId
+          for (const file of req.files) {
+            const uploaded = await uploadImageFile(file, file.name, { targetFolderId })
+            if (uploaded.src) {
+              items.push({
+                src: uploaded.src,
+                alt: file.name,
+                mediaId: uploaded.mediaId,
+                matched: uploaded.matched,
+              })
+            }
+          }
+        }
+
+        const liveEditor = editorRef.current
+        if (!liveEditor || liveEditor.isDestroyed || items.length === 0) return
+
+        if (mode === 'replace' && req.targetImage) {
+          const first = items[0]
+          const { pos, nodeType } = req.targetImage
+          if (pos >= 0 && pos < liveEditor.state.doc.content.size) {
+            const liveNode = liveEditor.state.doc.nodeAt(pos)
+            if (liveNode && liveNode.type.name === nodeType) {
+              const nextAttrs =
+                nodeType === 'image'
+                  ? {
+                      ...liveNode.attrs,
+                      src: first.src,
+                      alt: first.alt,
+                      mediaId: first.mediaId,
+                      width: null,
+                      height: null,
+                    }
+                  : {
+                      ...liveNode.attrs,
+                      src: first.src,
+                      alt: first.alt,
+                      mediaId: first.mediaId,
+                      width: null,
+                      height: liveNode.attrs.height ?? 32,
+                    }
+              liveEditor.view.dispatch(liveEditor.state.tr.setNodeMarkup(pos, undefined, nextAttrs))
+              liveEditor.commands.focus()
+            }
+          }
+        } else if (mode === 'block') {
+          let insertPos = req.dropPos ?? liveEditor.state.selection.from
+          for (const item of items) {
+            const clamped = Math.min(Math.max(0, insertPos), liveEditor.state.doc.content.size)
+            const imageNode = {
+              type: 'image',
+              attrs: { src: item.src, alt: item.alt, mediaId: item.mediaId },
+            }
+            const contentToInsert =
+              liveEditor.state.doc.resolve(clamped).depth === 0
+                ? { type: 'boxBlock', attrs: { width: 100, collapsed: false }, content: [imageNode] }
+                : imageNode
+            liveEditor.chain().focus().insertContentAt(clamped, contentToInsert).run()
+            insertPos = liveEditor.state.selection.to
+          }
+        } else {
+          let insertPos = req.dropPos ?? liveEditor.state.selection.from
+          for (const item of items) {
+            const clamped = Math.min(Math.max(0, insertPos), liveEditor.state.doc.content.size)
+            const $pos = liveEditor.state.doc.resolve(clamped)
+            const inlineNode = {
+              type: 'inlineImage',
+              attrs: { src: item.src, alt: item.alt, height: 32, mediaId: item.mediaId },
+            }
+            const contentToInsert = $pos.parent.isTextblock
+              ? inlineNode
+              : $pos.depth === 0
+                ? {
+                    type: 'boxBlock',
+                    attrs: { width: 100, collapsed: false },
+                    content: [{ type: 'paragraph', content: [inlineNode] }],
+                  }
+                : { type: 'paragraph', content: [inlineNode] }
+            liveEditor.chain().focus().insertContentAt(clamped, contentToInsert).run()
+            insertPos = liveEditor.state.selection.to
+          }
+        }
+
+        if (items.some((i) => i.matched)) {
+          showImageLinkHint('已识别素材库原图（直接引用，未重复拷贝）')
+        }
+      })()
+    },
+    [pendingImageDrop, showImageLinkHint]
+  )
 
   useEffect(() => {
     if (!pendingBoxDrop) return
@@ -950,6 +1311,60 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
       .catch(() => { })
   }, [])
 
+  const handleAssetTagsChanged = useCallback(() => {
+    setLocalAssetTagVersion((v) => v + 1)
+    tags.bumpTagVersion()
+    onEntityTagsChanged?.()
+  }, [tags.bumpTagVersion, onEntityTagsChanged])
+
+  const handleConfirmImageDialog = useCallback(
+    (payload: { src: string; alt: string; mediaId: string | null; matched?: boolean }) => {
+      if (!editor || editor.isDestroyed || !imageDialogRequest) return
+      const { mode, targetPos } = imageDialogRequest
+      if (mode === 'replace') {
+        if (targetPos >= 0 && targetPos < editor.state.doc.content.size) {
+          const existing = editor.state.doc.nodeAt(targetPos)
+          if (existing && existing.type.name === 'image') {
+            const tr = editor.state.tr.setNodeMarkup(targetPos, undefined, {
+              ...existing.attrs,
+              src: payload.src,
+              alt: payload.alt,
+              mediaId: payload.mediaId,
+              width: null,
+              height: null,
+            })
+            editor.view.dispatch(tr)
+            editor.commands.focus()
+          }
+        }
+      } else {
+        const clampedPos = Math.min(Math.max(0, targetPos), editor.state.doc.content.size)
+        const imageType = editor.state.schema.nodes.image
+        if (imageType) {
+          const imgNode = imageType.create({
+            src: payload.src,
+            alt: payload.alt,
+            mediaId: payload.mediaId,
+          })
+          const tr = editor.state.tr.insert(clampedPos, imgNode)
+          const afterPos = clampedPos + imgNode.nodeSize
+          if (afterPos <= tr.doc.content.size) {
+            const $after = tr.doc.resolve(afterPos)
+            if ($after.nodeBefore?.type.name === 'image') {
+              tr.setSelection(new GapCursor($after))
+            }
+          }
+          editor.view.dispatch(tr.scrollIntoView())
+          editor.commands.focus()
+        }
+      }
+      if (payload.matched) {
+        showImageLinkHint('已识别素材库原图（直接引用，未重复拷贝）')
+      }
+    },
+    [editor, imageDialogRequest, showImageLinkHint]
+  )
+
   const boxEditorContextValue = useMemo(
     () => ({
       editorId,
@@ -973,6 +1388,12 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
       onOverrideInheritedTag: tags.handleOverrideInheritedTag,
       onEditBoxTimestamp: handleEditBoxTimestamp,
       onOpenAssetById: handleOpenAssetById,
+      tagRepo,
+      assetRepo,
+      folderRepo,
+      assetTagVersion,
+      onAssetTagsChanged: handleAssetTagsChanged,
+      onOpenImageDialog: setImageDialogRequest,
       isDateSorted: sortMode !== 'manual',
       syncGroupRefs,
       onNavigateToDocument,
@@ -1001,6 +1422,11 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
       handleOpenBatchTagPicker,
       handleEditBoxTimestamp,
       handleOpenAssetById,
+      tagRepo,
+      assetRepo,
+      folderRepo,
+      assetTagVersion,
+      handleAssetTagsChanged,
       sortMode,
       syncGroupRefs,
       onNavigateToDocument,
@@ -1057,7 +1483,10 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
           presets={tags.presets}
           tagPropsMap={tags.tagPropsMap}
           folderInheritedTags={tags.folderInheritedTags}
-          onTagsChanged={tags.bumpTagVersion}
+          onTagsChanged={() => {
+            tags.bumpTagVersion()
+            onEntityTagsChanged?.()
+          }}
           onTagClick={onTagClick}
           multiSelectState={multiSelectState}
           sortMode={sortMode}
@@ -1105,9 +1534,18 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
         <EditorOverlays
           editor={editor}
           assetRepo={assetRepo}
+          folderRepo={folderRepo}
+          tagRepo={tagRepo}
+          tagPropsMap={tags.tagPropsMap}
+          assetTagVersion={assetTagVersion}
+          onAssetTagsChanged={handleAssetTagsChanged}
+          onTagClick={onTagClick}
           lightboxState={lightboxState}
           onCloseLightbox={() => setLightboxState(null)}
           onOpenAssetInDatabase={onOpenAssetInDatabase}
+          imageDialogRequest={imageDialogRequest}
+          onCloseImageDialog={() => setImageDialogRequest(null)}
+          onConfirmImageDialog={handleConfirmImageDialog}
           showOutlineDates={showOutlineDates}
           showOutlineHeadings={showOutlineHeadings}
           onToggleOutlineDates={() => toggleDocumentDisplayOption(documentId, 'showOutlineDates')}
@@ -1143,6 +1581,77 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
           onRestoreDocumentFromSnapshot={snapshotsState.handleRestoreDocumentFromSnapshot}
           initialConfirmRestore={snapshotsState.initialConfirmRestore}
         />
+
+        {pendingImageDrop && (() => {
+          const count =
+            pendingImageDrop.source === 'assets'
+              ? pendingImageDrop.assets.length
+              : pendingImageDrop.files.length
+          const canReplace = Boolean(pendingImageDrop.targetImage && count === 1)
+          return (
+            <div
+              ref={pendingImageDropMenuRef}
+              data-testid="image-drop-choice-menu"
+              role="menu"
+              className="fixed z-[95] min-w-[176px] rounded-lg border border-border bg-popover p-1 shadow-lg text-popover-foreground animate-in fade-in zoom-in-95 duration-100"
+              style={{
+                left: Math.max(
+                  8,
+                  Math.min(
+                    pendingImageDrop.anchor.x,
+                    (typeof window !== 'undefined' ? window.innerWidth : 1024) - 196
+                  )
+                ),
+                top: Math.max(
+                  8,
+                  Math.min(
+                    pendingImageDrop.anchor.y,
+                    (typeof window !== 'undefined' ? window.innerHeight : 768) - 148
+                  )
+                ),
+              }}
+            >
+              <div className="px-2 py-1 text-[11px] font-medium text-muted-foreground border-b border-border/60 mb-1">
+                {count > 1 ? `拖入 ${count} 张图片` : '拖入图片'}
+              </div>
+              {canReplace && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="image-drop-action-replace"
+                  onClick={() => handleConfirmImageDrop('replace')}
+                  className="w-full flex items-center gap-2 px-2 py-1.5 text-xs rounded hover:bg-accent text-left transition-colors"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                  <span className="flex-1">替换该图片</span>
+                  <span className="text-[10px] text-muted-foreground">
+                    {pendingImageDrop.targetImage?.nodeType === 'inlineImage' ? '行内图' : '块图'}
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="image-drop-action-block"
+                onClick={() => handleConfirmImageDrop('block')}
+                className="w-full flex items-center gap-2 px-2 py-1.5 text-xs rounded hover:bg-accent text-left transition-colors"
+              >
+                <ImageIcon className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                <span>插入块级图片</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="image-drop-action-inline"
+                onClick={() => handleConfirmImageDrop('inline')}
+                className="w-full flex items-center gap-2 px-2 py-1.5 text-xs rounded hover:bg-accent text-left transition-colors"
+              >
+                <Type className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                <span>插入行内图片</span>
+              </button>
+            </div>
+          )
+        })()}
 
         {pendingBoxDrop && (
           <div

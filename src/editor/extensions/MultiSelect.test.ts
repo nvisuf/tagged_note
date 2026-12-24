@@ -846,6 +846,95 @@ describe('MultiSelect extension & batch operations', () => {
     }
   })
 
+  it('keeps inner-box lasso scope using explicit startElement even when elementFromPoint returns null', () => {
+    const PlainBoxBlock = BoxBlock.extend({
+      addNodeView() {
+        return () => {
+          const dom = document.createElement('div')
+          dom.setAttribute('data-type', 'box-block')
+          dom.className = 'box-block-shell'
+          const contentDOM = document.createElement('div')
+          contentDOM.className = 'box-block-content'
+          dom.appendChild(contentDOM)
+          return { dom, contentDOM }
+        }
+      },
+    })
+    const ed = new Editor({
+      extensions: [
+        BoxDocument,
+        PlainBoxBlock,
+        MultiSelect(),
+        StarterKit.configure({ document: false }),
+        TextStyleKit,
+        BlockMetadata.configure({ types: ['boxBlock'] }),
+      ],
+      content: `
+        <div data-type="box-block" data-block-id="b1">
+          <p>First</p>
+          <p>Second</p>
+        </div>
+        <div data-type="box-block" data-block-id="b2">
+          <p>Other</p>
+        </div>
+      `,
+    })
+    try {
+      const b1Pos = findBoxPosById(ed, 'b1')
+      const b2Pos = findBoxPosById(ed, 'b2')
+      const p1Pos = b1Pos + 1
+      const p2Pos = p1Pos + ed.state.doc.nodeAt(p1Pos)!.nodeSize
+
+      const b1Dom = ed.view.nodeDOM(b1Pos) as HTMLElement
+      const b2Dom = ed.view.nodeDOM(b2Pos) as HTMLElement
+      const p1Dom = ed.view.nodeDOM(p1Pos) as HTMLElement
+      const p2Dom = ed.view.nodeDOM(p2Pos) as HTMLElement
+
+      const mkRect = (left: number, top: number, right: number, bottom: number) => ({
+        left,
+        top,
+        right,
+        bottom,
+        width: right - left,
+        height: bottom - top,
+      })
+      const rectMap = new Map<Element, ReturnType<typeof mkRect>>([
+        [b1Dom, mkRect(0, -100, 400, 120)],
+        [p1Dom, mkRect(10, -80, 300, -40)],
+        [p2Dom, mkRect(10, 40, 300, 80)],
+        [b2Dom, mkRect(0, 200, 400, 300)],
+      ])
+
+      const origGetRect = HTMLElement.prototype.getBoundingClientRect
+      const origElemFromPoint = (document as any).elementFromPoint
+      HTMLElement.prototype.getBoundingClientRect = function () {
+        const hit = rectMap.get(this)
+        if (hit) return hit as DOMRect
+        return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
+      }
+      // Simulate start point scrolled off-screen so elementFromPoint returns null
+      ;(document as any).elementFromPoint = () => null
+
+      try {
+        const res = computeLassoSelection(
+          ed.view,
+          { left: 5, top: -90, right: 310, bottom: 90 },
+          { x: 10, y: -70 },
+          'replace',
+          { selectedPositions: [], excludedPositions: [], anchorPos: null },
+          false,
+          p1Dom
+        )
+        expect(res.selectedPositions).toEqual([p1Pos, p2Pos])
+      } finally {
+        HTMLElement.prototype.getBoundingClientRect = origGetRect
+        ;(document as any).elementFromPoint = origElemFromPoint
+      }
+    } finally {
+      ed.destroy()
+    }
+  })
+
   it('batch-removes partial, all, and nested listItems cleanly with single-step undo', () => {
     const ed = createTestEditor(`
       <div data-type="box-block" data-block-id="b1">

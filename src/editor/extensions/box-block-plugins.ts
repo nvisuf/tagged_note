@@ -69,13 +69,13 @@ export function moveBoxBlockRelative(
   return tr.scrollIntoView()
 }
 
-function findScrollableContainer(startEl: HTMLElement): HTMLElement | null {
+export function findScrollableContainer(startEl: HTMLElement): HTMLElement | null {
   let el: HTMLElement | null = startEl.parentElement
   while (el) {
     const style = window.getComputedStyle(el)
     const overflowY = style.overflowY
     if (
-      (overflowY === 'auto' || overflowY === 'scroll') &&
+      (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay') &&
       el.scrollHeight > el.clientHeight
     ) {
       return el
@@ -433,7 +433,7 @@ export function createImageSideCursorPlugin(): Plugin {
         mousedown(view, event) {
           if (event.button !== 0 || !view.editable) return false
           const target = event.target as HTMLElement | null
-          if (!target || target.closest?.('[data-resize-handle]')) return false
+          if (!target || target.closest?.('[data-resize-handle], [data-image-tag-bar="true"]')) return false
 
           const container = target.closest?.(
             '[data-resize-container][data-node="image"]'

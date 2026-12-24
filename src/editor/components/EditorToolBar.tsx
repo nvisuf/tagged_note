@@ -1,16 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Editor } from '@tiptap/react'
 import {
+  Baseline,
   Bold,
   Code,
   FileCode2,
+  Highlighter,
   Image as ImageIcon,
   Italic,
+  Link2,
   List,
   Sigma,
   Strikethrough,
   Underline,
 } from 'lucide-react'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { uploadImageFile } from '../../services/asset-storage'
 import { useAppStore } from '../../store/useAppStore'
 import {
@@ -21,6 +25,9 @@ import {
   type MultiSelectState,
 } from '../extensions/MultiSelect'
 import { pasteHtmlBlockFromClipboard } from '../extensions/RawHtmlBlock'
+import { applyLinkToEditor, getActiveLinkRange, type ActiveLinkRange } from '../link-utils'
+import { ColorPickerPanel } from './ColorPickerPanel'
+import { LinkForm } from './LinkForm'
 
 interface EditorToolbarProps {
   editor: Editor | null
@@ -90,6 +97,16 @@ export const Toolbar = ({
   multiSelectState,
 }: EditorToolbarProps) => {
   const [pasteError, setPasteError] = useState<string | null>(null)
+  const [textColorOpen, setTextColorOpen] = useState(false)
+  const [highlightColorOpen, setHighlightColorOpen] = useState(false)
+  const [linkPopoverOpen, setLinkPopoverOpen] = useState(false)
+  const [linkSnapshot, setLinkSnapshot] = useState<{
+    from: number
+    to: number
+    initialHref: string
+    initialText: string
+    linkRange: ActiveLinkRange | null
+  }>({ from: 0, to: 0, initialHref: '', initialText: '', linkRange: null })
   const errorTimerRef = useRef<number | null>(null)
   const inlineFileInputRef = useRef<HTMLInputElement | null>(null)
 
@@ -123,18 +140,101 @@ export const Toolbar = ({
   const hasInlineImage = Boolean(editor.schema.nodes.inlineImage)
   const hasInlineMath = Boolean(editor.schema.nodes.inlineMath)
   const hasTextStyle = Boolean(editor.schema.marks.textStyle)
-  const currentFontFamily = (editor.getAttributes('textStyle').fontFamily as string) || ''
-  const currentFontSize = (editor.getAttributes('textStyle').fontSize as string) || ''
+  const hasLink = Boolean(editor.schema.marks.link)
+  const isLinkActive = hasLink && editor.isActive('link')
+  const textStyleAttrs = editor.getAttributes('textStyle')
+  const currentFontFamily = (textStyleAttrs.fontFamily as string) || ''
+  const currentFontSize = (textStyleAttrs.fontSize as string) || ''
   const hasMultiSelect = Boolean(multiSelectState && multiSelectState.selectedPositions.length > 0)
+  const currentTextColor = hasMultiSelect ? null : ((textStyleAttrs.color as string) || null)
+  const currentHighlightColor = hasMultiSelect
+    ? null
+    : ((textStyleAttrs.backgroundColor as string) || null)
   const multiSummary =
     hasMultiSelect && multiSelectState
       ? getMultiSelectSummary(editor.state.doc, multiSelectState)
       : null
 
+  const applyTextColor = (color: string | null) => {
+    if (hasMultiSelect && multiSelectState) {
+      batchApplyInlineMark(
+        editor,
+        multiSelectState.selectedPositions,
+        multiSelectState.excludedPositions,
+        { type: 'color', value: color }
+      )
+    } else if (color) {
+      editor.commands.setColor(color)
+    } else {
+      editor.commands.unsetColor()
+    }
+  }
+
+  const applyHighlightColor = (color: string | null) => {
+    if (hasMultiSelect && multiSelectState) {
+      batchApplyInlineMark(
+        editor,
+        multiSelectState.selectedPositions,
+        multiSelectState.excludedPositions,
+        { type: 'backgroundColor', value: color }
+      )
+    } else if (color) {
+      editor.commands.setBackgroundColor(color)
+    } else {
+      editor.commands.unsetBackgroundColor()
+    }
+  }
+
   const handleInsertInlineMath = () => {
     const latex = window.prompt('输入行内 LaTeX 公式', 'x^2 + y^2 = z^2')
     if (!latex || !latex.trim()) return
     editor.chain().focus().insertInlineMath({ latex: latex.trim() }).run()
+  }
+
+  const handleLinkPopoverOpenChange = (open: boolean) => {
+    if (open) {
+      const linkRange = getActiveLinkRange(editor)
+      const { from, to } = editor.state.selection
+      const selectedText =
+        !linkRange && from < to ? editor.state.doc.textBetween(from, to, ' ', '') : ''
+      setLinkSnapshot({
+        from,
+        to,
+        initialHref: linkRange?.href ?? '',
+        initialText: linkRange?.text ?? selectedText,
+        linkRange,
+      })
+    }
+    setLinkPopoverOpen(open)
+  }
+
+  const handleSubmitLink = ({ href, text }: { href: string; text: string }) => {
+    const result = applyLinkToEditor(editor, {
+      href,
+      text,
+      range: linkSnapshot.linkRange,
+      selectionRange: linkSnapshot.linkRange
+        ? null
+        : { from: linkSnapshot.from, to: linkSnapshot.to },
+    })
+    if (result.ok) {
+      setLinkPopoverOpen(false)
+    }
+  }
+
+  const handleRemoveLink = () => {
+    if (linkSnapshot.linkRange) {
+      editor
+        .chain()
+        .focus()
+        .setTextSelection({ from: linkSnapshot.linkRange.from, to: linkSnapshot.linkRange.to })
+        .unsetLink()
+        .setTextSelection(linkSnapshot.linkRange.to)
+        .run()
+    } else {
+      editor.chain().focus().extendMarkRange('link').unsetLink().run()
+    }
+    setLinkPopoverOpen(false)
   }
 
   const handlePasteHtml = async () => {
@@ -218,6 +318,88 @@ export const Toolbar = ({
               </option>
             ))}
           </select>
+
+          <Popover open={textColorOpen} onOpenChange={setTextColorOpen}>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                data-testid="toolbar-text-color-btn"
+                onMouseDown={(e) => e.preventDefault()}
+                title="字体颜色"
+                aria-label="字体颜色"
+                className={`relative p-1.5 rounded hover:bg-accent text-xs ${
+                  currentTextColor ? 'bg-accent/60 text-foreground' : 'text-muted-foreground'
+                }`}
+              >
+                <Baseline className="w-4 h-4" />
+                <span
+                  className="pointer-events-none absolute left-1.5 right-1.5 bottom-1 h-[2.5px] rounded-full"
+                  style={{ backgroundColor: currentTextColor ?? 'currentColor' }}
+                />
+              </button>
+            </PopoverTrigger>
+            <PopoverContent
+              align="start"
+              onOpenAutoFocus={(e) => e.preventDefault()}
+              className="w-auto p-2.5"
+            >
+              <ColorPickerPanel
+                title="字体颜色"
+                presetVariant="text"
+                value={currentTextColor}
+                onChange={applyTextColor}
+                onCommit={(_c, meta) => {
+                  if (meta?.source === 'swatch' || meta?.source === 'clear') {
+                    setTextColorOpen(false)
+                    if (!hasMultiSelect) {
+                      editor.commands.focus()
+                    }
+                  }
+                }}
+              />
+            </PopoverContent>
+          </Popover>
+
+          <Popover open={highlightColorOpen} onOpenChange={setHighlightColorOpen}>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                data-testid="toolbar-highlight-color-btn"
+                onMouseDown={(e) => e.preventDefault()}
+                title="文字高亮"
+                aria-label="文字高亮"
+                className={`relative p-1.5 rounded hover:bg-accent text-xs ${
+                  currentHighlightColor ? 'bg-accent/60 text-foreground' : 'text-muted-foreground'
+                }`}
+              >
+                <Highlighter className="w-4 h-4" />
+                <span
+                  className="pointer-events-none absolute left-1.5 right-1.5 bottom-1 h-[2.5px] rounded-full border border-border/50"
+                  style={{ backgroundColor: currentHighlightColor ?? 'transparent' }}
+                />
+              </button>
+            </PopoverTrigger>
+            <PopoverContent
+              align="start"
+              onOpenAutoFocus={(e) => e.preventDefault()}
+              className="w-auto p-2.5"
+            >
+              <ColorPickerPanel
+                title="文字高亮"
+                presetVariant="surface"
+                value={currentHighlightColor}
+                onChange={applyHighlightColor}
+                onCommit={(_c, meta) => {
+                  if (meta?.source === 'swatch' || meta?.source === 'clear') {
+                    setHighlightColorOpen(false)
+                    if (!hasMultiSelect) {
+                      editor.commands.focus()
+                    }
+                  }
+                }}
+              />
+            </PopoverContent>
+          </Popover>
         </>
       )}
 
@@ -281,6 +463,43 @@ export const Toolbar = ({
           </button>
         )
       })}
+
+      {hasLink && (
+        <Popover open={linkPopoverOpen} onOpenChange={handleLinkPopoverOpenChange}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              data-testid="toolbar-link-btn"
+              disabled={hasMultiSelect}
+              onMouseDown={(e) => e.preventDefault()}
+              title={hasMultiSelect ? '多选时不支持插入超链接' : '超链接 (Ctrl+K)'}
+              aria-label="超链接"
+              className={`p-1.5 rounded hover:bg-accent text-xs disabled:opacity-40 disabled:pointer-events-none ${
+                isLinkActive ? 'bg-accent text-accent-foreground' : 'text-muted-foreground'
+              }`}
+            >
+              <Link2 className="w-4 h-4" />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent
+            align="start"
+            onOpenAutoFocus={(e) => e.preventDefault()}
+            className="w-auto p-2.5"
+          >
+            <LinkForm
+              initialHref={linkSnapshot.initialHref}
+              initialText={linkSnapshot.initialText}
+              isEditing={Boolean(linkSnapshot.linkRange)}
+              onSubmit={handleSubmitLink}
+              onCancel={() => {
+                setLinkPopoverOpen(false)
+                editor.commands.focus()
+              }}
+              onRemove={linkSnapshot.linkRange ? handleRemoveLink : undefined}
+            />
+          </PopoverContent>
+        </Popover>
+      )}
 
       <div className="w-px h-4 bg-border mx-1" />
 

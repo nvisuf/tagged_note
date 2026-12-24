@@ -15,14 +15,21 @@ import { Label } from '../../components/ui/label'
 import { extractAssetIdFromSrc } from '../../db/backfill-assets'
 import { DEFAULT_STORAGE_ROOT_ID } from '../../types/domain'
 import type { AssetRepository } from '../../db/repositories/asset-repo'
+import type { FolderRepository } from '../../db/repositories/folder-repo'
+import type { TagRepository } from '../../db/repositories/tag-repo'
 import type { MaybeAsyncRepo } from '../../db/rpc-client'
+import type { EffectiveTagProperty } from '../../services/tag-schema-cache'
 import {
   BoxTimestampEditDialog,
   type BoxTimestampEditConfirmPayload,
 } from '../../editor/components/BoxTimestampEditDialog'
 import { DocumentHistoryDrawer } from '../../editor/components/DocumentHistoryDrawer'
 import { EditorOutline } from '../../editor/components/EditorOutline'
+import { EditorWordCount } from '../../editor/components/EditorWordCount'
 import { ImageLightbox, type LightboxImageItem } from '../../editor/components/ImageLightbox'
+import { ImageUrlImportDialog } from '../../editor/components/ImageUrlImportDialog'
+import type { EditorImageDialogRequest } from '../../editor/components/BoxEditorContext'
+import { LinkBubbleBar } from '../../editor/components/LinkBubbleBar'
 import { SnapshotDiffModal } from '../../editor/components/SnapshotDiffModal'
 import { parseFlexibleDateString } from '../../editor/extensions/DateDivider'
 import type {
@@ -129,9 +136,23 @@ const InsertDateDialog: React.FC<{
 interface EditorOverlaysProps {
   editor: Editor
   assetRepo?: MaybeAsyncRepo<AssetRepository>
+  folderRepo?: MaybeAsyncRepo<FolderRepository>
+  tagRepo?: MaybeAsyncRepo<TagRepository>
+  tagPropsMap?: Record<string, EffectiveTagProperty[]>
+  assetTagVersion?: number
+  onAssetTagsChanged?: () => void
+  onTagClick?: (tagId: string) => void
   lightboxState: { images: LightboxImageItem[]; initialIndex: number } | null
   onCloseLightbox: () => void
   onOpenAssetInDatabase?: (asset: Asset) => void
+  imageDialogRequest: EditorImageDialogRequest | null
+  onCloseImageDialog: () => void
+  onConfirmImageDialog: (payload: {
+    src: string
+    alt: string
+    mediaId: string | null
+    matched?: boolean
+  }) => void
   showOutlineDates: boolean
   showOutlineHeadings: boolean
   onToggleOutlineDates: () => void
@@ -169,9 +190,18 @@ interface EditorOverlaysProps {
 export const EditorOverlays: React.FC<EditorOverlaysProps> = ({
   editor,
   assetRepo,
+  folderRepo,
+  tagRepo,
+  tagPropsMap,
+  assetTagVersion,
+  onAssetTagsChanged,
+  onTagClick,
   lightboxState,
   onCloseLightbox,
   onOpenAssetInDatabase,
+  imageDialogRequest,
+  onCloseImageDialog,
+  onConfirmImageDialog,
   showOutlineDates,
   showOutlineHeadings,
   onToggleOutlineDates,
@@ -293,6 +323,15 @@ export const EditorOverlays: React.FC<EditorOverlaysProps> = ({
         images={lightboxState?.images ?? []}
         initialIndex={lightboxState?.initialIndex ?? null}
         onClose={onCloseLightbox}
+        assetRepo={assetRepo}
+        folderRepo={folderRepo}
+        tagRepo={tagRepo}
+        allTags={allTags}
+        presets={presets}
+        tagPropertiesMap={tagPropsMap}
+        externalTagVersion={assetTagVersion}
+        onAssetTagsChanged={onAssetTagsChanged}
+        onNavigateToTag={onTagClick}
         onOpenInDatabase={
           onOpenAssetInDatabase && assetRepo
             ? (item) => {
@@ -327,6 +366,10 @@ export const EditorOverlays: React.FC<EditorOverlaysProps> = ({
         onToggleHeadings={onToggleOutlineHeadings}
       />
 
+      <LinkBubbleBar editor={editor} />
+
+      <EditorWordCount editor={editor} />
+
       <BoxTimestampEditDialog
         open={editingBoxTimestampInfo !== null}
         onOpenChange={(open) => {
@@ -345,6 +388,16 @@ export const EditorOverlays: React.FC<EditorOverlaysProps> = ({
         editor={editor}
         open={insertDateDialogOpen}
         onOpenChange={onInsertDateDialogOpenChange}
+      />
+
+      <ImageUrlImportDialog
+        open={imageDialogRequest?.kind === 'url'}
+        onOpenChange={(open) => {
+          if (!open) onCloseImageDialog()
+        }}
+        mode={imageDialogRequest?.mode ?? 'insert'}
+        initialUrl={imageDialogRequest?.kind === 'url' ? imageDialogRequest.initialUrl : ''}
+        onConfirm={onConfirmImageDialog}
       />
 
       {activePicker && (

@@ -2,6 +2,18 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { ChevronLeft, ChevronRight, Database, X, ZoomIn, ZoomOut } from 'lucide-react'
+import { EntityTagBar } from '../../components/tags/EntityTagBar'
+import type { AssetRepository } from '../../db/repositories/asset-repo'
+import type { FolderRepository } from '../../db/repositories/folder-repo'
+import type { TagRepository } from '../../db/repositories/tag-repo'
+import type { MaybeAsyncRepo } from '../../db/rpc-client'
+import {
+  loadAssetFolderInheritedTags,
+  resolveImageAsset,
+} from '../../services/asset-tag-helper'
+import type { EffectiveTagInstance } from '../../services/tag-inheritance'
+import type { EffectiveTagProperty } from '../../services/tag-schema-cache'
+import type { Asset, Tag, TagPreset } from '../../types/domain'
 
 export interface LightboxImageItem {
   src: string
@@ -15,6 +27,15 @@ interface ImageLightboxProps {
   initialIndex: number | null
   onClose: () => void
   onOpenInDatabase?: (item: LightboxImageItem) => void
+  assetRepo?: MaybeAsyncRepo<AssetRepository>
+  folderRepo?: MaybeAsyncRepo<FolderRepository>
+  tagRepo?: MaybeAsyncRepo<TagRepository>
+  allTags?: Tag[]
+  presets?: TagPreset[]
+  tagPropertiesMap?: Record<string, EffectiveTagProperty[]>
+  externalTagVersion?: number
+  onAssetTagsChanged?: () => void
+  onNavigateToTag?: (tagId: string) => void
 }
 
 const MIN_SCALE = 0.25
@@ -59,10 +80,21 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({
   initialIndex,
   onClose,
   onOpenInDatabase,
+  assetRepo,
+  folderRepo,
+  tagRepo,
+  allTags,
+  presets,
+  tagPropertiesMap,
+  externalTagVersion = 0,
+  onAssetTagsChanged,
+  onNavigateToTag,
 }) => {
   const [scale, setScale] = useState(1)
   const [excludeInline, setExcludeInline] = useState(false)
   const [currentOriginalIndex, setCurrentOriginalIndex] = useState(0)
+  const [activeAsset, setActiveAsset] = useState<Asset | null>(null)
+  const [folderInheritedTags, setFolderInheritedTags] = useState<EffectiveTagInstance[]>([])
 
   const isOpen = initialIndex !== null && images.length > 0
 
@@ -92,6 +124,54 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({
   }
 
   const activeEntry = activeVisibleIdx >= 0 ? visibleEntries[activeVisibleIdx] : null
+  const activeSrc = activeEntry?.item.src ?? ''
+  const activeMediaId = activeEntry?.item.mediaId ?? null
+
+  useEffect(() => {
+    if (!isOpen || !activeSrc || !assetRepo || !tagRepo) {
+      setActiveAsset(null)
+      setFolderInheritedTags([])
+      return
+    }
+    let cancelled = false
+    void (async () => {
+      const asset = await resolveImageAsset({
+        src: activeSrc,
+        mediaId: activeMediaId,
+        assetRepo,
+      })
+      if (cancelled) return
+      setActiveAsset(asset)
+      if (!asset) {
+        setFolderInheritedTags([])
+        return
+      }
+      const inherited = await loadAssetFolderInheritedTags({
+        asset,
+        folderRepo,
+        tagRepo,
+        tagPropertiesMap,
+      })
+      if (!cancelled) setFolderInheritedTags(inherited)
+    })().catch(() => {
+      if (!cancelled) {
+        setActiveAsset(null)
+        setFolderInheritedTags([])
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [
+    isOpen,
+    activeSrc,
+    activeMediaId,
+    assetRepo,
+    folderRepo,
+    tagRepo,
+    tagPropertiesMap,
+    externalTagVersion,
+  ])
 
   const goPrev = useCallback(() => {
     if (visibleEntries.length <= 1 || activeVisibleIdx < 0) return
@@ -112,6 +192,13 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({
     if (!isOpen) return
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null
+      if (
+        target &&
+        target.closest('input, textarea, select, [contenteditable="true"]')
+      ) {
+        return
+      }
       if (e.key === 'Escape') {
         e.preventDefault()
         onClose()
@@ -144,7 +231,9 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({
       aria-modal="true"
       aria-label="图片全屏预览"
       className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-6 select-none"
-      onClick={onClose}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose()
+      }}
       onWheel={handleWheel}
     >
       {/* 右上角控制栏：排除行内图 + 计数 + 缩放 + 关闭 */}
@@ -289,20 +378,46 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({
         </div>
       )}
 
-      {/* 底部标题说明 */}
-      {activeEntry && (activeEntry.item.alt || activeEntry.item.isInline) && (
-        <div
-          className="fixed bottom-4 left-1/2 -translate-x-1/2 max-w-[80vw] flex items-center gap-2 px-3 py-1 rounded-full bg-zinc-900/85 border border-white/15 text-xs text-white/90 shadow-md"
-          onClick={(e) => e.stopPropagation()}
-        >
-          {activeEntry.item.isInline && (
-            <span className="shrink-0 px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 text-[10px]">
-              行内图
-            </span>
-          )}
-          {activeEntry.item.alt && <span className="truncate">{activeEntry.item.alt}</span>}
-        </div>
-      )}
+      {/* 底部标题说明与标签栏 */}
+      {activeEntry &&
+        (activeEntry.item.alt || activeEntry.item.isInline || (activeAsset && tagRepo)) && (
+          <div
+            data-testid="lightbox-bottom-bar"
+            className="fixed bottom-4 left-1/2 -translate-x-1/2 max-w-[85vw] flex flex-wrap items-center justify-center gap-2 px-3 py-1.5 rounded-2xl bg-zinc-900/90 border border-white/15 text-xs text-white/90 shadow-md"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {activeEntry.item.isInline && (
+              <span className="shrink-0 px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px]">
+                行内图
+              </span>
+            )}
+            {activeEntry.item.alt && (
+              <span className="truncate max-w-[30vw]">{activeEntry.item.alt}</span>
+            )}
+            {activeAsset && tagRepo && (
+              <div className="flex items-center gap-1 border-l border-white/20 pl-2">
+                <EntityTagBar
+                  entityType="asset"
+                  entityId={activeAsset.id}
+                  entityLabel={activeAsset.original_name}
+                  tagRepo={tagRepo}
+                  allTags={allTags ?? []}
+                  presets={presets ?? []}
+                  tagPropertiesMap={tagPropertiesMap ?? {}}
+                  parentEffectiveTags={folderInheritedTags}
+                  showInherited={true}
+                  externalVersion={externalTagVersion}
+                  onChanged={onAssetTagsChanged}
+                  onNavigateToTag={(tagId) => {
+                    onClose()
+                    onNavigateToTag?.(tagId)
+                  }}
+                  compact
+                />
+              </div>
+            )}
+          </div>
+        )}
     </div>,
     document.body
   )

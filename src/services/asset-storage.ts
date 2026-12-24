@@ -123,3 +123,70 @@ export async function uploadDataUrlImage(dataUrl: string): Promise<UploadedImage
   if (!parsed) return null
   return postBlobToAssets(parsed.blob, parsed.mimeType)
 }
+
+export type ImportImageFromUrlResult =
+  | {
+      ok: true
+      asset: UploadedImageAsset & { originalName?: string; sourceUrl?: string }
+    }
+  | {
+      ok: false
+      error: string
+    }
+
+/**
+ * Ask the local server to download an image URL and ingest it into the asset library.
+ */
+export async function importImageFromUrl(
+  url: string,
+  options?: UploadImageOptions
+): Promise<ImportImageFromUrlResult> {
+  if (typeof fetch !== 'function') {
+    return { ok: false, error: '当前环境不支持网络请求' }
+  }
+
+  try {
+    const res = await fetch('/api/assets/import-url', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        url,
+        targetFolderId: options?.targetFolderId?.trim() || null,
+      }),
+    })
+    const data = await res.json().catch(() => null)
+    if (!res.ok || !data?.ok) {
+      return {
+        ok: false,
+        error:
+          typeof data?.error === 'string' && data.error
+            ? data.error
+            : `下载图片失败 (HTTP ${res.status})`,
+      }
+    }
+
+    const resolvedId =
+      typeof data.assetId === 'string' && data.assetId
+        ? data.assetId
+        : typeof data.id === 'string' && data.id
+        ? data.id
+        : null
+    if (typeof data.url !== 'string' || !data.url || !resolvedId) {
+      return { ok: false, error: '服务端返回的素材信息不完整' }
+    }
+
+    return {
+      ok: true,
+      asset: {
+        src: data.url,
+        mediaId: resolvedId,
+        matched: data.matched === true ? true : undefined,
+        originalName: typeof data.originalName === 'string' ? data.originalName : undefined,
+        sourceUrl: typeof data.sourceUrl === 'string' ? data.sourceUrl : undefined,
+      },
+    }
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : '网络异常'
+    return { ok: false, error: `下载图片失败：${msg}` }
+  }
+}

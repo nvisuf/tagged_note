@@ -73,6 +73,7 @@ export interface DatabaseViewProps {
   onUpdateTabViewState?: (patch: DatabaseTabViewPatch) => void
   onFoldersChanged?: () => void | Promise<void>
   onDocumentsChanged?: () => void | Promise<void>
+  onEntityTagsChanged?: () => void
   onNavigateToDocument?: (documentId: string) => void
 }
 
@@ -85,6 +86,7 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
   onUpdateTabViewState,
   onFoldersChanged,
   onDocumentsChanged,
+  onEntityTagsChanged,
   onNavigateToDocument,
 }) => {
   const {
@@ -1075,6 +1077,7 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
             onTagsChanged={() => {
               void loadTagSchema()
               void refreshData()
+              onEntityTagsChanged?.()
             }}
           />
         ) : databaseInspectorOpen ? (
@@ -1110,6 +1113,7 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
             onTagsChanged={() => {
               void loadTagSchema()
               void refreshData()
+              onEntityTagsChanged?.()
             }}
           />
         ) : null}

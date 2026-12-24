@@ -15,6 +15,7 @@ import {
   wrapListItemsForBlockContainer,
   type ListContainerTypeName,
 } from '../list-helpers'
+import { supportsBlockBackgroundColor } from './BlockBackgroundColor'
 
 export interface MultiSelectState {
   selectedPositions: number[]
@@ -51,6 +52,8 @@ export type InlineMarkAction =
   | { type: 'toggleMark'; mark: 'bold' | 'italic' | 'strike' | 'underline' | 'code' }
   | { type: 'fontFamily'; value: string | null }
   | { type: 'fontSize'; value: string | null }
+  | { type: 'color'; value: string | null }
+  | { type: 'backgroundColor'; value: string | null }
 
 export type BatchConvertTarget =
   | 'paragraph'
@@ -578,14 +581,17 @@ export function computeLassoSelection(
   startPoint: { x: number; y: number },
   mode: 'replace' | 'toggle',
   currentState: MultiSelectState,
-  excludeMode: boolean
+  excludeMode: boolean,
+  startElement?: HTMLElement | null
 ): MultiSelectState {
   const { doc } = view.state
   const normalizedPrev = normalizeMultiSelectState(doc, currentState)
   const startEl =
-    typeof document !== 'undefined'
-      ? (document.elementFromPoint(startPoint.x, startPoint.y) as HTMLElement | null)
-      : null
+    startElement !== undefined
+      ? startElement
+      : typeof document !== 'undefined' && typeof document.elementFromPoint === 'function'
+        ? (document.elementFromPoint(startPoint.x, startPoint.y) as HTMLElement | null)
+        : null
 
   // Exclude-subbox path: Ctrl+Alt+Drag inside a selected parent box toggles intersecting child boxBlocks
   if (excludeMode && normalizedPrev.selectedPositions.length > 0) {
@@ -951,7 +957,7 @@ export function batchApplyInlineMark(
   } else {
     const textStyleType = state.schema.marks.textStyle
     if (!textStyleType) return false
-    const attrKey = action.type === 'fontFamily' ? 'fontFamily' : 'fontSize'
+    const attrKey = action.type
     const nextVal = action.value && action.value.trim() ? action.value.trim() : null
 
     for (const r of ranges) {
@@ -1530,6 +1536,55 @@ export function batchSetBoxesCollapsed(
       changed = true
     }
   }
+  if (!changed) return false
+  tr.setMeta('keepMultiSelect', true)
+  tr.setMeta('skipAutoDateDivider', true)
+  editor.view.dispatch(tr)
+  return true
+}
+
+export function batchSetNodesBackgroundColor(
+  editor: Editor,
+  selectedPositions: number[],
+  backgroundColor: string | null,
+  scope: 'boxBlock' | 'innerBlock' = 'innerBlock'
+): boolean {
+  const { state } = editor
+  const normalized = normalizeMultiSelectState(state.doc, {
+    selectedPositions,
+    excludedPositions: [],
+    anchorPos: null,
+  })
+  if (normalized.selectedPositions.length === 0) return false
+
+  const nextVal =
+    typeof backgroundColor === 'string' && backgroundColor.trim()
+      ? backgroundColor.trim()
+      : null
+  const tr = state.tr
+  let changed = false
+
+  for (const pos of normalized.selectedPositions) {
+    const node = state.doc.nodeAt(pos)
+    if (!node) continue
+    const matches =
+      scope === 'boxBlock'
+        ? node.type.name === 'boxBlock'
+        : supportsBlockBackgroundColor(node.type.name)
+    if (!matches) continue
+    const currentVal =
+      typeof node.attrs.backgroundColor === 'string' && node.attrs.backgroundColor.trim()
+        ? node.attrs.backgroundColor.trim()
+        : null
+    if (currentVal === nextVal) continue
+    tr.setNodeMarkup(pos, undefined, {
+      ...node.attrs,
+      backgroundColor: nextVal,
+      ...(scope === 'boxBlock' ? { updatedAt: Date.now() } : {}),
+    })
+    changed = true
+  }
+
   if (!changed) return false
   tr.setMeta('keepMultiSelect', true)
   tr.setMeta('skipAutoDateDivider', true)

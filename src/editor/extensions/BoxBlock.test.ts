@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { Editor } from '@tiptap/core'
 import { GapCursor } from '@tiptap/pm/gapcursor'
-import { TextSelection } from '@tiptap/pm/state'
+import { NodeSelection, TextSelection } from '@tiptap/pm/state'
 import StarterKit from '@tiptap/starter-kit'
 import Image from '@tiptap/extension-image'
 import Mathematics from '@tiptap/extension-mathematics'
@@ -18,10 +18,15 @@ import { loadBoxDocFromSqlite, saveBoxDocToSqlite } from '../box-sqlite-sync'
 import {
   BoxBlock,
   BoxDocument,
+  DEFAULT_BOX_HEIGHT,
+  MIN_BOX_HEIGHT,
   PreventTabFocusEscape,
+  clampBoxHeightDrag,
   getBoxSummaryText,
   getImageSideCursor,
   moveBoxBlockRelative,
+  normalizeBoxHeight,
+  resolveBoxHeightDoubleClick,
   snapBoxWidth,
   unwrapNearestBlockquote,
 } from './BoxBlock'
@@ -1510,6 +1515,396 @@ describe('Chinese IME composition & Backspace cursor guards', () => {
       editor.destroy()
       host.remove()
       externalInput.remove()
+    }
+  })
+})
+
+describe('Block image Backspace and Delete handling', () => {
+  const pressKey = (editor: Editor, key: 'Backspace' | 'Delete') =>
+    editor.view.someProp('handleKeyDown', (fn) =>
+      fn(editor.view, new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+    )
+
+  it('deletes only-child image on GapCursor-after or NodeSelection and leaves an empty paragraph', () => {
+    const editor = createBoxEditor(
+      `<div data-type="box-block"><img src="https://example.com/a.png" alt="A" /></div>`
+    )
+    try {
+      let imgPos = -1
+      let imgSize = 0
+      editor.state.doc.descendants((node, pos) => {
+        if (node.type.name === 'image') {
+          imgPos = pos
+          imgSize = node.nodeSize
+          return false
+        }
+        return true
+      })
+      expect(imgPos).toBeGreaterThan(0)
+
+      // GapCursor after image + Backspace
+      editor.view.dispatch(
+        editor.state.tr.setSelection(new GapCursor(editor.state.doc.resolve(imgPos + imgSize)))
+      )
+      expect(pressKey(editor, 'Backspace')).toBe(true)
+      expect(editor.state.doc.child(0).childCount).toBe(1)
+      expect(editor.state.doc.child(0).firstChild?.type.name).toBe('paragraph')
+      expect(editor.state.selection instanceof TextSelection).toBe(true)
+
+      // Undo and test NodeSelection + Backspace
+      editor.commands.undo()
+      editor.view.dispatch(
+        editor.state.tr.setSelection(NodeSelection.create(editor.state.doc, imgPos))
+      )
+      expect(pressKey(editor, 'Backspace')).toBe(true)
+      expect(editor.state.doc.child(0).firstChild?.type.name).toBe('paragraph')
+
+      // Undo and test NodeSelection + Delete
+      editor.commands.undo()
+      editor.view.dispatch(
+        editor.state.tr.setSelection(NodeSelection.create(editor.state.doc, imgPos))
+      )
+      expect(pressKey(editor, 'Delete')).toBe(true)
+      expect(editor.state.doc.child(0).firstChild?.type.name).toBe('paragraph')
+    } finally {
+      editor.destroy()
+    }
+  })
+
+  it('deletes image after a paragraph and moves cursor to the end of that paragraph', () => {
+    const editor = createBoxEditor(
+      `<div data-type="box-block"><p>前文</p><img src="https://example.com/a.png" alt="A" /></div>`
+    )
+    try {
+      let imgPos = -1
+      let imgSize = 0
+      editor.state.doc.descendants((node, pos) => {
+        if (node.type.name === 'image') {
+          imgPos = pos
+          imgSize = node.nodeSize
+          return false
+        }
+        return true
+      })
+
+      editor.view.dispatch(
+        editor.state.tr.setSelection(new GapCursor(editor.state.doc.resolve(imgPos + imgSize)))
+      )
+      expect(pressKey(editor, 'Backspace')).toBe(true)
+      expect(editor.state.doc.child(0).childCount).toBe(1)
+      expect(editor.state.doc.child(0).firstChild?.textContent).toBe('前文')
+      expect(editor.state.selection instanceof TextSelection).toBe(true)
+      expect(editor.state.selection.$from.parentOffset).toBe(2)
+    } finally {
+      editor.destroy()
+    }
+  })
+
+  it('deletes the first image when Backspace is pressed on GapCursor between two consecutive images', () => {
+    const editor = createBoxEditor(
+      `<div data-type="box-block"><img src="https://example.com/1.png" alt="第一张" /><img src="https://example.com/2.png" alt="第二张" /></div>`
+    )
+    try {
+      const positions: number[] = []
+      let firstSize = 0
+      editor.state.doc.descendants((node, pos) => {
+        if (node.type.name === 'image') {
+          positions.push(pos)
+          if (positions.length === 1) firstSize = node.nodeSize
+        }
+        return true
+      })
+      expect(positions).toHaveLength(2)
+
+      // GapCursor between img1 and img2
+      editor.view.dispatch(
+        editor.state.tr.setSelection(new GapCursor(editor.state.doc.resolve(positions[0] + firstSize)))
+      )
+      expect(pressKey(editor, 'Backspace')).toBe(true)
+      const box = editor.state.doc.child(0)
+      expect(box.childCount).toBe(1)
+      expect(box.firstChild?.attrs.alt).toBe('第二张')
+      expect(editor.state.selection instanceof GapCursor).toBe(true)
+    } finally {
+      editor.destroy()
+    }
+  })
+
+  it('removes empty paragraph immediately after image on 1st Backspace and deletes image on 2nd', () => {
+    const editor = createBoxEditor(
+      `<div data-type="box-block"><img src="https://example.com/a.png" alt="A" /><p></p></div>`
+    )
+    try {
+      let emptyParaTextPos = -1
+      editor.state.doc.descendants((node, pos) => {
+        if (node.type.name === 'paragraph') {
+          emptyParaTextPos = pos + 1
+          return false
+        }
+        return true
+      })
+      editor.commands.setTextSelection(emptyParaTextPos)
+
+      expect(pressKey(editor, 'Backspace')).toBe(true)
+      expect(editor.state.doc.child(0).childCount).toBe(1)
+      expect(editor.state.doc.child(0).firstChild?.type.name).toBe('image')
+      expect(editor.state.selection instanceof GapCursor).toBe(true)
+
+      expect(pressKey(editor, 'Backspace')).toBe(true)
+      expect(editor.state.doc.child(0).childCount).toBe(1)
+      expect(editor.state.doc.child(0).firstChild?.type.name).toBe('paragraph')
+    } finally {
+      editor.destroy()
+    }
+  })
+
+  it('handles Backspace on GapCursor before image after empty paragraph and non-empty paragraph', () => {
+    const editor1 = createBoxEditor(
+      `<div data-type="box-block"><p></p><img src="https://example.com/a.png" alt="A" /></div>`
+    )
+    try {
+      let imgPos = -1
+      editor1.state.doc.descendants((node, pos) => {
+        if (node.type.name === 'image') {
+          imgPos = pos
+          return false
+        }
+        return true
+      })
+      editor1.view.dispatch(
+        editor1.state.tr.setSelection(new GapCursor(editor1.state.doc.resolve(imgPos)))
+      )
+      expect(pressKey(editor1, 'Backspace')).toBe(true)
+      expect(editor1.state.doc.child(0).childCount).toBe(1)
+      expect(editor1.state.doc.child(0).firstChild?.type.name).toBe('image')
+      expect(editor1.state.selection instanceof GapCursor).toBe(true)
+    } finally {
+      editor1.destroy()
+    }
+
+    const editor2 = createBoxEditor(
+      `<div data-type="box-block"><p>标题文字</p><img src="https://example.com/a.png" alt="A" /></div>`
+    )
+    try {
+      let imgPos = -1
+      editor2.state.doc.descendants((node, pos) => {
+        if (node.type.name === 'image') {
+          imgPos = pos
+          return false
+        }
+        return true
+      })
+      editor2.view.dispatch(
+        editor2.state.tr.setSelection(new GapCursor(editor2.state.doc.resolve(imgPos)))
+      )
+      expect(pressKey(editor2, 'Backspace')).toBe(true)
+      expect(editor2.state.doc.child(0).childCount).toBe(2)
+      expect(editor2.state.selection instanceof TextSelection).toBe(true)
+      expect(editor2.state.selection.$from.parent.textContent).toBe('标题文字')
+      expect(editor2.state.selection.$from.parentOffset).toBe(4)
+    } finally {
+      editor2.destroy()
+    }
+  })
+
+  it('unwraps nested box on Backspace before its first-child image (both at index 0 and after a paragraph)', () => {
+    const editorFirst = createBoxEditor(
+      `<div data-type="box-block"><div data-type="box-block"><img src="https://example.com/a.png" alt="A" /></div></div>`
+    )
+    try {
+      let imgPos = -1
+      editorFirst.state.doc.descendants((node, pos) => {
+        if (node.type.name === 'image') {
+          imgPos = pos
+          return false
+        }
+        return true
+      })
+      editorFirst.view.dispatch(
+        editorFirst.state.tr.setSelection(new GapCursor(editorFirst.state.doc.resolve(imgPos)))
+      )
+      expect(pressKey(editorFirst, 'Backspace')).toBe(true)
+      expect(editorFirst.state.doc.child(0).childCount).toBe(1)
+      expect(editorFirst.state.doc.child(0).firstChild?.type.name).toBe('image')
+      expect(editorFirst.state.selection instanceof GapCursor).toBe(true)
+    } finally {
+      editorFirst.destroy()
+    }
+
+    const editorAfterPara = createBoxEditor(
+      `<div data-type="box-block"><p>外层段落</p><div data-type="box-block"><img src="https://example.com/a.png" alt="A" /></div></div>`
+    )
+    try {
+      let imgPos = -1
+      editorAfterPara.state.doc.descendants((node, pos) => {
+        if (node.type.name === 'image') {
+          imgPos = pos
+          return false
+        }
+        return true
+      })
+      editorAfterPara.view.dispatch(
+        editorAfterPara.state.tr.setSelection(new GapCursor(editorAfterPara.state.doc.resolve(imgPos)))
+      )
+      expect(pressKey(editorAfterPara, 'Backspace')).toBe(true)
+      const outer = editorAfterPara.state.doc.child(0)
+      expect(outer.childCount).toBe(2)
+      expect(outer.child(0).type.name).toBe('paragraph')
+      expect(outer.child(1).type.name).toBe('image')
+      expect(editorAfterPara.state.selection instanceof GapCursor).toBe(true)
+      expect(editorAfterPara.state.selection.$from.nodeAfter?.type.name).toBe('image')
+    } finally {
+      editorAfterPara.destroy()
+    }
+  })
+
+  it('merges sibling box into previous box on Backspace before image (empty prev box & dateDivider)', () => {
+    const editorEmptyPrev = createBoxEditor(
+      `<div data-type="box-block"><p></p></div><div data-type="box-block"><img src="https://example.com/a.png" alt="A" /></div>`
+    )
+    try {
+      let imgPos = -1
+      editorEmptyPrev.state.doc.descendants((node, pos) => {
+        if (node.type.name === 'image') {
+          imgPos = pos
+          return false
+        }
+        return true
+      })
+      editorEmptyPrev.view.dispatch(
+        editorEmptyPrev.state.tr.setSelection(new GapCursor(editorEmptyPrev.state.doc.resolve(imgPos)))
+      )
+      expect(pressKey(editorEmptyPrev, 'Backspace')).toBe(true)
+      expect(editorEmptyPrev.state.doc.childCount).toBe(1)
+      expect(editorEmptyPrev.state.doc.child(0).childCount).toBe(1)
+      expect(editorEmptyPrev.state.doc.child(0).firstChild?.type.name).toBe('image')
+      expect(editorEmptyPrev.state.selection instanceof GapCursor).toBe(true)
+    } finally {
+      editorEmptyPrev.destroy()
+    }
+
+    const editorDivider = new Editor({
+      extensions: [
+        BoxTimelineDocument,
+        BoxBlock,
+        DateDivider,
+        StarterKit.configure({ document: false, trailingNode: false }),
+        Image,
+      ],
+      content: {
+        type: 'doc',
+        content: [
+          {
+            type: 'boxBlock',
+            attrs: { blockId: 'b1', width: 100, collapsed: false },
+            content: [{ type: 'paragraph', content: [{ type: 'text', text: '上盒' }] }],
+          },
+          {
+            type: 'dateDivider',
+            attrs: { blockId: 'd1', level: 'day', date: '2026-12-24', collapsed: false },
+          },
+          {
+            type: 'boxBlock',
+            attrs: { blockId: 'b2', width: 100, collapsed: false },
+            content: [{ type: 'image', attrs: { src: 'https://example.com/a.png', alt: 'A' } }],
+          },
+        ],
+      },
+    })
+    try {
+      let imgPos = -1
+      editorDivider.state.doc.descendants((node, pos) => {
+        if (node.type.name === 'image') {
+          imgPos = pos
+          return false
+        }
+        return true
+      })
+      editorDivider.view.dispatch(
+        editorDivider.state.tr.setSelection(new GapCursor(editorDivider.state.doc.resolve(imgPos)))
+      )
+      expect(pressKey(editorDivider, 'Backspace')).toBe(true)
+      expect(editorDivider.state.doc.childCount).toBe(1)
+      expect(editorDivider.state.doc.child(0).type.name).toBe('boxBlock')
+      expect(editorDivider.state.doc.child(0).childCount).toBe(2)
+      expect(editorDivider.state.doc.child(0).child(0).textContent).toBe('上盒')
+      expect(editorDivider.state.doc.child(0).child(1).type.name).toBe('image')
+      expect(editorDivider.state.selection instanceof GapCursor).toBe(true)
+      expect(editorDivider.state.selection.$from.nodeAfter?.type.name).toBe('image')
+    } finally {
+      editorDivider.destroy()
+    }
+  })
+})
+
+describe('box height helpers and schema attributes', () => {
+  it('normalizes box height values correctly', () => {
+    expect(normalizeBoxHeight(null)).toBeNull()
+    expect(normalizeBoxHeight(undefined)).toBeNull()
+    expect(normalizeBoxHeight('')).toBeNull()
+    expect(normalizeBoxHeight(0)).toBeNull()
+    expect(normalizeBoxHeight(-50)).toBeNull()
+    expect(normalizeBoxHeight(Number.NaN)).toBeNull()
+    expect(normalizeBoxHeight(40)).toBe(MIN_BOX_HEIGHT)
+    expect(normalizeBoxHeight('240.6')).toBe(241)
+  })
+
+  it('clamps drag height between minHeight and naturalMaxHeight and snaps within 2px of max', () => {
+    expect(clampBoxHeightDrag(40, 400)).toEqual({ height: MIN_BOX_HEIGHT, isAtMax: false })
+    expect(clampBoxHeightDrag(250, 400)).toEqual({ height: 250, isAtMax: false })
+    expect(clampBoxHeightDrag(398, 400)).toEqual({ height: 400, isAtMax: true })
+    expect(clampBoxHeightDrag(520, 400)).toEqual({ height: 400, isAtMax: true })
+    expect(clampBoxHeightDrag(Number.NaN, 400)).toEqual({ height: 400, isAtMax: true })
+    // Short box where naturalMaxHeight < MIN_BOX_HEIGHT
+    expect(clampBoxHeightDrag(20, 60)).toEqual({ height: 60, isAtMax: true })
+  })
+
+  it('toggles height on double-click with lastHeight memory and default fallback', () => {
+    expect(resolveBoxHeightDoubleClick(220, 180)).toEqual({ height: null, lastHeight: 220 })
+    expect(resolveBoxHeightDoubleClick(null, 220)).toEqual({ height: 220, lastHeight: 220 })
+    expect(resolveBoxHeightDoubleClick(null, null)).toEqual({
+      height: DEFAULT_BOX_HEIGHT,
+      lastHeight: DEFAULT_BOX_HEIGHT,
+    })
+  })
+
+  it('round-trips data-height and data-last-height through parseHTML and renderHTML', () => {
+    const editor = createBoxEditor(
+      '<div data-type="box-block" data-height="260" data-last-height="320"><p>窗口盒子</p></div>'
+    )
+    try {
+      const box = editor.state.doc.child(0)
+      expect(box.attrs.height).toBe(260)
+      expect(box.attrs.lastHeight).toBe(320)
+
+      const html = editor.getHTML()
+      expect(html).toContain('data-height="260"')
+      expect(html).toContain('data-last-height="320"')
+
+      editor.commands.setContent('<div data-type="box-block"><p>普通盒子</p></div>')
+      expect(editor.state.doc.child(0).attrs.height).toBeNull()
+      expect(editor.state.doc.child(0).attrs.lastHeight).toBeNull()
+      expect(editor.getHTML()).not.toContain('data-height=')
+      expect(editor.getHTML()).not.toContain('data-last-height=')
+    } finally {
+      editor.destroy()
+    }
+  })
+
+  it('resets height and lastHeight on newly inserted sibling box', () => {
+    const editor = createBoxEditor(
+      '<div data-type="box-block" data-height="220" data-last-height="220"><p>前半后半</p></div>'
+    )
+    try {
+      editor.commands.setTextSelection(3)
+      expect(editor.commands.insertSiblingBox()).toBe(true)
+      expect(editor.state.doc.childCount).toBe(2)
+      expect(editor.state.doc.child(0).attrs.height).toBe(220)
+      expect(editor.state.doc.child(0).attrs.lastHeight).toBe(220)
+      expect(editor.state.doc.child(1).attrs.height).toBeNull()
+      expect(editor.state.doc.child(1).attrs.lastHeight).toBeNull()
+    } finally {
+      editor.destroy()
     }
   })
 })

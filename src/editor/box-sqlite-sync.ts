@@ -12,6 +12,7 @@ import {
 import type { MaybeAsyncRepo } from '../db/rpc-client'
 import type { Block, EntityTagInstance } from '../types/domain'
 import { generateBlockId } from './block-operations'
+import { normalizeBoxHeight } from './extensions/BoxBlock'
 import { getBoxTagBindings } from '../utils/tag-instance'
 import { extractAssetRefsFromContentJson } from '../db/backfill-assets'
 import { DEFAULT_STORAGE_ROOT_ID } from '../types/domain'
@@ -250,6 +251,12 @@ export async function loadBoxDocFromSqlite(
       parsed?.attrs?.timestampSource === 'manual' || parsed?.attrs?.timestampSource === 'imported'
         ? parsed.attrs.timestampSource
         : 'auto'
+    const backgroundColor =
+      typeof parsed?.attrs?.backgroundColor === 'string' && parsed.attrs.backgroundColor.trim()
+        ? parsed.attrs.backgroundColor.trim()
+        : null
+    const height = normalizeBoxHeight(parsed?.attrs?.height)
+    const lastHeight = normalizeBoxHeight(parsed?.attrs?.lastHeight)
 
     return {
       type: 'boxBlock',
@@ -269,6 +276,9 @@ export async function loadBoxDocFromSqlite(
         })),
         width,
         collapsed,
+        backgroundColor,
+        height,
+        lastHeight,
       },
       content,
     }
@@ -461,6 +471,17 @@ export async function saveBoxDocToSqlite(
       const boxJsonAttrs: Record<string, unknown> = {
         width: typeof node.attrs?.width === 'number' ? node.attrs.width : 100,
         collapsed: Boolean(node.attrs?.collapsed),
+      }
+      if (typeof node.attrs?.backgroundColor === 'string' && node.attrs.backgroundColor.trim()) {
+        boxJsonAttrs.backgroundColor = node.attrs.backgroundColor.trim()
+      }
+      const height = normalizeBoxHeight(node.attrs?.height)
+      if (height != null) {
+        boxJsonAttrs.height = height
+      }
+      const lastHeight = normalizeBoxHeight(node.attrs?.lastHeight)
+      if (lastHeight != null) {
+        boxJsonAttrs.lastHeight = lastHeight
       }
       if (typeof node.attrs?.customCreatedAt === 'number' && Number.isFinite(node.attrs.customCreatedAt)) {
         boxJsonAttrs.customCreatedAt = node.attrs.customCreatedAt

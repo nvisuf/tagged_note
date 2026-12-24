@@ -1,5 +1,6 @@
 import { Node, mergeAttributes } from '@tiptap/core'
 import Document from '@tiptap/extension-document'
+import { GapCursor } from '@tiptap/pm/gapcursor'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
@@ -422,6 +423,23 @@ export const DateDivider = Node.create({
           }
 
           if (!modified) return null
+          if (
+            newState.selection instanceof GapCursor &&
+            (newState.selection.$from.nodeAfter?.type.name === 'image' ||
+              newState.selection.$from.nodeBefore?.type.name === 'image')
+          ) {
+            const mappedPos = Math.min(
+              Math.max(0, tr.mapping.map(newState.selection.$from.pos)),
+              tr.doc.content.size
+            )
+            const $mapped = tr.doc.resolve(mappedPos)
+            if (
+              $mapped.nodeAfter?.type.name === 'image' ||
+              $mapped.nodeBefore?.type.name === 'image'
+            ) {
+              tr.setSelection(new GapCursor($mapped))
+            }
+          }
           tr.setMeta('skipDateDividerReconcile', true)
           return tr
         },

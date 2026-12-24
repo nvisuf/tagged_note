@@ -1,17 +1,32 @@
 import React, { useEffect, useRef, useState } from 'react'
 import type { Editor } from '@tiptap/core'
 import { TextSelection } from '@tiptap/pm/state'
-import { Box, Code, Copy, Download, FileCode2, Scissors, Trash2, X } from 'lucide-react'
+import {
+  Box,
+  Code,
+  Copy,
+  Download,
+  FileCode2,
+  Globe,
+  ImagePlus,
+  PaintBucket,
+  Scissors,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react'
 import {
   copyMultiNodesToClipboard,
   copyNodeToClipboard,
   cutMultiNodesToClipboard,
   cutNodeAtPosToClipboard,
 } from '../box-clipboard'
+import { supportsBlockBackgroundColor } from '../extensions/BlockBackgroundColor'
 import {
   applyMultiSelectClick,
   batchConvertInnerBlocks,
   batchRemoveSelectedNodes,
+  batchSetNodesBackgroundColor,
   batchWrapSelectedInBox,
   clearMultiSelect,
   getMultiSelectState,
@@ -34,6 +49,9 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { uploadImageFile } from '../../services/asset-storage'
+import { useAppStore } from '../../store/useAppStore'
+import { useBoxEditorContext } from './BoxEditorContext'
+import { ColorPickerPanel } from './ColorPickerPanel'
 import {
   BatchConvertSubmenu,
   BlockConvertSubmenu,
@@ -55,10 +73,14 @@ export function BlockActionMenu({
   documentId?: string
   blockValuesMapRef?: React.MutableRefObject<Record<string, BlockTagValue[]>>
 }) {
+  const ctx = useBoxEditorContext()
   const [open, setOpen] = useState(false)
   const [lockedPos, setLockedPos] = useState<number | null>(null)
   const [keyboardAnchor, setKeyboardAnchor] = useState<{ x: number; y: number } | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const replaceFileInputRef = useRef<HTMLInputElement>(null)
+  const pendingInsertPosRef = useRef<number | null>(null)
+  const pendingReplacePosRef = useRef<number | null>(null)
   const pointerStartRef = useRef<{ x: number; y: number } | null>(null)
   const wasOpenOnPointerDownRef = useRef(false)
 
@@ -189,6 +211,7 @@ export function BlockActionMenu({
       ? editor.state.doc.nodeAt(currentTargetPos)
       : null
   const isRawHtmlBlock = currentTargetNode?.type.name === 'rawHtmlBlock'
+  const isImageBlock = currentTargetNode?.type.name === 'image'
   const hasRawHtmlSource = Boolean(
     isRawHtmlBlock && String(currentTargetNode?.attrs?.rawHtml ?? '').trim()
   )
@@ -243,8 +266,8 @@ export function BlockActionMenu({
     editor.commands.setMeta('lockDragHandle', false)
   }
 
-  const insertAfterTargetBlock = (content: Record<string, unknown>) => {
-    const targetPos = lockedPos ?? pos
+  const insertAfterTargetBlock = (content: Record<string, unknown>, explicitTargetPos?: number | null) => {
+    const targetPos = explicitTargetPos ?? lockedPos ?? pos
     if (targetPos == null || targetPos < 0) return
     const targetNode = editor.state.doc.nodeAt(targetPos)
     const insertPos = targetNode ? targetPos + targetNode.nodeSize : targetPos
@@ -261,13 +284,65 @@ export function BlockActionMenu({
     editor.commands.setMeta('lockDragHandle', false)
   }
 
+  const getInsertAfterPos = (): number | null => {
+    const targetPos = lockedPos ?? pos
+    if (targetPos == null || targetPos < 0) return null
+    const targetNode = editor.state.doc.nodeAt(targetPos)
+    return targetNode ? targetPos + targetNode.nodeSize : targetPos
+  }
+
+  const replaceImageAtPos = (
+    targetPos: number,
+    attrs: { src: string; alt: string; mediaId: string | null }
+  ) => {
+    if (targetPos < 0 || targetPos >= editor.state.doc.content.size) return
+    const liveNode = editor.state.doc.nodeAt(targetPos)
+    if (!liveNode || liveNode.type.name !== 'image') return
+    const tr = editor.state.tr.setNodeMarkup(targetPos, undefined, {
+      ...liveNode.attrs,
+      src: attrs.src,
+      alt: attrs.alt,
+      mediaId: attrs.mediaId,
+      width: null,
+      height: null,
+    })
+    editor.view.dispatch(tr)
+    editor.commands.focus()
+    editor.commands.setMeta('lockDragHandle', false)
+  }
+
   const handleInsertImageFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     e.target.value = ''
+    const savedTargetPos = pendingInsertPosRef.current
+    pendingInsertPosRef.current = null
     if (!file) return
-    const { src, mediaId } = await uploadImageFile(file, file.name)
+    const targetFolderId = useAppStore.getState().editorImageUploadFolderId
+    const { src, mediaId, matched } = await uploadImageFile(file, file.name, { targetFolderId })
+    if (matched) {
+      ctx.onNotifyHint?.('已识别素材库原图（直接引用，未重复拷贝）')
+    }
     if (src) {
-      insertAfterTargetBlock({ type: 'image', attrs: { src, alt: file.name, mediaId } })
+      insertAfterTargetBlock(
+        { type: 'image', attrs: { src, alt: file.name, mediaId } },
+        savedTargetPos
+      )
+    }
+  }
+
+  const handleReplaceImageFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    const savedTargetPos = pendingReplacePosRef.current
+    pendingReplacePosRef.current = null
+    if (!file || savedTargetPos == null) return
+    const targetFolderId = useAppStore.getState().editorImageUploadFolderId
+    const { src, mediaId, matched } = await uploadImageFile(file, file.name, { targetFolderId })
+    if (matched) {
+      ctx.onNotifyHint?.('已识别素材库原图（直接引用，未重复拷贝）')
+    }
+    if (src) {
+      replaceImageAtPos(savedTargetPos, { src, alt: file.name, mediaId })
     }
   }
 
@@ -292,6 +367,13 @@ export function BlockActionMenu({
         accept="image/*"
         className="hidden"
         onChange={handleInsertImageFile}
+      />
+      <input
+        ref={replaceFileInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={handleReplaceImageFile}
       />
       <div
         className="custom-drag-handle"
@@ -336,13 +418,41 @@ export function BlockActionMenu({
               </DropdownMenuItem>
 
               {multiSummary!.allInnerBlocks && (
-                <BatchConvertSubmenu
-                  label="批量转换为"
-                  onSelectTarget={(target) => {
-                    batchConvertInnerBlocks(editor, ms.selectedPositions, target)
-                    editor.commands.setMeta('lockDragHandle', false)
-                  }}
-                />
+                <>
+                  <BatchConvertSubmenu
+                    label="批量转换为"
+                    onSelectTarget={(target) => {
+                      batchConvertInnerBlocks(editor, ms.selectedPositions, target)
+                      editor.commands.setMeta('lockDragHandle', false)
+                    }}
+                  />
+                  <DropdownMenuSub>
+                    <DropdownMenuSubTrigger>
+                      <PaintBucket className="w-3.5 h-3.5 mr-2 text-muted-foreground" />
+                      <span>批量背景颜色</span>
+                    </DropdownMenuSubTrigger>
+                    <DropdownMenuSubContent className="p-2.5 w-auto">
+                      <ColorPickerPanel
+                        title="批量块背景"
+                        presetVariant="surface"
+                        value={null}
+                        onChange={(color) => {
+                          batchSetNodesBackgroundColor(
+                            editor,
+                            ms.selectedPositions,
+                            color,
+                            'innerBlock'
+                          )
+                        }}
+                        onCommit={(_c, meta) => {
+                          if (meta?.source === 'swatch' || meta?.source === 'clear') {
+                            handleOpenChange(false)
+                          }
+                        }}
+                      />
+                    </DropdownMenuSubContent>
+                  </DropdownMenuSub>
+                </>
               )}
 
               <DropdownMenuSeparator />
@@ -407,12 +517,110 @@ export function BlockActionMenu({
             </>
           ) : (
             <>
+              {isImageBlock && currentTargetPos != null && (
+                <>
+                  <DropdownMenuSub>
+                    <DropdownMenuSubTrigger>
+                      <ImagePlus className="w-3.5 h-3.5 mr-2 text-sky-500" />
+                      <span>替换图片</span>
+                    </DropdownMenuSubTrigger>
+                    <DropdownMenuSubContent className="w-44">
+                      <DropdownMenuItem
+                        onSelect={() => {
+                          pendingReplacePosRef.current = currentTargetPos
+                          replaceFileInputRef.current?.click()
+                        }}
+                      >
+                        <Upload className="w-3.5 h-3.5 mr-2 text-muted-foreground" />
+                        <span>从本机替换</span>
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        onSelect={() => {
+                          const rawSrc =
+                            typeof currentTargetNode?.attrs?.src === 'string'
+                              ? currentTargetNode.attrs.src
+                              : ''
+                          const initialUrl =
+                            rawSrc.startsWith('http://') || rawSrc.startsWith('https://')
+                              ? rawSrc
+                              : ''
+                          ctx.onOpenImageDialog?.({
+                            kind: 'url',
+                            mode: 'replace',
+                            targetPos: currentTargetPos,
+                            initialUrl,
+                          })
+                          editor.commands.setMeta('lockDragHandle', false)
+                        }}
+                      >
+                        <Globe className="w-3.5 h-3.5 mr-2 text-sky-500" />
+                        <span>从 URL 替换</span>
+                      </DropdownMenuItem>
+                    </DropdownMenuSubContent>
+                  </DropdownMenuSub>
+                  <DropdownMenuSeparator />
+                </>
+              )}
+
               <BlockConvertSubmenu label="转换为" editor={editor} onRun={runAtBlock} />
+
+              {currentTargetNode &&
+                currentTargetPos != null &&
+                supportsBlockBackgroundColor(currentTargetNode.type.name) && (
+                  <DropdownMenuSub>
+                    <DropdownMenuSubTrigger>
+                      <PaintBucket className="w-3.5 h-3.5 mr-2 text-muted-foreground" />
+                      <span className="flex-1">背景颜色</span>
+                      {currentTargetNode.attrs.backgroundColor && (
+                        <span
+                          className="color-checkerboard relative w-3.5 h-3.5 rounded-sm border border-border overflow-hidden mr-1 shrink-0"
+                        >
+                          <span
+                            className="absolute inset-0"
+                            style={{ backgroundColor: String(currentTargetNode.attrs.backgroundColor) }}
+                          />
+                        </span>
+                      )}
+                    </DropdownMenuSubTrigger>
+                    <DropdownMenuSubContent className="p-2.5 w-auto">
+                      <ColorPickerPanel
+                        title="块背景色"
+                        presetVariant="surface"
+                        value={(currentTargetNode.attrs.backgroundColor as string) || null}
+                        onChange={(color) => {
+                          editor.commands.setNodeBackgroundColorAtPos(currentTargetPos, color)
+                        }}
+                        onCommit={(_c, meta) => {
+                          if (meta?.source === 'swatch' || meta?.source === 'clear') {
+                            handleOpenChange(false)
+                          }
+                        }}
+                      />
+                    </DropdownMenuSubContent>
+                  </DropdownMenuSub>
+                )}
 
               <InsertBlockSubmenu
                 editor={editor}
                 onInsertNode={insertAfterTargetBlock}
-                onInsertImage={() => fileInputRef.current?.click()}
+                onInsertImage={() => {
+                  pendingInsertPosRef.current = lockedPos ?? pos ?? null
+                  fileInputRef.current?.click()
+                }}
+                onInsertImageFromUrl={
+                  ctx.onOpenImageDialog
+                    ? () => {
+                        const insertPos = getInsertAfterPos()
+                        if (insertPos === null) return
+                        ctx.onOpenImageDialog?.({
+                          kind: 'url',
+                          mode: 'insert',
+                          targetPos: insertPos,
+                        })
+                        editor.commands.setMeta('lockDragHandle', false)
+                      }
+                    : undefined
+                }
                 onInsertBlockMath={handleInsertBlockMath}
                 onInsertNestedBox={() =>
                   insertAfterTargetBlock({

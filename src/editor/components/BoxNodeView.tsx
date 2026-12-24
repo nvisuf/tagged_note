@@ -7,7 +7,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { formatBoxTimestampDisplay, type TimestampSource } from '../../utils/box-timestamp'
-import { getBoxSummaryText } from '../extensions/BoxBlock'
+import { getBoxSummaryText, normalizeBoxHeight } from '../extensions/BoxBlock'
 import { applyMultiSelectClick } from '../extensions/MultiSelect'
 import { removeNodeAtPos } from '../box-clipboard'
 import { BoxActionMenu } from './BoxActionMenu'
@@ -19,6 +19,7 @@ import {
   resolveBoxEffectiveTags,
 } from './BoxTagList'
 import { useResizableNodeWidth } from './useResizableNodeWidth'
+import { useResizableNodeHeight } from './useResizableNodeHeight'
 import type { EffectiveTagInstance } from '../../services/tag-inheritance'
 
 const BoxNodeViewImpl: React.FC<NodeViewProps> = ({
@@ -31,6 +32,8 @@ const BoxNodeViewImpl: React.FC<NodeViewProps> = ({
 }) => {
   const ctx = useBoxEditorContext()
   const wrapperRef = useRef<HTMLDivElement>(null)
+  const cardRef = useRef<HTMLDivElement>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
   const [menuOpen, setMenuOpen] = useState(false)
 
   const blockId = (node.attrs.blockId as string) || ''
@@ -65,6 +68,30 @@ const BoxNodeViewImpl: React.FC<NodeViewProps> = ({
     onCommitWidth: (width) => updateAttributes({ width }),
   })
   const collapsed = Boolean(node.attrs.collapsed)
+  const attrHeight = normalizeBoxHeight(node.attrs.height)
+  const attrLastHeight = normalizeBoxHeight(node.attrs.lastHeight)
+  const {
+    activeHeight,
+    isResizingHeight,
+    isAtNaturalMax,
+    handleHeightResizePointerDown,
+    handleHeightResizeDoubleClick,
+  } = useResizableNodeHeight({
+    cardRef,
+    scrollRef,
+    attrHeight,
+    attrLastHeight,
+    collapsed,
+    onCommitHeight: ({ height, lastHeight }) =>
+      updateAttributes({
+        height,
+        ...(lastHeight !== undefined ? { lastHeight } : {}),
+      }),
+  })
+  const boxBackgroundColor =
+    typeof node.attrs.backgroundColor === 'string' && node.attrs.backgroundColor.trim()
+      ? node.attrs.backgroundColor.trim()
+      : null
   const summaryText = collapsed ? getBoxSummaryText(node) : ''
 
   const hasMetaBar = ctx.showTags || ctx.showTimestamps || ctx.showUid
@@ -111,7 +138,7 @@ const BoxNodeViewImpl: React.FC<NodeViewProps> = ({
     if (e.button !== 0 || !(e.ctrlKey || e.metaKey || e.shiftKey)) return
     const target = e.target as HTMLElement | null
     if (!target) return
-    if (target.closest('button, a, input, select, textarea, [data-drag-handle], .box-resize-handle')) {
+    if (target.closest('button, a, input, select, textarea, [data-drag-handle], .box-resize-handle, .box-height-resize-handle')) {
       return
     }
     const shellEl = wrapperRef.current
@@ -141,6 +168,7 @@ const BoxNodeViewImpl: React.FC<NodeViewProps> = ({
       data-type="box-block"
       data-block-id={blockId}
       data-width={String(activeWidth)}
+      data-height={activeHeight != null ? String(activeHeight) : undefined}
       data-collapsed={collapsed ? 'true' : 'false'}
       data-menu-open={menuOpen ? 'true' : 'false'}
       onMouseDown={handleShellMouseDown}
@@ -183,7 +211,17 @@ const BoxNodeViewImpl: React.FC<NodeViewProps> = ({
 
       {/* 右侧圆角方框主体（无 Header） */}
       <div
-        className={`box-card flex-1 min-w-0 relative rounded-lg border bg-card/60 transition-colors ${isResizing || selected
+        ref={cardRef}
+        data-bg-color={boxBackgroundColor ?? undefined}
+        style={{
+          ...(boxBackgroundColor ? { backgroundColor: boxBackgroundColor } : {}),
+          ...(!collapsed && activeHeight != null ? { maxHeight: `${activeHeight}px` } : {}),
+        }}
+        className={`box-card flex-1 min-w-0 flex flex-col relative rounded-lg border ${
+          !collapsed && activeHeight != null ? 'overflow-hidden' : ''
+        } ${
+          boxBackgroundColor ? '' : 'bg-card/60'
+        } transition-colors ${isResizing || isResizingHeight || selected
           ? 'border-primary/70 ring-1 ring-primary/30'
           : isSynced
             ? 'border-cyan-500/45 hover:border-cyan-500/70'
@@ -265,12 +303,16 @@ const BoxNodeViewImpl: React.FC<NodeViewProps> = ({
             </DropdownMenu>
           </div>
         )}
-        {isResizing && (
+        {(isResizing || isResizingHeight) && (
           <div
             contentEditable={false}
             className="pointer-events-none absolute top-1 right-2.5 z-20 px-1.5 py-0.5 rounded bg-primary text-primary-foreground font-mono text-[10px] font-semibold shadow-sm"
           >
-            {Math.round(activeWidth)}%
+            {isResizing
+              ? `${Math.round(activeWidth)}%`
+              : isAtNaturalMax || activeHeight == null
+                ? '自动'
+                : `${Math.round(activeHeight)}px`}
           </div>
         )}
 
@@ -279,7 +321,7 @@ const BoxNodeViewImpl: React.FC<NodeViewProps> = ({
           <div
             contentEditable={false}
             style={{ userSelect: 'none' }}
-            className="select-none flex flex-wrap items-center gap-x-2.5 gap-y-1 pl-3 pr-2.5 pt-1.5 pb-1 border-b border-border/40 text-[11px] text-muted-foreground/80"
+            className="shrink-0 select-none flex flex-wrap items-center gap-x-2.5 gap-y-1 pl-3 pr-2.5 pt-1.5 pb-1 border-b border-border/40 text-[11px] text-muted-foreground/80"
           >
             {(ctx.showTimestamps || ctx.showUid) && (
               <span className="font-mono tracking-tight truncate">
@@ -360,9 +402,16 @@ const BoxNodeViewImpl: React.FC<NodeViewProps> = ({
         )}
 
         {/* 实际内容区域（始终保留在 DOM 中避免 ProseMirror 选区异常） */}
-        <NodeViewContent
-          className={`box-block-content pl-3 ${isSynced ? 'pr-4' : 'pr-2'} py-1.5 ${collapsed ? 'hidden' : ''}`}
-        />
+        <div
+          ref={scrollRef}
+          className={`box-block-scroll flex-1 min-h-0 ${
+            !collapsed && activeHeight != null ? 'overflow-y-auto' : ''
+          } ${collapsed ? 'hidden' : ''}`}
+        >
+          <NodeViewContent
+            className={`box-block-content pl-3 ${isSynced ? 'pr-4' : 'pr-2'} py-1.5 ${collapsed ? 'hidden' : ''}`}
+          />
+        </div>
 
         {/* 右侧边缘拖拽调宽手柄 */}
         <div
@@ -376,16 +425,39 @@ const BoxNodeViewImpl: React.FC<NodeViewProps> = ({
           }}
           onDragStart={(e) => e.stopPropagation()}
           title="左右拖动调整宽度（按住 Alt 取消吸附，双击恢复 100%）"
-          className={`box-resize-handle absolute top-1 bottom-1 right-0 w-2 cursor-col-resize flex items-center justify-center rounded-r transition-colors z-10 ${isResizing
-            ? 'bg-primary/25'
-            : 'hover:bg-primary/15'
+          className={`box-resize-handle absolute top-1.5 bottom-1.5 right-0 w-1.5 cursor-col-resize flex items-center justify-center rounded-r transition-colors z-10 ${isResizing
+            ? 'bg-primary/20'
+            : 'hover:bg-primary/10'
             }`}
         >
           <div
-            className={`box-resize-bar w-0.5 h-6 rounded-full ${isResizing ? 'bg-primary' : 'bg-border'
+            className={`box-resize-bar w-px h-5 rounded-full transition-colors ${isResizing ? 'bg-primary' : 'bg-border'
               }`}
           />
         </div>
+
+        {/* 底部边缘拖拽调高（窗口化）手柄 */}
+        {!collapsed && (
+          <div
+            contentEditable={false}
+            draggable={false}
+            data-resizing={isResizingHeight ? 'true' : 'false'}
+            data-windowed={activeHeight != null ? 'true' : 'false'}
+            onPointerDown={handleHeightResizePointerDown}
+            onDoubleClick={handleHeightResizeDoubleClick}
+            onDragStart={(e) => e.stopPropagation()}
+            title="上下拖动调整窗口高度（双击还原/恢复上次高度）"
+            className={`box-height-resize-handle absolute left-2 right-2 bottom-0 h-1.5 cursor-row-resize flex items-center justify-center rounded-b transition-colors z-10 ${isResizingHeight
+              ? 'bg-primary/20'
+              : 'hover:bg-primary/10'
+              }`}
+          >
+            <div
+              className={`box-height-resize-bar h-px w-8 rounded-full transition-colors ${isResizingHeight ? 'bg-primary' : 'bg-border'
+                }`}
+            />
+          </div>
+        )}
       </div>
     </NodeViewWrapper>
   )

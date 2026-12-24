@@ -1,4 +1,8 @@
 import React, { createContext, useCallback, useContext, useSyncExternalStore } from 'react'
+import type { AssetRepository } from '../../db/repositories/asset-repo'
+import type { FolderRepository } from '../../db/repositories/folder-repo'
+import type { TagRepository } from '../../db/repositories/tag-repo'
+import type { MaybeAsyncRepo } from '../../db/rpc-client'
 import type {
   Tag,
   TagProperty,
@@ -117,6 +121,13 @@ export function useBlockTagValuesVersion(
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }
 
+export interface EditorImageDialogRequest {
+  kind: 'url'
+  mode: 'insert' | 'replace'
+  targetPos: number
+  initialUrl?: string
+}
+
 export interface BoxEditorContextValue {
   editorId?: string
   documentId?: string
@@ -150,6 +161,12 @@ export interface BoxEditorContextValue {
   onNavigateToTag?: (tagId: string) => void
   onEditBoxTimestamp?: (pos: number) => void
   onOpenAssetById?: (assetId: string) => void
+  tagRepo?: MaybeAsyncRepo<TagRepository>
+  assetRepo?: MaybeAsyncRepo<AssetRepository>
+  folderRepo?: MaybeAsyncRepo<FolderRepository>
+  assetTagVersion?: number
+  onAssetTagsChanged?: () => void
+  onOpenImageDialog?: (req: EditorImageDialogRequest) => void
   isDateSorted?: boolean
   syncGroupRefs?: Record<string, SyncGroupReference[]>
   onNavigateToDocument?: (docId: string) => void

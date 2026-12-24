@@ -5,6 +5,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { getNodeDbContext, type NodeDbContext } from './node-db-service'
 import { ThumbnailService } from './thumbnail-service'
 import { ingestUploadedImageAsset } from './asset-ingestion'
+import { fetchImageBufferFromUrl } from './url-image-import'
 import type { Asset } from '../types/domain'
 
 const MIME_TO_EXT: Record<string, string> = {
@@ -436,6 +437,61 @@ export function localSqliteDbPlugin(): Plugin {
       // 4. Keep /api/assets for note pasted/uploaded SHA-256 & mounted-folder-aware images
       server.middlewares.use('/api/assets', (req, res, next) => {
         const reqPath = (req.url || '/').split('?')[0]
+
+        if (req.method === 'POST' && reqPath === '/import-url') {
+          readRequestBody(req)
+            .then(async (buffer) => {
+              let body: { url?: string; targetFolderId?: string | null }
+              try {
+                body = JSON.parse(buffer.toString('utf-8') || '{}') as {
+                  url?: string
+                  targetFolderId?: string | null
+                }
+              } catch {
+                sendJson(res, 400, { ok: false, error: '请求参数 JSON 无效' })
+                return
+              }
+
+              const fetched = await fetchImageBufferFromUrl(String(body.url ?? ''))
+              if (!fetched.ok) {
+                sendJson(res, fetched.status, { ok: false, error: fetched.error })
+                return
+              }
+
+              const ctx = await getNodeDbContext()
+              const result = ingestUploadedImageAsset({
+                buffer: fetched.buffer,
+                ext: fetched.ext,
+                mimeType: fetched.mimeType,
+                originalName: fetched.originalName,
+                sourceUrl: fetched.sourceUrl,
+                targetFolderId:
+                  typeof body.targetFolderId === 'string' && body.targetFolderId.trim()
+                    ? body.targetFolderId.trim()
+                    : null,
+                dataDir,
+                ctx,
+              })
+
+              sendJson(res, 200, {
+                ok: true,
+                id: result.asset.id,
+                assetId: result.asset.id,
+                matched: result.matchedExisting,
+                hash: result.sha256,
+                ext: fetched.ext,
+                mimeType: fetched.mimeType,
+                bytes: fetched.buffer.byteLength,
+                url: result.url,
+                originalName: result.asset.original_name,
+                sourceUrl: fetched.sourceUrl,
+              })
+            })
+            .catch((err: any) => {
+              sendJson(res, 500, { ok: false, error: err?.message || '从 URL 导入图片失败' })
+            })
+          return
+        }
 
         if (req.method === 'POST' && (reqPath === '/' || reqPath === '')) {
           readRequestBody(req)

@@ -1,5 +1,7 @@
 import { mergeAttributes } from '@tiptap/core'
 import Image, { type SetImageOptions } from '@tiptap/extension-image'
+import { ReactNodeViewRenderer } from '@tiptap/react'
+import { BoxImageNodeView } from '../components/BoxImageNodeView'
 
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
@@ -22,6 +24,7 @@ const mediaIdAttribute = {
 
 /**
  * 块级图片扩展：在官方 Image 基础上预留 mediaId 属性，用于后续与相册/数据库资产联动。
+ * 同时在替换 src 且未显式指定 width/height 时重置 ResizableNodeView 残留的行内尺寸样式。
  */
 export const BoxImage = Image.extend({
   addAttributes() {
@@ -29,6 +32,19 @@ export const BoxImage = Image.extend({
       ...this.parent?.(),
       ...mediaIdAttribute,
     }
+  },
+
+  addNodeView() {
+    return ReactNodeViewRenderer(BoxImageNodeView, {
+      stopEvent: ({ event }) => {
+        const target = event.target as HTMLElement | null
+        return Boolean(
+          target?.closest?.(
+            '[data-image-tag-bar="true"], [data-resize-handle], [data-external-image-download="true"]'
+          )
+        )
+      },
+    })
   },
 })
 
@@ -79,6 +95,48 @@ export const InlineImage = Image.extend({
         'data-inline-image': 'true',
       }),
     ]
+  },
+
+  addNodeView() {
+    const parentFactory = this.parent?.()
+    if (!parentFactory) return null
+
+    return (props) => {
+      const view = parentFactory(props)
+      if (!view || typeof view.update !== 'function') return view
+
+      let lastSrc = props.node.attrs.src
+      const originalUpdate = view.update.bind(view)
+      view.update = (updatedNode, decorations, innerDecorations) => {
+        const prevSrc = lastSrc
+        const ok = originalUpdate(updatedNode, decorations, innerDecorations)
+        if (ok && updatedNode.type.name === 'inlineImage') {
+          const nextSrc = updatedNode.attrs.src
+          if (nextSrc !== prevSrc) {
+            const img =
+              view.dom instanceof HTMLImageElement
+                ? view.dom
+                : view.dom?.querySelector?.('img')
+            if (img) {
+              if (updatedNode.attrs.width == null) {
+                img.style.width = ''
+                img.removeAttribute('width')
+              }
+              if (updatedNode.attrs.height != null) {
+                img.style.height = `${updatedNode.attrs.height}px`
+              } else {
+                img.style.height = ''
+                img.removeAttribute('height')
+              }
+            }
+          }
+          lastSrc = nextSrc
+        }
+        return ok
+      }
+
+      return view
+    }
   },
 
   addCommands() {

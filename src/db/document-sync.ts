@@ -9,6 +9,14 @@ import { generateBlockId } from '../utils/id'
 import { getBoxTagBindings } from '../utils/tag-instance'
 
 const INLINE_WRAPPER_TYPES = new Set(['paragraph', 'heading', 'text'])
+const MIN_PERSISTED_BOX_HEIGHT = 80
+
+function normalizePersistedBoxHeight(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === '') return null
+  const parsed = typeof raw === 'number' ? raw : Number(raw)
+  if (!Number.isFinite(parsed) || parsed <= 0) return null
+  return Math.max(MIN_PERSISTED_BOX_HEIGHT, Math.round(parsed))
+}
 
 function extractNodeText(node: any): string {
   if (!node || typeof node !== 'object') return ''
@@ -182,6 +190,17 @@ export function extractBoxDocSyncPayload(documentId: string, docJson: any): BoxD
       const boxJsonAttrs: Record<string, unknown> = {
         width: typeof node.attrs?.width === 'number' ? node.attrs.width : 100,
         collapsed: Boolean(node.attrs?.collapsed),
+      }
+      if (typeof node.attrs?.backgroundColor === 'string' && node.attrs.backgroundColor.trim()) {
+        boxJsonAttrs.backgroundColor = node.attrs.backgroundColor.trim()
+      }
+      const height = normalizePersistedBoxHeight(node.attrs?.height)
+      if (height != null) {
+        boxJsonAttrs.height = height
+      }
+      const lastHeight = normalizePersistedBoxHeight(node.attrs?.lastHeight)
+      if (lastHeight != null) {
+        boxJsonAttrs.lastHeight = lastHeight
       }
       if (
         typeof node.attrs?.customCreatedAt === 'number' &&
