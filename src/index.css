@@ -715,3 +715,117 @@ div.tiptap-mathematics-render[data-type="block-math"] {
   border-radius: 0.2rem;
   padding: 0.05em 0.15em;
 }
+
+/* Inner-block Notion-style multi-column layout */
+.column-layout {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: 20px;
+  width: 100%;
+  margin: 0.25rem 0;
+}
+
+.column-item {
+  position: relative;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.column-item-content {
+  min-width: 0;
+  width: 100%;
+  overflow-wrap: break-word;
+}
+
+.column-item-content > :first-child {
+  margin-top: 0;
+}
+
+.column-item-content > :last-child {
+  margin-bottom: 0;
+}
+
+.column-item-content pre {
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.column-item-content img,
+.column-item-content [data-resize-wrapper] {
+  max-width: 100%;
+}
+
+.column-item:last-child > .column-resize-handle {
+  display: none;
+}
+
+.column-resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -15px;
+  width: 10px;
+  cursor: col-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 15;
+  user-select: none;
+}
+
+.column-resize-bar {
+  width: 2px;
+  height: 100%;
+  border-radius: 9999px;
+  background: transparent;
+  transition: background-color 120ms ease, width 120ms ease;
+}
+
+.column-layout:hover .column-resize-bar {
+  background: hsl(var(--border) / 0.8);
+}
+
+.column-resize-handle:hover > .column-resize-bar,
+.column-resize-handle[data-resizing="true"] > .column-resize-bar {
+  width: 3px;
+  background: hsl(var(--primary));
+}
+
+.column-resize-badge {
+  display: none;
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 1px 6px;
+  border-radius: 0.25rem;
+  background: hsl(var(--primary));
+  color: hsl(var(--primary-foreground));
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+}
+
+.column-resize-handle[data-resizing="true"] > .column-resize-badge {
+  display: block;
+}
+
+.column-drop-indicator {
+  position: fixed;
+  width: 3px;
+  background: hsl(var(--primary));
+  border-radius: 9999px;
+  pointer-events: none;
+  z-index: 9999;
+}
+
+.column-drop-active > .prosemirror-dropcursor-block,
+.column-drop-active > .prosemirror-dropcursor-inline,
+.column-drop-active .prosemirror-dropcursor-block,
+.column-drop-active .prosemirror-dropcursor-inline {
+  opacity: 0 !important;
+}

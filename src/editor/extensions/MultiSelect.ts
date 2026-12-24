@@ -16,6 +16,7 @@ import {
   type ListContainerTypeName,
 } from '../list-helpers'
 import { supportsBlockBackgroundColor } from './BlockBackgroundColor'
+import { findEnclosingColumnLayout } from './column-layout-ops'
 
 export interface MultiSelectState {
   selectedPositions: number[]
@@ -81,7 +82,12 @@ export function getMultiSelectState(state: EditorState): MultiSelectState {
 }
 
 function isSelectableNode(node: ProseMirrorNode | null | undefined): node is ProseMirrorNode {
-  return Boolean(node && node.type.name !== 'dateDivider')
+  return Boolean(
+    node &&
+      node.type.name !== 'dateDivider' &&
+      node.type.name !== 'columnLayout' &&
+      node.type.name !== 'column'
+  )
 }
 
 function isPosStrictlyInsideNode(
@@ -504,6 +510,24 @@ function getSelectableCandidatesInContainer(
     const child = parentNode.child(i)
     if (isListContainerType(child.type.name)) {
       collectListItemCandidates(child, offset, list)
+    } else if (child.type.name === 'columnLayout') {
+      let colOffset = offset + 1
+      for (let c = 0; c < child.childCount; c++) {
+        const col = child.child(c)
+        if (col.type.name === 'column') {
+          let innerOffset = colOffset + 1
+          for (let k = 0; k < col.childCount; k++) {
+            const inner = col.child(k)
+            if (isListContainerType(inner.type.name)) {
+              collectListItemCandidates(inner, innerOffset, list)
+            } else if (isSelectableNode(inner)) {
+              list.push({ pos: innerOffset, node: inner })
+            }
+            innerOffset += inner.nodeSize
+          }
+        }
+        colOffset += col.nodeSize
+      }
     } else if (isSelectableNode(child)) {
       list.push({ pos: offset, node: child })
     }
@@ -1437,10 +1461,13 @@ export function batchWrapSelectedInBox(
 
   const firstPos = normalized.selectedPositions[0]
   const outerListDepth = findOutermostListDepthInBox(liveState.doc, firstPos)
+  const enclosingCol = findEnclosingColumnLayout(liveState.doc.resolve(firstPos))
   let newBoxFinalPos = firstPos
 
-  if (outerListDepth !== null) {
-    const outerListEnd = liveState.doc.resolve(firstPos).after(outerListDepth)
+  if (outerListDepth !== null || enclosingCol !== null) {
+    const hoistEnd = enclosingCol
+      ? enclosingCol.layoutPos + enclosingCol.layoutNode.nodeSize
+      : liveState.doc.resolve(firstPos).after(outerListDepth!)
     const allLifted: ProseMirrorNode[] = []
     for (let i = 0; i < normalized.selectedPositions.length; i++) {
       const lifted = liftedByIndex.get(i)
@@ -1461,11 +1488,16 @@ export function batchWrapSelectedInBox(
       }
     }
 
-    let insertPos = Math.min(tr.mapping.map(outerListEnd, 1), tr.doc.content.size)
+    let insertPos = Math.min(tr.mapping.map(hoistEnd, 1), tr.doc.content.size)
     let $ins = tr.doc.resolve(insertPos)
     const insOuterListDepth = findOutermostListDepthInBox(tr.doc, insertPos)
     if (insOuterListDepth !== null) {
       insertPos = Math.min($ins.after(insOuterListDepth), tr.doc.content.size)
+      $ins = tr.doc.resolve(insertPos)
+    }
+    const insCol = findEnclosingColumnLayout($ins)
+    if (insCol !== null) {
+      insertPos = Math.min(insCol.layoutPos + insCol.layoutNode.nodeSize, tr.doc.content.size)
       $ins = tr.doc.resolve(insertPos)
     }
 

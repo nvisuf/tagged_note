@@ -133,6 +133,14 @@ export function getBoxSummaryText(node: ProseMirrorNode): string {
 
   const typeName = firstChild.type.name
 
+  if (typeName === 'columnLayout') {
+    const firstCol = firstChild.firstChild
+    if (firstCol && firstCol.type.name === 'column' && firstCol.firstChild) {
+      return getBoxSummaryText(firstCol)
+    }
+    return '空盒子'
+  }
+
   if (typeName === 'boxBlock') {
     const nested = getBoxSummaryText(firstChild)
     return nested === '空盒子' ? '嵌套盒子' : `↳ ${nested}`
@@ -1133,7 +1141,8 @@ export const BoxBlock = Node.create({
             selection.$from.parent.type.name === 'paragraph' &&
             selection.$from.parent.content.size === 0 &&
             selection.$from.depth >= 2 &&
-            selection.$from.node(selection.$from.depth - 1).type.name === 'boxBlock'
+            (selection.$from.node(selection.$from.depth - 1).type.name === 'boxBlock' ||
+              selection.$from.node(selection.$from.depth - 1).type.name === 'column')
           ) {
             const { $from } = selection
             const boxNode = $from.node($from.depth - 1)
@@ -1280,7 +1289,14 @@ export const BoxSafeClearNodes = Extension.create({
               const mappedFrom = rangeMapping.map(from)
               const mappedTo = rangeMapping.map(to)
               docBefore.nodesBetween(mappedFrom, mappedTo, (node, pos) => {
-                if (node.type.isText || node.type.name === 'boxBlock') return
+                if (
+                  node.type.isText ||
+                  node.type.name === 'boxBlock' ||
+                  node.type.name === 'column' ||
+                  node.type.name === 'columnLayout'
+                ) {
+                  return
+                }
                 if (tr.mapping.maps.length !== cachedMapsLength) {
                   cachedMapsLength = tr.mapping.maps.length
                   sweepMapping = tr.mapping.slice(sweepMapsLength)
@@ -1292,18 +1308,23 @@ export const BoxSafeClearNodes = Extension.create({
                 const targetLiftDepth = liftTarget(nodeRange)
                 if (node.type.isTextblock) {
                   const { defaultType } = $mappedFrom.parent.contentMatchAt($mappedFrom.index())
+                  const effectiveDefaultType = defaultType?.isTextblock
+                    ? defaultType
+                    : tr.doc.type.schema.nodes.paragraph
                   const target = tr.doc.nodeAt(nodeRange.start)
                   if (
-                    defaultType &&
+                    effectiveDefaultType &&
                     target &&
-                    !target.hasMarkup(defaultType) &&
-                    defaultType.validContent(target.content)
+                    !target.hasMarkup(effectiveDefaultType) &&
+                    effectiveDefaultType.validContent(target.content)
                   ) {
-                    tr.setNodeMarkup(nodeRange.start, defaultType)
+                    tr.setNodeMarkup(nodeRange.start, effectiveDefaultType)
                   }
                 }
                 if (
                   nodeRange.parent.type.name !== 'boxBlock' &&
+                  nodeRange.parent.type.name !== 'column' &&
+                  nodeRange.parent.type.name !== 'columnLayout' &&
                   (targetLiftDepth || targetLiftDepth === 0)
                 ) {
                   tr.lift(nodeRange, targetLiftDepth)

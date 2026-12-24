@@ -2,6 +2,11 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { render, screen, waitFor, fireEvent, act } from '@testing-library/react'
 import { TiptapEditorView } from './TiptapEditorView'
 import {
+  clearDocumentPosition,
+  loadSavedDocumentPosition,
+  saveDocumentPosition,
+} from './document-position'
+import {
   broadcastSyncRefsInvalidated,
   getActiveCrossEditorDrag,
   clearActiveCrossEditorDrag,
@@ -1913,5 +1918,583 @@ describe('TiptapEditorView Component Integration', () => {
     expect(editorContent3.getAttribute('data-show-box-borders')).toBe('true')
     expect(card3.className).toContain('border-border/70')
     expect(screen.getByTitle('切换正文中显示盒子边框').className).toContain('bg-violet-500/20')
+  })
+
+  it('saves and restores scrollTop and visible ProseMirror cursor focus when opened from a non-input control', async () => {
+    const scroller = document.createElement('main')
+    scroller.setAttribute('data-pane-scroll', 'true')
+    document.body.appendChild(scroller)
+
+    let scrollTopVal = 0
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 2000 })
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 500 })
+    Object.defineProperty(scroller, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTopVal,
+      set: (v: number) => {
+        scrollTopVal = v
+      },
+    })
+
+    // Seed a saved selection inside b1 ("段落 A 内容") with block-relative offsets
+    saveDocumentPosition('doc_1', {
+      scrollTop: 420,
+      anchorBlockId: null,
+      anchorOffsetTop: 0,
+      selection: {
+        anchor: 4,
+        head: 7,
+        blockId: 'b1',
+        anchorOffsetInBlock: 4,
+        headOffsetInBlock: 7,
+      },
+      updatedAt: Date.now(),
+    })
+
+    try {
+      const sidebarBtn = document.createElement('button')
+      document.body.appendChild(sidebarBtn)
+      sidebarBtn.focus()
+
+      const { unmount, container } = render(
+        <TiptapEditorView
+          documentId="doc_1"
+          documentTitle="TipTap 核心测试文档"
+          blockRepo={blockRepo}
+          tagRepo={tagRepo}
+          isActivePane
+        />,
+        { container: scroller }
+      )
+
+      await waitFor(() => {
+        expect(screen.getByText(/段落 A 内容/)).toBeInTheDocument()
+      })
+
+      const pmDom = container.querySelector('.ProseMirror') as HTMLElement
+      await waitFor(() => {
+        expect(scrollTopVal).toBe(420)
+        expect(document.activeElement).toBe(pmDom)
+      })
+
+      // End settling window via user interaction, scroll to a new position, and unmount
+      act(() => {
+        window.dispatchEvent(new Event('wheel', { bubbles: true }))
+      })
+      scrollTopVal = 610
+      act(() => {
+        scroller.dispatchEvent(new Event('scroll'))
+      })
+
+      unmount()
+
+      const savedAfterUnmount = loadSavedDocumentPosition('doc_1')
+      expect(savedAfterUnmount?.scrollTop).toBe(610)
+      expect(savedAfterUnmount?.selection?.blockId).toBe('b1')
+      expect(savedAfterUnmount?.selection?.anchorOffsetInBlock).toBe(4)
+      expect(savedAfterUnmount?.selection?.headOffsetInBlock).toBe(7)
+
+      // Remounting doc_1 inside a fresh child root of the same scroller restores 610 again
+      scrollTopVal = 0
+      const remountHost = document.createElement('div')
+      scroller.appendChild(remountHost)
+      const { unmount: unmount2 } = render(
+        <TiptapEditorView
+          documentId="doc_1"
+          documentTitle="TipTap 核心测试文档"
+          blockRepo={blockRepo}
+          tagRepo={tagRepo}
+        />,
+        { container: remountHost }
+      )
+      await waitFor(() => {
+        expect(scrollTopVal).toBe(610)
+      })
+      unmount2()
+      sidebarBtn.remove()
+    } finally {
+      scroller.remove()
+    }
+  })
+
+  it('restores cursor by blockId + block-relative offset even after a new block is inserted above', async () => {
+    // Save cursor inside b2 ("段落 B 内容"): blockId='b2', anchorOffsetInBlock=4, headOffsetInBlock=4
+    // Deliberately put an outdated absolute anchor/head (pointing at pos 2) to prove blockId resolution wins
+    saveDocumentPosition('doc_1', {
+      scrollTop: 300,
+      anchorBlockId: 'b2',
+      anchorOffsetTop: 0,
+      selection: {
+        anchor: 2,
+        head: 2,
+        blockId: 'b2',
+        anchorOffsetInBlock: 4,
+        headOffsetInBlock: 4,
+      },
+      updatedAt: Date.now(),
+    })
+
+    // Insert a brand-new block BEFORE b1/b2 so every absolute position shifts down
+    blockRepo.createBlock({
+      id: 'b0_inserted',
+      document_id: 'doc_1',
+      type: 'paragraph',
+      content_json: JSON.stringify({
+        type: 'doc',
+        content: [{ type: 'text', text: '前方新增的较长段落内容用于偏移测试' }],
+      }),
+      content_text: '前方新增的较长段落内容用于偏移测试',
+      sort_order: 'a00',
+    })
+
+    const scroller = document.createElement('main')
+    scroller.setAttribute('data-pane-scroll', 'true')
+    document.body.appendChild(scroller)
+    let scrollTopVal = 0
+    Object.defineProperty(scroller, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTopVal,
+      set: (v: number) => {
+        scrollTopVal = v
+      },
+    })
+
+    try {
+      const { unmount } = render(
+        <TiptapEditorView
+          documentId="doc_1"
+          documentTitle="TipTap 核心测试文档"
+          blockRepo={blockRepo}
+          tagRepo={tagRepo}
+        />,
+        { container: scroller }
+      )
+
+      await waitFor(() => {
+        expect(screen.getByText(/前方新增的较长段落内容/)).toBeInTheDocument()
+      })
+      await waitFor(() => {
+        expect(scrollTopVal).toBe(300)
+      })
+
+      act(() => {
+        window.dispatchEvent(new Event('wheel', { bubbles: true }))
+      })
+      scrollTopVal = 310
+      act(() => {
+        scroller.dispatchEvent(new Event('scroll'))
+      })
+      unmount()
+
+      const saved = loadSavedDocumentPosition('doc_1')
+      expect(saved?.selection?.blockId).toBe('b2')
+      expect(saved?.selection?.anchorOffsetInBlock).toBe(4)
+      expect(saved?.selection?.headOffsetInBlock).toBe(4)
+      expect((saved?.selection?.anchor ?? 0) > 2).toBe(true)
+    } finally {
+      scroller.remove()
+    }
+  })
+
+  it('does not steal focus when isActivePane is false or focus is inside an input, while still restoring internal selection', async () => {
+    saveDocumentPosition('doc_1', {
+      scrollTop: 240,
+      anchorBlockId: null,
+      anchorOffsetTop: 0,
+      selection: {
+        anchor: 4,
+        head: 6,
+        blockId: 'b1',
+        anchorOffsetInBlock: 4,
+        headOffsetInBlock: 6,
+      },
+      updatedAt: Date.now(),
+    })
+
+    const scroller = document.createElement('main')
+    scroller.setAttribute('data-pane-scroll', 'true')
+    document.body.appendChild(scroller)
+    let scrollTopVal = 0
+    Object.defineProperty(scroller, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTopVal,
+      set: (v: number) => {
+        scrollTopVal = v
+      },
+    })
+
+    const externalInput = document.createElement('input')
+    document.body.appendChild(externalInput)
+
+    try {
+      // Case 1: Active pane, but user is typing in an input
+      externalInput.focus()
+      const r1 = render(
+        <TiptapEditorView
+          documentId="doc_1"
+          documentTitle="TipTap 核心测试文档"
+          blockRepo={blockRepo}
+          tagRepo={tagRepo}
+          isActivePane
+        />,
+        { container: scroller }
+      )
+      await waitFor(() => {
+        expect(scrollTopVal).toBe(240)
+      })
+      expect(document.activeElement).toBe(externalInput)
+      act(() => {
+        window.dispatchEvent(new Event('wheel', { bubbles: true }))
+      })
+      scrollTopVal = 250
+      act(() => {
+        scroller.dispatchEvent(new Event('scroll'))
+      })
+      r1.unmount()
+      expect(loadSavedDocumentPosition('doc_1')?.selection?.blockId).toBe('b1')
+      expect(loadSavedDocumentPosition('doc_1')?.selection?.anchorOffsetInBlock).toBe(4)
+
+      // Case 2: Inactive pane (isActivePane=false)
+      const host2 = document.createElement('div')
+      scroller.appendChild(host2)
+      const externalBtn = document.createElement('button')
+      document.body.appendChild(externalBtn)
+      externalBtn.focus()
+      scrollTopVal = 0
+      const r2 = render(
+        <TiptapEditorView
+          documentId="doc_1"
+          documentTitle="TipTap 核心测试文档"
+          blockRepo={blockRepo}
+          tagRepo={tagRepo}
+          isActivePane={false}
+        />,
+        { container: host2 }
+      )
+      await waitFor(() => {
+        expect(scrollTopVal).toBe(250)
+      })
+      expect(document.activeElement).toBe(externalBtn)
+      r2.unmount()
+      externalBtn.remove()
+    } finally {
+      externalInput.remove()
+      scroller.remove()
+    }
+  })
+
+  it('cancels settling on non-modifier keydown so immediate typing/arrow movement is recorded', async () => {
+    saveDocumentPosition('doc_1', {
+      scrollTop: 320,
+      anchorBlockId: null,
+      anchorOffsetTop: 0,
+      selection: {
+        anchor: 4,
+        head: 4,
+        blockId: 'b1',
+        anchorOffsetInBlock: 4,
+        headOffsetInBlock: 4,
+      },
+      updatedAt: Date.now(),
+    })
+
+    const scroller = document.createElement('main')
+    scroller.setAttribute('data-pane-scroll', 'true')
+    document.body.appendChild(scroller)
+    let scrollTopVal = 0
+    Object.defineProperty(scroller, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTopVal,
+      set: (v: number) => {
+        scrollTopVal = v
+      },
+    })
+
+    try {
+      const { unmount } = render(
+        <TiptapEditorView
+          documentId="doc_1"
+          documentTitle="TipTap 核心测试文档"
+          blockRepo={blockRepo}
+          tagRepo={tagRepo}
+          isActivePane
+        />,
+        { container: scroller }
+      )
+
+      await waitFor(() => {
+        expect(scrollTopVal).toBe(320)
+      })
+
+      // Non-modifier key cancels settling immediately
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+      })
+      scrollTopVal = 145
+      act(() => {
+        scroller.dispatchEvent(new Event('scroll'))
+      })
+      unmount()
+      expect(loadSavedDocumentPosition('doc_1')?.scrollTop).toBe(145)
+    } finally {
+      scroller.remove()
+    }
+  })
+
+  it('resets scrollTop to 0 when switching from a scrolled document to a never-opened document', async () => {
+    docRepo.createDocument({ id: 'doc_fresh', title: '全新文档' })
+    blockRepo.createBlock({
+      id: 'b_fresh',
+      document_id: 'doc_fresh',
+      type: 'paragraph',
+      content_json: JSON.stringify({ type: 'doc', content: [{ type: 'text', text: '全新内容' }] }),
+      content_text: '全新内容',
+      sort_order: 'a0',
+    })
+    clearDocumentPosition('doc_fresh')
+
+    const scroller = document.createElement('main')
+    scroller.setAttribute('data-pane-scroll', 'true')
+    document.body.appendChild(scroller)
+
+    let scrollTopVal = 500
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 2000 })
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 500 })
+    Object.defineProperty(scroller, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTopVal,
+      set: (v: number) => {
+        scrollTopVal = v
+      },
+    })
+
+    try {
+      const { unmount } = render(
+        <TiptapEditorView
+          documentId="doc_fresh"
+          documentTitle="全新文档"
+          blockRepo={blockRepo}
+          tagRepo={tagRepo}
+        />,
+        { container: scroller }
+      )
+
+      await waitFor(() => {
+        expect(screen.getByText(/全新内容/)).toBeInTheDocument()
+      })
+      await waitFor(() => {
+        expect(scrollTopVal).toBe(0)
+      })
+      unmount()
+    } finally {
+      scroller.remove()
+    }
+  })
+
+  it('does not overwrite saved position with 0 if unmounted before document finishes loading', async () => {
+    saveDocumentPosition('doc_1', {
+      scrollTop: 777,
+      anchorBlockId: 'b1',
+      anchorOffsetTop: -4,
+      selection: { anchor: 5, head: 5 },
+      updatedAt: 12345,
+    })
+
+    const scroller = document.createElement('main')
+    scroller.setAttribute('data-pane-scroll', 'true')
+    document.body.appendChild(scroller)
+
+    let scrollTopVal = 0
+    Object.defineProperty(scroller, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTopVal,
+      set: (v: number) => {
+        scrollTopVal = v
+      },
+    })
+
+    // Return a never-resolving promise so the document stays unloaded during unmount
+    const slowBlockRepo = Object.assign(
+      Object.create(Object.getPrototypeOf(blockRepo)),
+      blockRepo,
+      {
+        getBlocksByDocument: vi.fn(() => new Promise(() => {})),
+      }
+    ) as BlockRepository
+
+    try {
+      const { unmount } = render(
+        <TiptapEditorView
+          documentId="doc_1"
+          documentTitle="TipTap 核心测试文档"
+          blockRepo={slowBlockRepo}
+          tagRepo={tagRepo}
+        />,
+        { container: scroller }
+      )
+
+      unmount()
+
+      expect(loadSavedDocumentPosition('doc_1')).toEqual({
+        scrollTop: 777,
+        anchorBlockId: 'b1',
+        anchorOffsetTop: -4,
+        selection: { anchor: 5, head: 5 },
+        updatedAt: 12345,
+      })
+    } finally {
+      scroller.remove()
+    }
+  })
+
+  it('keeps independent positions per tabId for the same document and falls back to byDoc for new tabs', async () => {
+    saveDocumentPosition(
+      'doc_1',
+      {
+        scrollTop: 180,
+        anchorBlockId: null,
+        anchorOffsetTop: 0,
+        selection: null,
+        updatedAt: 1000,
+      },
+      'tab_left'
+    )
+    saveDocumentPosition(
+      'doc_1',
+      {
+        scrollTop: 820,
+        anchorBlockId: null,
+        anchorOffsetTop: 0,
+        selection: null,
+        updatedAt: 2000,
+      },
+      'tab_right'
+    )
+
+    const makeScroller = () => {
+      const el = document.createElement('main')
+      el.setAttribute('data-pane-scroll', 'true')
+      let val = 0
+      Object.defineProperty(el, 'scrollTop', {
+        configurable: true,
+        get: () => val,
+        set: (v: number) => {
+          val = v
+        },
+      })
+      document.body.appendChild(el)
+      return { el, get: () => val }
+    }
+
+    const left = makeScroller()
+    const right = makeScroller()
+    const brandNew = makeScroller()
+
+    try {
+      const r1 = render(
+        <TiptapEditorView
+          tabId="tab_left"
+          documentId="doc_1"
+          documentTitle="TipTap 核心测试文档"
+          blockRepo={blockRepo}
+          tagRepo={tagRepo}
+        />,
+        { container: left.el }
+      )
+      await waitFor(() => {
+        expect(left.get()).toBe(180)
+      })
+      r1.unmount()
+
+      const r2 = render(
+        <TiptapEditorView
+          tabId="tab_right"
+          documentId="doc_1"
+          documentTitle="TipTap 核心测试文档"
+          blockRepo={blockRepo}
+          tagRepo={tagRepo}
+        />,
+        { container: right.el }
+      )
+      await waitFor(() => {
+        expect(right.get()).toBe(820)
+      })
+      r2.unmount()
+
+      const r3 = render(
+        <TiptapEditorView
+          tabId="tab_brand_new"
+          documentId="doc_1"
+          documentTitle="TipTap 核心测试文档"
+          blockRepo={blockRepo}
+          tagRepo={tagRepo}
+        />,
+        { container: brandNew.el }
+      )
+      await waitFor(() => {
+        expect(brandNew.get()).toBe(820)
+      })
+      r3.unmount()
+    } finally {
+      left.el.remove()
+      right.el.remove()
+      brandNew.el.remove()
+    }
+  })
+
+  it('cancels settling immediately on user wheel interaction and records the new scrollTop', async () => {
+    saveDocumentPosition('doc_1', {
+      scrollTop: 500,
+      anchorBlockId: null,
+      anchorOffsetTop: 0,
+      selection: null,
+      updatedAt: 1000,
+    })
+
+    const scroller = document.createElement('main')
+    scroller.setAttribute('data-pane-scroll', 'true')
+    document.body.appendChild(scroller)
+
+    let scrollTopVal = 0
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 2000 })
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 500 })
+    Object.defineProperty(scroller, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTopVal,
+      set: (v: number) => {
+        scrollTopVal = v
+      },
+    })
+
+    try {
+      const { unmount } = render(
+        <TiptapEditorView
+          documentId="doc_1"
+          documentTitle="TipTap 核心测试文档"
+          blockRepo={blockRepo}
+          tagRepo={tagRepo}
+        />,
+        { container: scroller }
+      )
+
+      await waitFor(() => {
+        expect(scrollTopVal).toBe(500)
+      })
+
+      // Immediately interact with wheel during settling window
+      act(() => {
+        window.dispatchEvent(new Event('wheel', { bubbles: true }))
+      })
+      scrollTopVal = 90
+      act(() => {
+        scroller.dispatchEvent(new Event('scroll'))
+      })
+
+      unmount()
+
+      expect(loadSavedDocumentPosition('doc_1')?.scrollTop).toBe(90)
+    } finally {
+      scroller.remove()
+    }
   })
 })

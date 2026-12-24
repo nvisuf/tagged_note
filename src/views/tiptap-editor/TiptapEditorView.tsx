@@ -75,8 +75,10 @@ import { EditorHeaderBar } from './EditorHeaderBar'
 import { EditorOverlays } from './EditorOverlays'
 import { useEditorSnapshots } from './useEditorSnapshots'
 import { useEditorTags } from './useEditorTags'
+import { useDocumentPosition } from './useDocumentPosition'
 
 export interface TiptapEditorViewProps {
+  tabId?: string
   documentId?: string
   documentTitle?: string
   onTitleChange?: (newTitle: string) => void
@@ -112,6 +114,7 @@ function isSameMultiSelectState(a: MultiSelectState, b: MultiSelectState): boole
 }
 
 export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
+  tabId,
   documentId = 'doc_tiptap_demo',
   documentTitle = '通用盒子编辑器',
   onTitleChange,
@@ -212,6 +215,7 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
 
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const isDocLoadedRef = useRef<boolean>(!(blockRepo && tagRepo && documentId))
+  const [docLoadedVersion, setDocLoadedVersion] = useState(0)
   const documentIdRef = useRef(documentId)
   documentIdRef.current = documentId
   const assetRepoRef = useRef(assetRepo)
@@ -504,6 +508,7 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
     if (!blockRepo || !tagRepo || !documentId) {
       isDocLoadedRef.current = true
       runDateDividerReconcile()
+      setDocLoadedVersion((v) => v + 1)
       return
     }
 
@@ -550,6 +555,7 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
         }
         isDocLoadedRef.current = true
         bumpSyncRefsVersion()
+        setDocLoadedVersion((v) => v + 1)
       })
       .catch((err) => console.error('Failed to load document from SQLite:', err))
 
@@ -557,6 +563,16 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
       cancelled = true
     }
   }, [editor, blockRepo, tagRepo, documentId])
+
+  useDocumentPosition({
+    editor,
+    documentId,
+    tabId,
+    surfaceRef,
+    isDocLoadedRef,
+    docLoadedVersion,
+    isActivePane,
+  })
 
   // Flush on unmount
   useEffect(() => {
@@ -1769,7 +1785,13 @@ const InnerBlockDragHandle: React.FC<{
         clearActiveCrossEditorDrag()
       }}
       onNodeChange={({ node, pos }) => {
-        if (pos >= 0 && node?.type.name !== 'boxBlock' && node?.type.name !== 'dateDivider') {
+        if (
+          pos >= 0 &&
+          node?.type.name !== 'boxBlock' &&
+          node?.type.name !== 'dateDivider' &&
+          node?.type.name !== 'columnLayout' &&
+          node?.type.name !== 'column'
+        ) {
           hoveredPosRef.current = pos
           setHoveredPos(pos)
         }

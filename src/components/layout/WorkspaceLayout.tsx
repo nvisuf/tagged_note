@@ -185,6 +185,7 @@ const PaneContent: React.FC<PaneContentProps> = ({
       <div data-testid="view-editor" className="max-w-[86rem] mx-auto py-8 px-6">
         <TiptapEditorView
           key={`${tab.id}:${tab.documentId}:${editorReloadKey}`}
+          tabId={tab.id}
           documentId={tab.documentId}
           documentTitle={doc?.title}
           onTitleChange={(newTitle) => onTitleChange(tab.documentId!, newTitle)}
@@ -403,6 +404,7 @@ export const WorkspaceLayout: React.FC<WorkspaceLayoutProps> = ({
           className="relative flex-1 min-h-0 flex flex-col overflow-hidden"
         >
           <main
+            data-pane-scroll="true"
             className={`flex-1 min-h-0 ${
               activeTab?.view === 'database' ? 'overflow-hidden' : 'overflow-y-auto'
             }`}

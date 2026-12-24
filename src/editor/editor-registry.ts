@@ -39,6 +39,11 @@ import {
   hasAncestorSyncGroup,
   type SyncedBoxBroadcastPatch,
 } from './sync-box'
+import {
+  applyColumnSideDrop,
+  normalizeColumnLayoutsInTransaction,
+  type ColumnDropTarget,
+} from './extensions/column-layout-ops'
 
 export const CROSS_EDITOR_DRAG_MIME = 'application/x-tagged-note-drag'
 
@@ -465,19 +470,20 @@ export function resolveBlockDropPos(
     }
   }
   const $pos = doc.resolve(clampedPos)
-  let boxDepth: number | null = null
+  let containerDepth: number | null = null
   for (let d = $pos.depth; d >= 1; d--) {
-    if ($pos.node(d).type.name === 'boxBlock') {
-      boxDepth = d
+    const name = $pos.node(d).type.name
+    if (name === 'column' || name === 'boxBlock') {
+      containerDepth = d
       break
     }
   }
-  if (boxDepth !== null && $pos.depth >= boxDepth + 1) {
-    const blockNode = $pos.node(boxDepth + 1)
-    const offsetInBlock = Math.max(0, clampedPos - $pos.start(boxDepth + 1))
+  if (containerDepth !== null && $pos.depth >= containerDepth + 1) {
+    const blockNode = $pos.node(containerDepth + 1)
+    const offsetInBlock = Math.max(0, clampedPos - $pos.start(containerDepth + 1))
     return offsetInBlock <= blockNode.content.size / 2
-      ? $pos.before(boxDepth + 1)
-      : $pos.after(boxDepth + 1)
+      ? $pos.before(containerDepth + 1)
+      : $pos.after(containerDepth + 1)
   }
   return clampedPos
 }
@@ -758,6 +764,7 @@ export interface TransferCrossEditorDropOptions {
   isCopy: boolean
   mode?: 'move' | 'copy' | 'sync'
   boxPlacement?: { targetPos: number; placement: 'before' | 'after' } | null
+  columnDropTarget?: ColumnDropTarget | null
   dropPos?: number | null
   now?: number
 }
@@ -805,7 +812,15 @@ function resolveBoxPositionsByIds(doc: ProseMirrorNode, blockIds: string[]): num
 export function transferCrossEditorDrop(
   options: TransferCrossEditorDropOptions
 ): TransferCrossEditorDropResult {
-  const { sourceEditor, targetEditor, payload, boxPlacement, dropPos, now = Date.now() } = options
+  const {
+    sourceEditor,
+    targetEditor,
+    payload,
+    boxPlacement,
+    columnDropTarget,
+    dropPos,
+    now = Date.now(),
+  } = options
   const effectiveMode: 'move' | 'copy' | 'sync' =
     options.mode ?? (options.isCopy ? 'copy' : 'move')
   const isCopy = effectiveMode !== 'move'
@@ -951,7 +966,17 @@ export function transferCrossEditorDrop(
   }
 
   let inserted = false
-  if (payload.kind === 'boxBlock' && boxPlacement) {
+  if (payload.kind === 'block' && columnDropTarget) {
+    inserted = applyColumnSideDrop({
+      editor: targetEditor,
+      preparedItems,
+      target: columnDropTarget,
+      sourcePositions: [],
+      isCopy: true,
+    })
+  }
+
+  if (!inserted && payload.kind === 'boxBlock' && boxPlacement) {
     const { state } = targetEditor
     const targetNode = state.doc.nodeAt(boxPlacement.targetPos)
     if (targetNode && targetNode.type.name === 'boxBlock') {
@@ -1150,10 +1175,20 @@ export function transferSameDocumentDrop(options: {
   payload: CrossEditorDragPayload
   isCopy: boolean
   boxPlacement?: { targetPos: number; placement: 'before' | 'after' } | null
+  columnDropTarget?: ColumnDropTarget | null
   dropPos?: number | null
   now?: number
 }): { moved: boolean; newTagValues: BlockTagValue[] } {
-  const { editor, sourceEditor, payload, isCopy, boxPlacement, dropPos, now = Date.now() } = options
+  const {
+    editor,
+    sourceEditor,
+    payload,
+    isCopy,
+    boxPlacement,
+    columnDropTarget,
+    dropPos,
+    now = Date.now(),
+  } = options
   const items: CrossEditorDragMultiItem[] =
     payload.multiItems && payload.multiItems.length > 0
       ? payload.multiItems
@@ -1245,6 +1280,26 @@ export function transferSameDocumentDrop(options: {
   }
 
   if (nodesToInsert.length === 0) return { moved: false, newTagValues: [] }
+
+  if (payload.kind === 'block' && columnDropTarget) {
+    const applied = applyColumnSideDrop({
+      editor,
+      preparedItems,
+      target: columnDropTarget,
+      sourcePositions: normalized.selectedPositions,
+      isCopy,
+    })
+    if (applied && sourceEditor && sourceEditor !== editor && !sourceEditor.isDestroyed) {
+      try {
+        sourceEditor.view.dispatch(
+          sourceEditor.state.tr.setMeta(multiSelectPluginKey, { type: 'clear' })
+        )
+      } catch {
+        // Ignore transient states
+      }
+    }
+    return { moved: applied, newTagValues: [] }
+  }
 
   // Determine raw insert position in original doc
   let rawInsertPos: number | null = null
@@ -1377,6 +1432,7 @@ export function transferSameDocumentDrop(options: {
     tr.insert(mappedInsertPos, Fragment.from(finalInsertNodes))
   }
 
+  normalizeColumnLayoutsInTransaction(tr)
   tr.setMeta(multiSelectPluginKey, { type: 'clear' })
   tr.setSelection(
     TextSelection.near(tr.doc.resolve(Math.min(mappedInsertPos + 1, tr.doc.content.size)), 1)

@@ -38,6 +38,9 @@ import { AssetFileBlock } from '../../editor/extensions/AssetFileBlock'
 import { BlockBackgroundColor } from '../../editor/extensions/BlockBackgroundColor'
 import { BlockMetadata } from '../../editor/extensions/block-metadata'
 import { BoxBlock, PreventTabFocusEscape, resolveBoxShellTarget } from '../../editor/extensions/BoxBlock'
+import { Column, ColumnLayout } from '../../editor/extensions/ColumnLayout'
+import { resolveColumnDropTarget } from '../../editor/extensions/column-drop-plugin'
+import { isPosInsideColumn } from '../../editor/extensions/column-layout-ops'
 import { BoxTimelineDocument, DateDivider } from '../../editor/extensions/DateDivider'
 import { BoxImage, InlineImage } from '../../editor/extensions/InlineImage'
 import { ImeInputRuleFix } from '../../editor/extensions/ImeInputRuleFix'
@@ -79,7 +82,12 @@ export const INNER_BLOCK_NESTED_CONFIG = {
     {
       id: 'excludeBoxBlock',
       evaluate: ({ node }: { node: ProseMirrorNode }) =>
-        node.type.name === 'boxBlock' || node.type.name === 'dateDivider' ? 1000 : 0,
+        node.type.name === 'boxBlock' ||
+        node.type.name === 'dateDivider' ||
+        node.type.name === 'columnLayout' ||
+        node.type.name === 'column'
+          ? 1000
+          : 0,
     },
     {
       id: 'excludeBlockquoteChildren',
@@ -178,6 +186,8 @@ export function createEditorExtensions({
   return [
     BoxTimelineDocument,
     BoxBlock,
+    ColumnLayout,
+    Column,
     PreventTabFocusEscape,
     MultiSelect(),
     DateDivider,
@@ -373,6 +383,9 @@ export function createEditorProps({
   let forcePlainPasteUntil = 0
 
   return {
+    attributes: {
+      'data-editor-id': editorId,
+    },
     handleKeyDown(view, event) {
       if (
         (event.ctrlKey || event.metaKey) &&
@@ -416,8 +429,17 @@ export function createEditorProps({
             })
           )
         } else {
+          let containerDepth = boxDepth
+          for (let d = $from.depth; d > boxDepth; d--) {
+            if ($from.node(d).type.name === 'column') {
+              containerDepth = d
+              break
+            }
+          }
           const blockPos =
-            $from.depth > boxDepth ? $from.before(boxDepth + 1) : $from.before(boxDepth) + 1
+            $from.depth > containerDepth
+              ? $from.before(containerDepth + 1)
+              : $from.before(containerDepth) + 1
           const domNode = view.nodeDOM(blockPos)
           let anchor: { x: number; y: number }
           if (domNode instanceof HTMLElement) {
@@ -636,8 +658,23 @@ export function createEditorProps({
           )
         const isIntraListItem =
           crossPayload.sourceEditorId === editorId && isListItemType(crossPayload.nodeJSON.type)
+        const isSameEditor = crossPayload.sourceEditorId === editorId
+        const columnResolution =
+          crossPayload.kind === 'block'
+            ? resolveColumnDropTarget(view, event, crossPayload, isSameEditor)
+            : null
+        const isIntraFromColumn =
+          isSameEditor &&
+          crossPayload.kind === 'block' &&
+          isPosInsideColumn(view.state.doc, crossPayload.sourcePos)
 
-        if (crossPayload.sourceEditorId === editorId && !isIntraMulti && !isIntraListItem) {
+        if (
+          isSameEditor &&
+          !isIntraMulti &&
+          !isIntraListItem &&
+          !columnResolution &&
+          !isIntraFromColumn
+        ) {
           return false
         }
 
@@ -654,14 +691,21 @@ export function createEditorProps({
         const isCopy = Boolean(event.ctrlKey || event.altKey)
         const sourceEntry = getRegisteredEditor(crossPayload.sourceEditorId)
 
-        // Branch A: Same-document drop (intra multi-drag, intra single listItem drag, OR dual-open cross-pane drag)
-        if (isIntraMulti || isIntraListItem || isSameDocCrossPane) {
+        // Branch A: Same-document drop (intra multi-drag, intra single listItem drag, column side/exit drag, OR dual-open cross-pane drag)
+        if (
+          isIntraMulti ||
+          isIntraListItem ||
+          isSameDocCrossPane ||
+          Boolean(columnResolution) && isSameEditor ||
+          isIntraFromColumn
+        ) {
           const result = transferSameDocumentDrop({
             editor: currentEditor,
             sourceEditor: sourceEntry?.editor ?? null,
             payload: crossPayload,
             isCopy,
             boxPlacement,
+            columnDropTarget: columnResolution?.target ?? null,
             dropPos: coords?.pos ?? null,
           })
           cleanupAfterCrossEditorDrop(sourceEntry?.editor ?? null, currentEditor)
@@ -697,6 +741,7 @@ export function createEditorProps({
           payload: crossPayload,
           isCopy,
           boxPlacement,
+          columnDropTarget: columnResolution?.target ?? null,
           dropPos: coords?.pos ?? null,
         })
 

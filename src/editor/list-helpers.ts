@@ -111,6 +111,25 @@ export function deleteNodeAndPruneEmptyLists(
   }
 
   if (
+    $cur.depth >= 1 &&
+    $cur.parent.type.name === 'column' &&
+    $cur.parent.childCount === 1
+  ) {
+    delStart = $cur.before($cur.depth)
+    delEnd = $cur.after($cur.depth)
+    $cur = tr.doc.resolve(delStart)
+    if (
+      $cur.depth >= 1 &&
+      $cur.parent.type.name === 'columnLayout' &&
+      $cur.parent.childCount === 1
+    ) {
+      delStart = $cur.before($cur.depth)
+      delEnd = $cur.after($cur.depth)
+      $cur = tr.doc.resolve(delStart)
+    }
+  }
+
+  if (
     $cur.depth > 0 &&
     $cur.parent.childCount === 1 &&
     paragraphType &&
@@ -181,7 +200,7 @@ export function findOutermostListDepthInBox(doc: ProseMirrorNode, pos: number): 
   let outermost: number | null = null
   for (let d = $pos.depth; d >= 1; d--) {
     const name = $pos.node(d).type.name
-    if (name === 'boxBlock') break
+    if (name === 'boxBlock' || name === 'column') break
     if (isListContainerType(name)) {
       outermost = d
     }

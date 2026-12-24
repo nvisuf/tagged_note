@@ -6,6 +6,7 @@ import { closeHistory } from '@tiptap/pm/history'
 import type { EditorView } from '@tiptap/pm/view'
 import type { BlockTagValue } from '../types/domain'
 import { generateBlockId } from './block-operations'
+import { findEnclosingColumnLayout } from './extensions/column-layout-ops'
 import {
   batchRemoveSelectedNodes,
   collectBoxTagValuesExcluding,
@@ -744,9 +745,30 @@ export function insertPastedNodes(
   let replaceEmptyParaEnd: number | null = null
   let insertAtDocRoot = false
 
+  const colInfo = findEnclosingColumnLayout($from)
+  const hasBoxOrColumns = effectivePastedNodes.some(
+    (n) => n.type.name === 'boxBlock' || n.type.name === 'columnLayout'
+  )
+
   if (selection instanceof GapCursor) {
     if ($from.depth === 0) insertAtDocRoot = true
     insertPos = $from.pos
+  } else if (colInfo && !hasBoxOrColumns) {
+    if (
+      $from.depth === colInfo.columnDepth + 1 &&
+      $from.parent.type.name === 'paragraph' &&
+      $from.parent.content.size === 0
+    ) {
+      insertPos = $from.before($from.depth)
+      replaceEmptyParaEnd = $from.after($from.depth)
+    } else {
+      insertPos =
+        $from.depth >= colInfo.columnDepth + 1
+          ? $from.after(colInfo.columnDepth + 1)
+          : $from.end(colInfo.columnDepth)
+    }
+  } else if (colInfo && hasBoxOrColumns) {
+    insertPos = colInfo.layoutPos + colInfo.layoutNode.nodeSize
   } else if (
     $from.depth >= 2 &&
     $from.node($from.depth - 1).type.name === 'boxBlock' &&

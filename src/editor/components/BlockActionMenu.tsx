@@ -4,12 +4,14 @@ import { TextSelection } from '@tiptap/pm/state'
 import {
   Box,
   Code,
+  Columns2,
   Copy,
   Download,
   FileCode2,
   Globe,
   ImagePlus,
   PaintBucket,
+  Rows2,
   Scissors,
   Trash2,
   Upload,
@@ -22,6 +24,7 @@ import {
   cutNodeAtPosToClipboard,
 } from '../box-clipboard'
 import { supportsBlockBackgroundColor } from '../extensions/BlockBackgroundColor'
+import { findEnclosingColumnLayout } from '../extensions/column-layout-ops'
 import {
   applyMultiSelectClick,
   batchConvertInnerBlocks,
@@ -212,6 +215,12 @@ export function BlockActionMenu({
       : null
   const isRawHtmlBlock = currentTargetNode?.type.name === 'rawHtmlBlock'
   const isImageBlock = currentTargetNode?.type.name === 'image'
+  const enclosingColumn =
+    currentTargetPos != null &&
+    currentTargetPos >= 0 &&
+    currentTargetPos < editor.state.doc.content.size
+      ? findEnclosingColumnLayout(editor.state.doc.resolve(currentTargetPos))
+      : null
   const hasRawHtmlSource = Boolean(
     isRawHtmlBlock && String(currentTargetNode?.attrs?.rawHtml ?? '').trim()
   )
@@ -639,6 +648,30 @@ export function BlockActionMenu({
                   <span>转为子盒</span>
                   <DropdownMenuShortcut>Tab</DropdownMenuShortcut>
                 </DropdownMenuItem>
+              )}
+
+              {enclosingColumn && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      editor.commands.equalizeColumnsAtPos(enclosingColumn.layoutPos)
+                      editor.commands.setMeta('lockDragHandle', false)
+                    }}
+                  >
+                    <Columns2 className="w-3.5 h-3.5 mr-2 text-muted-foreground" />
+                    <span>平分栏宽</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      editor.commands.dissolveColumnsAtPos(enclosingColumn.layoutPos)
+                      editor.commands.setMeta('lockDragHandle', false)
+                    }}
+                  >
+                    <Rows2 className="w-3.5 h-3.5 mr-2 text-muted-foreground" />
+                    <span>取消分栏</span>
+                  </DropdownMenuItem>
+                </>
               )}
 
               <DropdownMenuItem onSelect={handleCopyBlock}>
