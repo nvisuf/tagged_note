@@ -7,6 +7,7 @@ import Placeholder from '@tiptap/extension-placeholder'
 import { TableKit } from '@tiptap/extension-table'
 import { TextStyleKit } from '@tiptap/extension-text-style'
 import type { Node as ProseMirrorNode, ResolvedPos } from '@tiptap/pm/model'
+import { NodeSelection } from '@tiptap/pm/state'
 import type { EditorProps, EditorView } from '@tiptap/pm/view'
 import StarterKit from '@tiptap/starter-kit'
 import 'katex/dist/katex.min.css'
@@ -39,8 +40,15 @@ import { BlockBackgroundColor } from '../../editor/extensions/BlockBackgroundCol
 import { BlockMetadata } from '../../editor/extensions/block-metadata'
 import { BoxBlock, PreventTabFocusEscape, resolveBoxShellTarget } from '../../editor/extensions/BoxBlock'
 import { Column, ColumnLayout } from '../../editor/extensions/ColumnLayout'
-import { resolveColumnDropTarget } from '../../editor/extensions/column-drop-plugin'
-import { isPosInsideColumn } from '../../editor/extensions/column-layout-ops'
+import {
+  resolveColumnDropTarget,
+  resolveExternalColumnDropTarget,
+} from '../../editor/extensions/column-drop-plugin'
+import {
+  isDisallowedInColumn,
+  isPosInsideColumn,
+  type ColumnDropTarget,
+} from '../../editor/extensions/column-layout-ops'
 import { BoxTimelineDocument, DateDivider } from '../../editor/extensions/DateDivider'
 import { BoxImage, InlineImage } from '../../editor/extensions/InlineImage'
 import { ImeInputRuleFix } from '../../editor/extensions/ImeInputRuleFix'
@@ -292,6 +300,7 @@ export type PendingImageDropRequest =
       files: File[]
       dropPos: number | null
       targetImage: ImageDropTarget | null
+      columnDropTarget?: ColumnDropTarget | null
       anchor: { x: number; y: number }
     }
   | {
@@ -299,6 +308,7 @@ export type PendingImageDropRequest =
       assets: Asset[]
       dropPos: number | null
       targetImage: ImageDropTarget | null
+      columnDropTarget?: ColumnDropTarget | null
       anchor: { x: number; y: number }
     }
 
@@ -324,6 +334,16 @@ export function resolveDropImageTarget(
   const container = rawTarget.closest?.('[data-resize-container]') as HTMLElement | null
   const imgEl = rawTarget.closest?.('img') as HTMLElement | null
   const hitEl = container ?? imgEl
+
+  if (container) {
+    const imgWrapper = container.querySelector('[data-resize-wrapper]') as HTMLElement | null
+    if (imgWrapper) {
+      const imgRect = imgWrapper.getBoundingClientRect()
+      if (imgRect.width > 0 && event.clientX > imgRect.right + 8) {
+        return null
+      }
+    }
+  }
 
   if (hitEl && view.dom.contains(hitEl)) {
     const domTargets: HTMLElement[] = [hitEl]
@@ -640,11 +660,35 @@ export function createEditorProps({
       drop(view, event) {
         const currentEditor = editorRef.current
         if (!currentEditor) return false
+        const dtTypes = event.dataTransfer?.types ? Array.from(event.dataTransfer.types) : []
+        const hasCrossDragMime = dtTypes.includes(CROSS_EDITOR_DRAG_MIME)
+        if (
+          !hasCrossDragMime &&
+          (dtTypes.includes('application/x-tagged-note-tree') ||
+            dtTypes.includes('application/x-tagged-note-tab') ||
+            dtTypes.includes('Files'))
+        ) {
+          clearActiveCrossEditorDrag()
+          return false
+        }
         const crossDragRaw = event.dataTransfer?.getData(CROSS_EDITOR_DRAG_MIME) ?? ''
-        const crossPayload =
+        let crossPayload =
           parseCrossEditorDragPayload(crossDragRaw) ?? getActiveCrossEditorDrag()
         if (!crossPayload) {
-          return false
+          const dragging = (view as unknown as { dragging?: unknown }).dragging
+          const sel = view.state.selection
+          if (dragging && sel instanceof NodeSelection && !isDisallowedInColumn(sel.node.type.name)) {
+            crossPayload = {
+              version: 1,
+              sourceEditorId: editorId,
+              sourceDocumentId: documentIdRef.current,
+              kind: 'block',
+              sourcePos: sel.from,
+              nodeJSON: sel.node.toJSON() as Record<string, any>,
+            }
+          } else {
+            return false
+          }
         }
 
         const isSameDocCrossPane =
@@ -675,6 +719,7 @@ export function createEditorProps({
           !columnResolution &&
           !isIntraFromColumn
         ) {
+          queueMicrotask(() => clearActiveCrossEditorDrag())
           return false
         }
 
@@ -761,6 +806,7 @@ export function createEditorProps({
       if (moved) return false
       const coords = view.posAtCoords({ left: event.clientX, top: event.clientY })
       const targetImage = resolveDropImageTarget(view, event)
+      const externalColumnTarget = resolveExternalColumnDropTarget(view, event)?.target ?? null
       const anchor = { x: event.clientX, y: event.clientY }
 
       // Support dragging assets (images and non-image files) directly from DatabaseView onto the editor
@@ -795,6 +841,7 @@ export function createEditorProps({
                   assets: resolvedAssets,
                   dropPos: coords?.pos ?? null,
                   targetImage,
+                  columnDropTarget: externalColumnTarget,
                   anchor,
                 })
                 return
@@ -856,6 +903,7 @@ export function createEditorProps({
           files,
           dropPos: coords?.pos ?? null,
           targetImage,
+          columnDropTarget: externalColumnTarget,
           anchor,
         })
       } else {

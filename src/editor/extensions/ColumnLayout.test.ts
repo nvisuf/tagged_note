@@ -23,7 +23,10 @@ import {
   normalizeColumnLayoutsInTransaction,
   normalizeColumnWidths,
 } from './column-layout-ops'
-import { resolveColumnDropTarget } from './column-drop-plugin'
+import {
+  resolveColumnDropTarget,
+  resolveExternalColumnDropTarget,
+} from './column-drop-plugin'
 import { MultiSelect, batchWrapSelectedInBox } from './MultiSelect'
 
 function createTestEditor(content: Record<string, any>) {
@@ -815,6 +818,159 @@ describe('resolveColumnDropTarget DOM hit-testing', () => {
 
     // Center of col 0 -> null
     expect(resolveColumnDropTarget(view, makeDragEvent(colEls[0], 250, 130), payload, true)).toBeNull()
+
+    editor.destroy()
+  })
+
+  it('ignores foreign drag MIME types (asset tree, tab, Files) even when stale block payload is passed', () => {
+    const editor = createDomTestEditor({
+      type: 'doc',
+      content: [
+        {
+          type: 'boxBlock',
+          attrs: { blockId: 'b_foreign', width: 100, collapsed: false },
+          content: [
+            { type: 'paragraph', content: [{ type: 'text', text: '目标段' }] },
+            { type: 'paragraph', content: [{ type: 'text', text: '拖动段' }] },
+          ],
+        },
+      ],
+    })
+
+    const p1Pos = findBlockPositions(editor, (t, txt) => t === 'paragraph' && txt === '目标段')[0]
+    const p2Pos = findBlockPositions(editor, (t, txt) => t === 'paragraph' && txt === '拖动段')[0]
+    const view = editor.view
+    const p1Dom = view.nodeDOM(p1Pos) as HTMLElement
+    p1Dom.getBoundingClientRect = () => makeRect(100, 100, 600, 30)
+
+    const stalePayload = buildCrossEditorDragPayload({
+      sourceEditorId: 'ed_foreign',
+      sourceDocumentId: 'doc_foreign',
+      sourcePos: p2Pos,
+      node: editor.state.doc.nodeAt(p2Pos)!,
+    })
+
+    for (const mime of [
+      'application/x-tagged-note-tree',
+      'application/x-tagged-note-tab',
+      'Files',
+    ]) {
+      const event = {
+        target: p1Dom,
+        clientX: 650,
+        clientY: 115,
+        ctrlKey: false,
+        altKey: false,
+        dataTransfer: { types: [mime] },
+      } as unknown as DragEvent
+      expect(resolveColumnDropTarget(view, event, stalePayload, true)).toBeNull()
+    }
+
+    editor.destroy()
+  })
+
+  it('places two block images side-by-side, handles narrow image right edge, and resolves external image drags', () => {
+    const editor = createDomTestEditor({
+      type: 'doc',
+      content: [
+        {
+          type: 'boxBlock',
+          attrs: { blockId: 'b_imgs', width: 100, collapsed: false },
+          content: [
+            { type: 'image', attrs: { src: 'data:image/png;base64,AA==', alt: 'img1' } },
+            { type: 'image', attrs: { src: 'data:image/png;base64,BB==', alt: 'img2' } },
+          ],
+        },
+      ],
+    })
+
+    const imgPositions = findBlockPositions(editor, (t) => t === 'image')
+    const [img1Pos, img2Pos] = imgPositions
+    const view = editor.view
+    const img1Dom = view.nodeDOM(img1Pos) as HTMLElement
+    const img2Dom = view.nodeDOM(img2Pos) as HTMLElement
+    img1Dom.getBoundingClientRect = () => makeRect(100, 100, 600, 180)
+    img2Dom.getBoundingClientRect = () => makeRect(100, 290, 600, 180)
+
+    // Mock narrow image wrapper (120px wide inside 600px container)
+    const wrapper = document.createElement('div')
+    wrapper.setAttribute('data-resize-wrapper', '')
+    wrapper.getBoundingClientRect = () => makeRect(100, 100, 120, 180)
+    img1Dom.appendChild(wrapper)
+
+    const imgPayload = buildCrossEditorDragPayload({
+      sourceEditorId: 'ed_imgs',
+      sourceDocumentId: 'doc_imgs',
+      sourcePos: img2Pos,
+      node: editor.state.doc.nodeAt(img2Pos)!,
+    })
+
+    // Hovering right edge of narrow image (x=200 inside 100..220) resolves 'right', NOT 'left'
+    const narrowRight = resolveColumnDropTarget(view, makeDragEvent(img1Dom, 200, 150), imgPayload, true)
+    expect(narrowRight?.target).toEqual({ kind: 'wrap-block', targetPos: img1Pos, side: 'right' })
+    expect(narrowRight?.indicatorRect.left).toBe(226)
+
+    // Hovering left edge of narrow image (x=115) resolves 'left'
+    const narrowLeft = resolveColumnDropTarget(view, makeDragEvent(img1Dom, 115, 150), imgPayload, true)
+    expect(narrowLeft?.target).toEqual({ kind: 'wrap-block', targetPos: img1Pos, side: 'left' })
+
+    // External asset/file drag resolves right-side wrap-block on image; tab drag is ignored
+    const assetEvent = {
+      target: img1Dom,
+      clientX: 205,
+      clientY: 150,
+      ctrlKey: false,
+      altKey: false,
+      dataTransfer: { types: ['application/x-tagged-note-tree'] },
+    } as unknown as DragEvent
+    expect(resolveExternalColumnDropTarget(view, assetEvent)?.target).toEqual({
+      kind: 'wrap-block',
+      targetPos: img1Pos,
+      side: 'right',
+    })
+
+    const fileEvent = {
+      target: img1Dom,
+      clientX: 205,
+      clientY: 150,
+      ctrlKey: false,
+      altKey: false,
+      dataTransfer: { types: ['Files'] },
+    } as unknown as DragEvent
+    expect(resolveExternalColumnDropTarget(view, fileEvent)?.target).toEqual({
+      kind: 'wrap-block',
+      targetPos: img1Pos,
+      side: 'right',
+    })
+
+    const tabEvent = {
+      target: img1Dom,
+      clientX: 205,
+      clientY: 150,
+      ctrlKey: false,
+      altKey: false,
+      dataTransfer: { types: ['application/x-tagged-note-tab'] },
+    } as unknown as DragEvent
+    expect(resolveExternalColumnDropTarget(view, tabEvent)).toBeNull()
+
+    // Apply side drop of img2 to right of img1 -> columnLayout with two image columns
+    expect(
+      applyColumnSideDrop({
+        editor,
+        preparedItems: [{ node: editor.state.doc.nodeAt(img2Pos)! }],
+        target: { kind: 'wrap-block', targetPos: img1Pos, side: 'right' },
+        sourcePositions: [img2Pos],
+        isCopy: false,
+      })
+    ).toBe(true)
+
+    const layout = editor.state.doc.firstChild!.firstChild!
+    expect(layout.type.name).toBe('columnLayout')
+    expect(layout.childCount).toBe(2)
+    expect(layout.child(0).firstChild?.type.name).toBe('image')
+    expect(layout.child(0).firstChild?.attrs.alt).toBe('img1')
+    expect(layout.child(1).firstChild?.type.name).toBe('image')
+    expect(layout.child(1).firstChild?.attrs.alt).toBe('img2')
 
     editor.destroy()
   })

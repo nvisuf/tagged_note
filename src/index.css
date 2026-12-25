@@ -751,7 +751,11 @@ div.tiptap-mathematics-render[data-type="block-math"] {
   max-width: 100%;
 }
 
-.column-item-content img,
+.column-item-content img {
+  max-width: 100%;
+  height: auto !important;
+}
+
 .column-item-content [data-resize-wrapper] {
   max-width: 100%;
 }

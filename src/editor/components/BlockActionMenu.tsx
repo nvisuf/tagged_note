@@ -10,7 +10,6 @@ import {
   FileCode2,
   Globe,
   ImagePlus,
-  PaintBucket,
   Rows2,
   Scissors,
   Trash2,
@@ -58,6 +57,7 @@ import { ColorPickerPanel } from './ColorPickerPanel'
 import {
   BatchConvertSubmenu,
   BlockConvertSubmenu,
+  GradientPaintBucketIcon,
   InsertBlockSubmenu,
   liftOutOfLists,
   OPEN_BLOCK_MENU_EVENT,
@@ -70,16 +70,26 @@ export function BlockActionMenu({
   pos,
   documentId,
   blockValuesMapRef,
+  onMenuLockChange,
 }: {
   editor: Editor
   pos: number | null
   documentId?: string
   blockValuesMapRef?: React.MutableRefObject<Record<string, BlockTagValue[]>>
+  onMenuLockChange?: (lockedPos: number | null) => void
 }) {
   const ctx = useBoxEditorContext()
   const [open, setOpen] = useState(false)
   const [lockedPos, setLockedPos] = useState<number | null>(null)
-  const [keyboardAnchor, setKeyboardAnchor] = useState<{ x: number; y: number } | null>(null)
+  const [menuAnchor, setMenuAnchor] = useState<{
+    x: number
+    y: number
+    width: number
+    height: number
+  } | null>(null)
+  const handleElRef = useRef<HTMLDivElement>(null)
+  const onMenuLockChangeRef = useRef(onMenuLockChange)
+  onMenuLockChangeRef.current = onMenuLockChange
   const fileInputRef = useRef<HTMLInputElement>(null)
   const replaceFileInputRef = useRef<HTMLInputElement>(null)
   const pendingInsertPosRef = useRef<number | null>(null)
@@ -89,16 +99,36 @@ export function BlockActionMenu({
 
   const DRAG_THRESHOLD_PX = 5
 
-  const handleOpenChange = (nextOpen: boolean) => {
+  const handleOpenChange = (
+    nextOpen: boolean,
+    explicitPos?: number | null,
+    explicitAnchor?: { x: number; y: number; width: number; height: number } | null
+  ) => {
     setOpen(nextOpen)
-    editor.commands.setMeta('lockDragHandle', nextOpen)
-    if (nextOpen && pos != null && pos >= 0 && !keyboardAnchor) {
-      setLockedPos(pos)
-    }
-    if (!nextOpen) {
-      setKeyboardAnchor(null)
+    if (nextOpen) {
+      const nextPos = explicitPos !== undefined ? explicitPos : (lockedPos ?? pos)
+      const validPos = nextPos != null && nextPos >= 0 ? nextPos : null
+      if (validPos != null) {
+        setLockedPos(validPos)
+      }
+      if (explicitAnchor !== undefined) {
+        setMenuAnchor(explicitAnchor)
+      }
+      onMenuLockChangeRef.current?.(validPos)
+      editor.commands.setMeta('lockDragHandle', true)
+    } else {
+      setMenuAnchor(null)
+      setLockedPos(null)
+      onMenuLockChangeRef.current?.(null)
+      editor.commands.setMeta('lockDragHandle', false)
     }
   }
+
+  useEffect(() => {
+    return () => {
+      onMenuLockChangeRef.current?.(null)
+    }
+  }, [])
 
   useEffect(() => {
     const dom = editor?.view?.dom
@@ -107,8 +137,14 @@ export function BlockActionMenu({
       const detail = (event as CustomEvent<OpenBlockMenuDetail>).detail
       if (!detail || typeof detail.pos !== 'number' || detail.pos < 0) return
       setLockedPos(detail.pos)
-      setKeyboardAnchor(detail.anchor)
+      setMenuAnchor({
+        x: detail.anchor.x,
+        y: detail.anchor.y,
+        width: 1,
+        height: 1,
+      })
       setOpen(true)
+      onMenuLockChangeRef.current?.(detail.pos)
       editor.commands.setMeta('lockDragHandle', true)
     }
     dom.addEventListener(OPEN_BLOCK_MENU_EVENT, onOpenBlockMenu)
@@ -140,11 +176,18 @@ export function BlockActionMenu({
         return
       }
       if (!wasOpenOnPointerDownRef.current) {
-        setKeyboardAnchor(null)
-        if (pos != null && pos >= 0) {
-          setLockedPos(pos)
-        }
-        handleOpenChange(true)
+        const nextPos = pos != null && pos >= 0 ? pos : null
+        const rect = handleElRef.current?.getBoundingClientRect()
+        const nextAnchor =
+          rect && (rect.width > 0 || rect.height > 0)
+            ? {
+                x: rect.left,
+                y: rect.top,
+                width: rect.width,
+                height: rect.height,
+              }
+            : null
+        handleOpenChange(true, nextPos, nextAnchor)
       }
     }
   }
@@ -385,6 +428,7 @@ export function BlockActionMenu({
         onChange={handleReplaceImageFile}
       />
       <div
+        ref={handleElRef}
         className="custom-drag-handle"
         onPointerDown={handlePointerDown}
         onPointerUp={handlePointerUp}
@@ -396,13 +440,13 @@ export function BlockActionMenu({
           <span
             className="pointer-events-none"
             style={
-              keyboardAnchor
+              menuAnchor
                 ? {
                     position: 'fixed',
-                    left: keyboardAnchor.x,
-                    top: keyboardAnchor.y,
-                    width: 1,
-                    height: 1,
+                    left: menuAnchor.x,
+                    top: menuAnchor.y,
+                    width: menuAnchor.width,
+                    height: menuAnchor.height,
                   }
                 : { position: 'absolute', inset: 0 }
             }
@@ -437,7 +481,7 @@ export function BlockActionMenu({
                   />
                   <DropdownMenuSub>
                     <DropdownMenuSubTrigger>
-                      <PaintBucket className="w-3.5 h-3.5 mr-2 text-muted-foreground" />
+                      <GradientPaintBucketIcon className="w-3.5 h-3.5 mr-2 shrink-0" />
                       <span>批量背景颜色</span>
                     </DropdownMenuSubTrigger>
                     <DropdownMenuSubContent className="p-2.5 w-auto">
@@ -578,7 +622,7 @@ export function BlockActionMenu({
                 supportsBlockBackgroundColor(currentTargetNode.type.name) && (
                   <DropdownMenuSub>
                     <DropdownMenuSubTrigger>
-                      <PaintBucket className="w-3.5 h-3.5 mr-2 text-muted-foreground" />
+                      <GradientPaintBucketIcon className="w-3.5 h-3.5 mr-2 shrink-0" />
                       <span className="flex-1">背景颜色</span>
                       {currentTargetNode.attrs.backgroundColor && (
                         <span

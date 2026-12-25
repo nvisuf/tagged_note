@@ -19,6 +19,7 @@ import {
 } from '@/components/ui'
 import { useAppStore, type ActiveView } from '../../store/useAppStore'
 import type { WorkspaceTab } from '../../store/workspace-layout'
+import { clearActiveCrossEditorDrag } from '../../editor/editor-registry'
 import { VIEW_META } from './Header'
 import {
   closeSidebarPeekImmediately,
@@ -121,6 +122,26 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
   return (
     <header
       data-testid={isActivePane ? 'app-header' : `pane-header-${paneId}`}
+      onDragOver={(e) => {
+        if (!hasTabDragType(e)) return
+        e.preventDefault()
+        e.dataTransfer.dropEffect = 'move'
+        setIsStripDropOver(true)
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) {
+          setIsStripDropOver(false)
+          setDropTabIndex(null)
+        }
+      }}
+      onDrop={(e) => {
+        setIsStripDropOver(false)
+        setDropTabIndex(null)
+        const drag = parseTabDrag(e)
+        if (!drag) return
+        e.preventDefault()
+        moveTab(drag.sourcePaneId, drag.tabId, paneId)
+      }}
       className={`h-9 border-b border-border px-2 flex items-center justify-between gap-1 shrink-0 select-none transition-colors ${barToneClass}`}
     >
       {/* Left: Sidebar expand (top-left pane only) + Per-pane Back/Forward */}
@@ -214,11 +235,17 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
                 isActivePane && isTabActive ? 'header-active-tab' : `pane-tab-${tab.id}`
               }
               onDragStart={(e) => {
+                clearActiveCrossEditorDrag()
                 e.dataTransfer.effectAllowed = 'move'
                 e.dataTransfer.setData(
                   WORKSPACE_TAB_DRAG_MIME,
                   JSON.stringify({ sourcePaneId: paneId, tabId: tab.id })
                 )
+                try {
+                  e.dataTransfer.setData('text/plain', tabTitle || tab.id)
+                } catch {
+                  // Ignore dataTransfer errors in headless environments
+                }
               }}
               onDragOver={(e) => {
                 if (!hasTabDragType(e)) return

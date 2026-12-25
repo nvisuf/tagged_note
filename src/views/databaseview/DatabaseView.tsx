@@ -23,6 +23,7 @@ import type {
   TagPreset,
 } from '../../types/domain'
 import { BROWSER_IMAGE_EXTS } from '../../services/asset-media-url'
+import { clearActiveCrossEditorDrag } from '../../editor/editor-registry'
 import { AssetInspector } from './AssetInspector'
 import {
   buildDatabaseTableRows,
@@ -740,6 +741,7 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
   }
 
   const handleAssetDragStart = (e: React.DragEvent, asset: Asset) => {
+    clearActiveCrossEditorDrag()
     const dragIds = selectedIdSet.has(asset.id) ? selectedAssetIds : [asset.id]
     if (e.dataTransfer) {
       e.dataTransfer.effectAllowed = 'copyMove'

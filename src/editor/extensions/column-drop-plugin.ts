@@ -102,7 +102,30 @@ function resolveBoxPosFromShell(view: EditorView, shellEl: HTMLElement): number 
   return null
 }
 
+function hasForeignDragType(event: DragEvent): boolean {
+  const dtTypes = event.dataTransfer?.types ? Array.from(event.dataTransfer.types) : []
+  if (dtTypes.includes(CROSS_EDITOR_DRAG_MIME)) return false
+  return (
+    dtTypes.includes('application/x-tagged-note-tree') ||
+    dtTypes.includes('application/x-tagged-note-tab') ||
+    dtTypes.includes('Files')
+  )
+}
+
+export function isExternalImageOrAssetDrag(event: DragEvent): boolean {
+  const dtTypes = event.dataTransfer?.types ? Array.from(event.dataTransfer.types) : []
+  if (
+    dtTypes.includes(CROSS_EDITOR_DRAG_MIME) ||
+    dtTypes.includes('application/x-tagged-note-tab')
+  ) {
+    return false
+  }
+  return dtTypes.includes('application/x-tagged-note-tree') || dtTypes.includes('Files')
+}
+
 function getPayloadFromEvent(view: EditorView, event: DragEvent): CrossEditorDragPayload | null {
+  if (hasForeignDragType(event)) return null
+
   const active = getActiveCrossEditorDrag()
   if (active) return active
 
@@ -148,14 +171,12 @@ function resolveEnclosingBoxShell(hitEl: Element, view: EditorView): HTMLElement
   return shellEl
 }
 
-export function resolveColumnDropTarget(
+function resolveColumnDropTargetCore(
   view: EditorView,
   event: DragEvent,
-  payload: CrossEditorDragPayload | null,
-  isSameEditorOverride?: boolean
+  options: { sourcePositions: number[]; isCopy: boolean }
 ): ColumnDropResolution | null {
-  if (!isPayloadEligibleForColumnDrop(payload)) return null
-
+  const { sourcePositions, isCopy } = options
   const hitEl = extractHitElement(view, event)
   if (!hitEl) return null
 
@@ -167,17 +188,6 @@ export function resolveColumnDropTarget(
 
   const boxNode = view.state.doc.nodeAt(boxPos)
   if (!boxNode || boxNode.type.name !== 'boxBlock') return null
-
-  const isCopy = Boolean(event.ctrlKey || event.altKey)
-  const isSameEditor =
-    isSameEditorOverride !== undefined
-      ? isSameEditorOverride
-      : Boolean(
-          payload.sourceEditorId &&
-            (view.dom.getAttribute('data-editor-id') === payload.sourceEditorId ||
-              payload.sourceEditorId === '__local__')
-        )
-  const sourcePositions = isSameEditor ? getSourcePositionsForSameEditor(view, payload) : []
 
   // Walk direct children of the enclosing boxBlock to find the block matching event.clientY
   const clientY = event.clientY
@@ -316,21 +326,38 @@ export function resolveColumnDropTarget(
   let side: 'left' | 'right' | null = null
   let indicatorLeft = 0
 
-  if (clientX <= rect.left + leftZone) {
+  if (targetNode.type.name === 'image') {
+    const imgWrapper = bestMatch.dom.querySelector('[data-resize-wrapper]') as HTMLElement | null
+    const imgRect = imgWrapper ? imgWrapper.getBoundingClientRect() : null
+    if (imgRect && imgRect.width > 0) {
+      const effectiveLeftZone = Math.min(leftZone, Math.max(24, imgRect.width * 0.3))
+      const effectiveRightImgZone = Math.min(60, Math.max(24, imgRect.width * 0.3))
+      if (clientX <= imgRect.left + effectiveLeftZone) {
+        side = 'left'
+        indicatorLeft = imgRect.left - 2
+      } else if (
+        clientX >= rect.right - rightZone ||
+        clientX >= imgRect.right - effectiveRightImgZone
+      ) {
+        side = 'right'
+        indicatorLeft =
+          imgRect.right < rect.right - 12
+            ? Math.min(rect.right - 2, imgRect.right + 6)
+            : rect.right - 2
+      }
+    } else if (clientX <= rect.left + leftZone) {
+      side = 'left'
+      indicatorLeft = rect.left - 2
+    } else if (clientX >= rect.right - rightZone) {
+      side = 'right'
+      indicatorLeft = rect.right - 2
+    }
+  } else if (clientX <= rect.left + leftZone) {
     side = 'left'
     indicatorLeft = rect.left - 2
   } else if (clientX >= rect.right - rightZone) {
     side = 'right'
     indicatorLeft = rect.right - 2
-  } else if (targetNode.type.name === 'image') {
-    const imgWrapper = bestMatch.dom.querySelector('[data-resize-wrapper]') as HTMLElement | null
-    if (imgWrapper) {
-      const imgRect = imgWrapper.getBoundingClientRect()
-      if (imgRect.width > 0 && clientX >= imgRect.right - 24) {
-        side = 'right'
-        indicatorLeft = Math.min(rect.right - 2, imgRect.right + 6)
-      }
-    }
   }
 
   if (!side) return null
@@ -359,6 +386,37 @@ export function resolveColumnDropTarget(
       height: Math.max(24, rect.height),
     },
   }
+}
+
+export function resolveColumnDropTarget(
+  view: EditorView,
+  event: DragEvent,
+  payload: CrossEditorDragPayload | null,
+  isSameEditorOverride?: boolean
+): ColumnDropResolution | null {
+  if (hasForeignDragType(event)) return null
+  if (!isPayloadEligibleForColumnDrop(payload)) return null
+
+  const isCopy = Boolean(event.ctrlKey || event.altKey)
+  const isSameEditor =
+    isSameEditorOverride !== undefined
+      ? isSameEditorOverride
+      : Boolean(
+          payload.sourceEditorId &&
+            (view.dom.getAttribute('data-editor-id') === payload.sourceEditorId ||
+              payload.sourceEditorId === '__local__')
+        )
+  const sourcePositions = isSameEditor ? getSourcePositionsForSameEditor(view, payload) : []
+
+  return resolveColumnDropTargetCore(view, event, { sourcePositions, isCopy })
+}
+
+export function resolveExternalColumnDropTarget(
+  view: EditorView,
+  event: DragEvent
+): ColumnDropResolution | null {
+  if (!isExternalImageOrAssetDrag(event)) return null
+  return resolveColumnDropTargetCore(view, event, { sourcePositions: [], isCopy: true })
 }
 
 export function createColumnDropPlugin(): Plugin {
@@ -416,15 +474,28 @@ export function createColumnDropPlugin(): Plugin {
 
       const onDragOver = (event: DragEvent) => {
         const payload = getPayloadFromEvent(editorView, event)
-        const resolution = resolveColumnDropTarget(editorView, event, payload)
-        if (resolution) {
+        const internalResolution = resolveColumnDropTarget(editorView, event, payload)
+        if (internalResolution) {
           event.preventDefault()
           if (event.dataTransfer) {
             event.dataTransfer.dropEffect = event.ctrlKey || event.altKey ? 'copy' : 'move'
           }
-          showIndicator(editorView, resolution.indicatorRect)
+          showIndicator(editorView, internalResolution.indicatorRect)
           return
         }
+
+        if (isExternalImageOrAssetDrag(event)) {
+          const externalResolution = resolveExternalColumnDropTarget(editorView, event)
+          if (externalResolution) {
+            event.preventDefault()
+            if (event.dataTransfer) {
+              event.dataTransfer.dropEffect = 'copy'
+            }
+            showIndicator(editorView, externalResolution.indicatorRect)
+            return
+          }
+        }
+
         hideIndicator(editorView)
       }
 

@@ -60,7 +60,16 @@ import type {
   DocumentSortMode,
   SyncGroupReference,
 } from '../../types/domain'
-import { ArrowRight, Copy, Image as ImageIcon, Link2, RefreshCw, Type } from 'lucide-react'
+import {
+  ArrowRight,
+  Columns2,
+  Copy,
+  Image as ImageIcon,
+  Link2,
+  RefreshCw,
+  Type,
+} from 'lucide-react'
+import { applyColumnSideDrop } from '../../editor/extensions/column-layout-ops'
 import { getAssetOriginalUrl } from '../../services/asset-media-url'
 import { uploadImageFile } from '../../services/asset-storage'
 import {
@@ -425,6 +434,16 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
     })
 
     const onDocumentDragStart = (e: DragEvent) => {
+      const dtTypes = e.dataTransfer?.types ? Array.from(e.dataTransfer.types) : []
+      const target = e.target instanceof Element ? e.target : null
+      const isForeignDrag =
+        dtTypes.includes('application/x-tagged-note-tab') ||
+        dtTypes.includes('application/x-tagged-note-tree') ||
+        !target?.closest('.box-drag-handle, .box-inner-drag-handle, .ProseMirror')
+      if (isForeignDrag) {
+        clearActiveCrossEditorDrag()
+        return
+      }
       const payload = getActiveCrossEditorDrag()
       if (!payload || payload.sourceEditorId !== editorId || !e.dataTransfer) return
       e.dataTransfer.effectAllowed = 'copyMove'
@@ -449,8 +468,10 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
     }
 
     document.addEventListener('dragstart', onDocumentDragStart)
+    window.addEventListener('dragend', clearActiveCrossEditorDrag)
     return () => {
       document.removeEventListener('dragstart', onDocumentDragStart)
+      window.removeEventListener('dragend', clearActiveCrossEditorDrag)
       unregisterEditor(editorId)
     }
   }, [
@@ -1179,7 +1200,7 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
   }, [pendingImageDrop])
 
   const handleConfirmImageDrop = useCallback(
-    (mode: 'replace' | 'block' | 'inline') => {
+    (mode: 'replace' | 'column' | 'block' | 'inline') => {
       if (!pendingImageDrop) return
       const req = pendingImageDrop
       setPendingImageDrop(null)
@@ -1246,6 +1267,20 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
               liveEditor.view.dispatch(liveEditor.state.tr.setNodeMarkup(pos, undefined, nextAttrs))
               liveEditor.commands.focus()
             }
+          }
+        } else if (mode === 'column' && req.columnDropTarget) {
+          const imageType = liveEditor.state.schema.nodes.image
+          if (imageType) {
+            const preparedItems = items.map((item) => ({
+              node: imageType.create({ src: item.src, alt: item.alt, mediaId: item.mediaId }),
+            }))
+            applyColumnSideDrop({
+              editor: liveEditor,
+              preparedItems,
+              target: req.columnDropTarget,
+              sourcePositions: [],
+              isCopy: true,
+            })
           }
         } else if (mode === 'block') {
           let insertPos = req.dropPos ?? liveEditor.state.selection.from
@@ -1645,6 +1680,25 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
                   </span>
                 </button>
               )}
+              {pendingImageDrop.columnDropTarget && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="image-drop-action-column"
+                  onClick={() => handleConfirmImageDrop('column')}
+                  className="w-full flex items-center gap-2 px-2 py-1.5 text-xs rounded hover:bg-accent text-left transition-colors"
+                >
+                  <Columns2 className="w-3.5 h-3.5 text-violet-500 shrink-0" />
+                  <span className="flex-1">并排插入（新栏）</span>
+                  <span className="text-[10px] text-muted-foreground">
+                    {pendingImageDrop.columnDropTarget.kind === 'wrap-block'
+                      ? pendingImageDrop.columnDropTarget.side === 'left'
+                        ? '左侧'
+                        : '右侧'
+                      : '新增栏'}
+                  </span>
+                </button>
+              )}
               <button
                 type="button"
                 role="menuitem"
@@ -1734,6 +1788,15 @@ export const TiptapEditorView: React.FC<TiptapEditorViewProps> = ({
   )
 }
 
+function isExcludedInnerDragNodeType(typeName?: string | null): boolean {
+  return (
+    typeName === 'boxBlock' ||
+    typeName === 'dateDivider' ||
+    typeName === 'columnLayout' ||
+    typeName === 'column'
+  )
+}
+
 const InnerBlockDragHandle: React.FC<{
   editor: Editor
   editorId: string
@@ -1742,6 +1805,85 @@ const InnerBlockDragHandle: React.FC<{
 }> = ({ editor, editorId, documentId, blockValuesMapRef }) => {
   const [hoveredPos, setHoveredPos] = useState<number | null>(null)
   const hoveredPosRef = useRef<number | null>(null)
+  const lockedPosRef = useRef<number | null>(null)
+  const docChangedWhileLockedRef = useRef(false)
+
+  useEffect(() => {
+    if (!editor) return
+    const handleTransaction = ({
+      transaction,
+    }: {
+      transaction: {
+        docChanged: boolean
+        before: { nodeAt: (pos: number) => { isLeaf: boolean } | null }
+        mapping: {
+          mapResult: (
+            pos: number,
+            assoc?: number
+          ) => { pos: number; deleted: boolean; deletedAcross: boolean }
+        }
+      }
+    }) => {
+      if (!transaction.docChanged || lockedPosRef.current == null) return
+      docChangedWhileLockedRef.current = true
+      const prevPos = lockedPosRef.current
+      const prevNode = transaction.before.nodeAt(prevPos)
+      if (prevNode && !prevNode.isLeaf) {
+        // setNodeMarkup emits ReplaceAroundStep on the opening/closing token;
+        // mapping prevPos+1 with assoc=1 preserves lockedPosRef across attribute updates.
+        const mappedInside = transaction.mapping.mapResult(prevPos + 1, 1)
+        lockedPosRef.current = mappedInside.deletedAcross
+          ? null
+          : Math.max(0, mappedInside.pos - 1)
+      } else {
+        const mapped = transaction.mapping.mapResult(prevPos, 1)
+        lockedPosRef.current = mapped.deletedAcross ? null : mapped.pos
+      }
+    }
+    editor.on('transaction', handleTransaction)
+    return () => {
+      editor.off('transaction', handleTransaction)
+    }
+  }, [editor])
+
+  const handleMenuLockChange = useCallback(
+    (nextLockedPos: number | null) => {
+      const wasLocked = lockedPosRef.current != null
+      lockedPosRef.current = nextLockedPos
+      if (nextLockedPos != null) {
+        docChangedWhileLockedRef.current = false
+        return
+      }
+      if (wasLocked && docChangedWhileLockedRef.current) {
+        docChangedWhileLockedRef.current = false
+        hoveredPosRef.current = null
+        setHoveredPos(null)
+        if (!editor.isDestroyed) {
+          editor.commands.setMeta('hideDragHandle', true)
+        }
+      }
+    },
+    [editor]
+  )
+
+  const getReferencedVirtualElement = useCallback(() => {
+    if (editor.isDestroyed) return null
+    const targetPos = lockedPosRef.current ?? hoveredPosRef.current
+    if (targetPos == null || targetPos < 0 || targetPos >= editor.state.doc.content.size) {
+      return null
+    }
+    const targetNode = editor.state.doc.nodeAt(targetPos)
+    if (!targetNode || isExcludedInnerDragNodeType(targetNode.type.name)) {
+      return null
+    }
+    const dom = editor.view.nodeDOM(targetPos)
+    if (!(dom instanceof HTMLElement) || !editor.view.dom.contains(dom)) {
+      return null
+    }
+    return {
+      getBoundingClientRect: () => dom.getBoundingClientRect(),
+    }
+  }, [editor])
 
   return (
     <DragHandle
@@ -1749,6 +1891,7 @@ const InnerBlockDragHandle: React.FC<{
       className="box-inner-drag-handle"
       computePositionConfig={INNER_DRAG_HANDLE_POSITION}
       nested={INNER_BLOCK_NESTED_CONFIG}
+      getReferencedVirtualElement={getReferencedVirtualElement}
       onElementDragStart={() => {
         const targetPos = hoveredPosRef.current
         if (targetPos == null || targetPos < 0 || targetPos >= editor.state.doc.content.size) {
@@ -1785,13 +1928,12 @@ const InnerBlockDragHandle: React.FC<{
         clearActiveCrossEditorDrag()
       }}
       onNodeChange={({ node, pos }) => {
-        if (
-          pos >= 0 &&
-          node?.type.name !== 'boxBlock' &&
-          node?.type.name !== 'dateDivider' &&
-          node?.type.name !== 'columnLayout' &&
-          node?.type.name !== 'column'
-        ) {
+        if (lockedPosRef.current != null) return
+        if (pos < 0 || !node) {
+          hoveredPosRef.current = null
+          return
+        }
+        if (!isExcludedInnerDragNodeType(node.type.name)) {
           hoveredPosRef.current = pos
           setHoveredPos(pos)
         }
@@ -1802,6 +1944,7 @@ const InnerBlockDragHandle: React.FC<{
         pos={hoveredPos}
         documentId={documentId}
         blockValuesMapRef={blockValuesMapRef}
+        onMenuLockChange={handleMenuLockChange}
       />
     </DragHandle>
   )

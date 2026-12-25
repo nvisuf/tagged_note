@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { useId } from 'react'
 import type { Editor } from '@tiptap/core'
 import {
   ArrowRightLeft,
@@ -15,6 +15,7 @@ import {
   ListOrdered,
   ListTodo,
   Minus,
+  PaintBucket,
   Pilcrow,
   PlusSquare,
   Quote,
@@ -31,6 +32,24 @@ import {
   DropdownMenuSubTrigger,
 } from '@/components/ui/dropdown-menu'
 import type { BatchConvertTarget } from '../extensions/MultiSelect'
+
+export const GradientPaintBucketIcon: React.FC<{ className?: string }> = ({ className }) => {
+  const rawId = useId()
+  const gradientId = `paint-bucket-grad-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`
+
+  return (
+    <PaintBucket className={className} stroke={`url(#${gradientId})`} strokeWidth={2.2}>
+      <defs>
+        <linearGradient id={gradientId} gradientUnits="userSpaceOnUse" x1="2" y1="2" x2="22" y2="22">
+          <stop offset="0%" stopColor="#ec4899" />
+          <stop offset="35%" stopColor="#f59e0b" />
+          <stop offset="70%" stopColor="#06b6d4" />
+          <stop offset="100%" stopColor="#6366f1" />
+        </linearGradient>
+      </defs>
+    </PaintBucket>
+  )
+}
 
 export const OPEN_BLOCK_MENU_EVENT = 'tiptap:open-block-menu'
 export const OPEN_BOX_MENU_EVENT = 'tiptap:open-box-menu'

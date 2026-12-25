@@ -21,7 +21,6 @@ import {
   ChevronRight,
   Copy,
   Link2,
-  PaintBucket,
   Scissors,
   Tag as TagIcon,
   Trash2,
@@ -67,6 +66,7 @@ import {
 } from './BoxTagList'
 import {
   BlockConvertSubmenu,
+  GradientPaintBucketIcon,
   InsertBlockSubmenu,
   liftOutOfLists,
   OPEN_BOX_MENU_EVENT,
@@ -290,7 +290,7 @@ const BoxActionMenuDropdown: React.FC<BoxActionMenuDropdownProps> = ({
 
             <DropdownMenuSub>
               <DropdownMenuSubTrigger>
-                <PaintBucket className="w-3.5 h-3.5 mr-2 text-muted-foreground" />
+                <GradientPaintBucketIcon className="w-3.5 h-3.5 mr-2 shrink-0" />
                 <span>批量盒子背景色</span>
               </DropdownMenuSubTrigger>
               <DropdownMenuSubContent className="p-2.5 w-auto">
@@ -507,7 +507,7 @@ const BoxActionMenuDropdown: React.FC<BoxActionMenuDropdownProps> = ({
 
             <DropdownMenuSub>
               <DropdownMenuSubTrigger>
-                <PaintBucket className="w-3.5 h-3.5 mr-2 text-muted-foreground" />
+                <GradientPaintBucketIcon className="w-3.5 h-3.5 mr-2 shrink-0" />
                 <span className="flex-1">盒子背景色</span>
                 {node.attrs.backgroundColor && (
                   <span className="color-checkerboard relative w-3.5 h-3.5 rounded-sm border border-border overflow-hidden mr-1 shrink-0">
