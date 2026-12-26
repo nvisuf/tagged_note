@@ -26,6 +26,13 @@ import { TagRepository } from '../../db/repositories/tag-repo'
 import { FolderRepository } from '../../db/repositories/folder-repo'
 import { TagSchemaCache } from '../../services/tag-schema-cache'
 
+function openDisplayOptionsMenu() {
+  const btn = screen.getByTestId('toggle-display-options-btn')
+  if (btn.getAttribute('aria-expanded') !== 'true') {
+    fireEvent.click(btn)
+  }
+}
+
 describe('TiptapEditorView Component Integration', () => {
   let db: DatabaseAdapter
   let docRepo: DocumentRepository
@@ -87,6 +94,7 @@ describe('TiptapEditorView Component Integration', () => {
     expect(screen.queryByText('Vue')).not.toBeInTheDocument()
 
     // Turn on debug toggles
+    openDisplayOptionsMenu()
     fireEvent.click(screen.getByTitle('切换正文中显示标签'))
     fireEvent.click(screen.getByTitle('切换正文中显示块 UID'))
     fireEvent.click(screen.getByTitle('切换正文中显示时间戳'))
@@ -156,6 +164,7 @@ describe('TiptapEditorView Component Integration', () => {
     })
 
     // Show tags bar
+    openDisplayOptionsMenu()
     fireEvent.click(screen.getByTitle('切换正文中显示标签'))
 
     const boxA = document.querySelector('[data-block-id="b1"]') as HTMLElement
@@ -235,6 +244,7 @@ describe('TiptapEditorView Component Integration', () => {
     })
 
     // Turn on all 4 toggles for doc_1
+    openDisplayOptionsMenu()
     fireEvent.click(screen.getByTitle('切换正文中显示标签'))
     fireEvent.click(screen.getByTitle('切换显示从父盒继承的标签'))
     fireEvent.click(screen.getByTitle('切换正文中显示时间戳'))
@@ -277,6 +287,7 @@ describe('TiptapEditorView Component Integration', () => {
       expect(screen.getByText(/UID: b1/)).toBeInTheDocument()
       expect(screen.getByText('Vue')).toBeInTheDocument()
     })
+    openDisplayOptionsMenu()
     expect(screen.getByTitle('切换显示从父盒继承的标签').className).toContain('bg-violet-500/20')
     expect(screen.getByTitle('切换正文中显示时间戳').className).toContain('bg-violet-500/20')
   })
@@ -360,6 +371,7 @@ describe('TiptapEditorView Component Integration', () => {
       expect(screen.getByText(/子盒内容/)).toBeInTheDocument()
     })
 
+    openDisplayOptionsMenu()
     fireEvent.click(screen.getByTitle('切换正文中显示标签'))
     fireEvent.click(screen.getByTitle('切换显示从父盒继承的标签'))
 
@@ -502,6 +514,7 @@ describe('TiptapEditorView Component Integration', () => {
     })
 
     // Show timestamps and click the second box's timestamp button
+    openDisplayOptionsMenu()
     fireEvent.click(screen.getByTitle('切换正文中显示时间戳'))
     const tsBtns = await screen.findAllByTitle('点击修改创建时间')
     expect(tsBtns).toHaveLength(2)
@@ -655,6 +668,7 @@ describe('TiptapEditorView Component Integration', () => {
     expect(editorContainer?.getAttribute('data-show-date-dividers')).toBe('false')
 
     // Click toolbar toggle to show date dividers
+    openDisplayOptionsMenu()
     fireEvent.click(screen.getByTitle('切换正文中显示日期折叠线'))
     await waitFor(() => {
       expect(editorContainer?.getAttribute('data-show-date-dividers')).toBe('true')
@@ -706,6 +720,7 @@ describe('TiptapEditorView Component Integration', () => {
       expect(screen.getByText('测试空指针段落')).toBeInTheDocument()
     })
 
+    openDisplayOptionsMenu()
     fireEvent.click(screen.getByTitle('切换正文中显示标签'))
     const addTagBtn = await screen.findByTitle('为该盒子添加标签')
 
@@ -838,6 +853,7 @@ describe('TiptapEditorView Component Integration', () => {
     })
 
     // Enable tag & inherited tag display
+    openDisplayOptionsMenu()
     fireEvent.click(screen.getByTitle('切换正文中显示标签'))
     fireEvent.click(screen.getByTitle('切换显示从父盒继承的标签'))
 
@@ -1002,6 +1018,7 @@ describe('TiptapEditorView Component Integration', () => {
       })
 
       // Toggle showTags so we can observe the pasted box also renders the tag & property value
+      openDisplayOptionsMenu()
       fireEvent.click(screen.getByTitle('切换正文中显示标签'))
 
       const editorSurface = document.querySelector('.tiptap') as HTMLElement
@@ -1102,6 +1119,7 @@ describe('TiptapEditorView Component Integration', () => {
     })
 
     // Show tags so we can see badges appear
+    openDisplayOptionsMenu()
     fireEvent.click(screen.getByTitle('切换正文中显示标签'))
 
     const handles = document.querySelectorAll('.box-drag-handle')
@@ -1870,6 +1888,7 @@ describe('TiptapEditorView Component Integration', () => {
     expect(firstCard.className).not.toContain('border-border/70')
 
     // Toggle box borders on for doc_1
+    openDisplayOptionsMenu()
     const borderBtn = screen.getByTitle('切换正文中显示盒子边框')
     fireEvent.click(borderBtn)
 
@@ -1917,7 +1936,79 @@ describe('TiptapEditorView Component Integration', () => {
     const card3 = container3.querySelector('.box-card') as HTMLElement
     expect(editorContent3.getAttribute('data-show-box-borders')).toBe('true')
     expect(card3.className).toContain('border-border/70')
+    openDisplayOptionsMenu()
     expect(screen.getByTitle('切换正文中显示盒子边框').className).toContain('bg-violet-500/20')
+  })
+
+  it('collapses all 6 display toggles into a multi-select popover that stays open across clicks', async () => {
+    render(
+      <TiptapEditorView
+        documentId="doc_1"
+        documentTitle="TipTap 核心测试文档"
+        blockRepo={blockRepo}
+        tagRepo={tagRepo}
+      />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText(/段落 A 内容/)).toBeInTheDocument()
+    })
+
+    // Collapsed by default: all 6 toggles are hidden inside the single 显示 button
+    const triggerBtn = screen.getByTestId('toggle-display-options-btn')
+    expect(triggerBtn).toBeInTheDocument()
+    expect(triggerBtn.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByTestId('display-options-popover')).not.toBeInTheDocument()
+    expect(screen.queryByTitle('切换正文中显示盒子边框')).not.toBeInTheDocument()
+    expect(screen.queryByTitle('切换正文中显示标签')).not.toBeInTheDocument()
+    expect(screen.queryByTitle('切换显示从父盒继承的标签')).not.toBeInTheDocument()
+    expect(screen.queryByTitle('切换正文中显示时间戳')).not.toBeInTheDocument()
+    expect(screen.queryByTitle('切换正文中显示块 UID')).not.toBeInTheDocument()
+    expect(screen.queryByTitle('切换正文中显示日期折叠线')).not.toBeInTheDocument()
+
+    // Open popover
+    fireEvent.click(triggerBtn)
+    const popover = await screen.findByTestId('display-options-popover')
+    expect(popover).toBeInTheDocument()
+    expect(triggerBtn.getAttribute('aria-expanded')).toBe('true')
+
+    const borderItem = screen.getByTitle('切换正文中显示盒子边框')
+    const tagItem = screen.getByTitle('切换正文中显示标签')
+    const dividerItem = screen.getByTitle('切换正文中显示日期折叠线')
+
+    // Multi-select sequentially without auto-closing
+    fireEvent.click(borderItem)
+    expect(screen.getByTestId('display-options-popover')).toBeInTheDocument()
+    expect(borderItem.getAttribute('aria-checked')).toBe('true')
+
+    fireEvent.click(tagItem)
+    expect(screen.getByTestId('display-options-popover')).toBeInTheDocument()
+    expect(tagItem.getAttribute('aria-checked')).toBe('true')
+
+    fireEvent.click(dividerItem)
+    expect(screen.getByTestId('display-options-popover')).toBeInTheDocument()
+    expect(dividerItem.getAttribute('aria-checked')).toBe('true')
+    expect(screen.getByTestId('display-options-active-count').textContent).toBe('3')
+
+    // Unchecking an item also keeps popover open
+    fireEvent.click(tagItem)
+    expect(screen.getByTestId('display-options-popover')).toBeInTheDocument()
+    expect(tagItem.getAttribute('aria-checked')).toBe('false')
+    expect(screen.getByTestId('display-options-active-count').textContent).toBe('2')
+
+    // Escape closes popover
+    fireEvent.keyDown(popover, { key: 'Escape' })
+    await waitFor(() => {
+      expect(screen.queryByTestId('display-options-popover')).not.toBeInTheDocument()
+    })
+
+    // Re-open and close by clicking trigger again
+    fireEvent.click(triggerBtn)
+    await screen.findByTestId('display-options-popover')
+    fireEvent.click(triggerBtn)
+    await waitFor(() => {
+      expect(screen.queryByTestId('display-options-popover')).not.toBeInTheDocument()
+    })
   })
 
   it('saves and restores scrollTop and visible ProseMirror cursor focus when opened from a non-input control', async () => {

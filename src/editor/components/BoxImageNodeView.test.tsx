@@ -100,6 +100,13 @@ describe('BoxImageNodeView & ImageLightbox asset tagging', () => {
     expect(document.querySelector('[data-image-tag-bar="true"]')).toBeNull()
 
     // Turn on showTags
+    const openDisplayMenu = () => {
+      const btn = screen.getByTestId('toggle-display-options-btn')
+      if (btn.getAttribute('aria-expanded') !== 'true') {
+        fireEvent.click(btn)
+      }
+    }
+    openDisplayMenu()
     fireEvent.click(screen.getByTitle('切换正文中显示标签'))
 
     await waitFor(() => {
@@ -125,6 +132,7 @@ describe('BoxImageNodeView & ImageLightbox asset tagging', () => {
     expect(screen.getByText('转存可打标')).toBeInTheDocument()
 
     // Turn on showInheritedTags
+    openDisplayMenu()
     fireEvent.click(screen.getByTitle('切换显示从父盒继承的标签'))
 
     await waitFor(() => {

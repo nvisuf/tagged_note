@@ -5,15 +5,19 @@ import {
   CalendarClock,
   CalendarDays,
   CalendarPlus,
+  Check,
   CheckCircle2,
+  ChevronDown,
   Clock,
   GitBranch,
   Hash,
   History,
+  SlidersHorizontal,
   Split,
   Tag as TagIcon,
   X,
 } from 'lucide-react'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { EntityTagBar } from '../../components/tags/EntityTagBar'
 import type { TagRepository } from '../../db/repositories/tag-repo'
 import type { MaybeAsyncRepo } from '../../db/rpc-client'
@@ -106,6 +110,9 @@ export const EditorHeaderBar: React.FC<EditorHeaderBarProps> = ({
   onChangeSortMode,
 }) => {
   const { showTags, showInheritedTags } = displayOptions
+  const activeDisplayCount = DISPLAY_TOGGLE_ITEMS.filter(({ key }) =>
+    Boolean(displayOptions[key] ?? false)
+  ).length
 
   return (
     <>
@@ -179,22 +186,67 @@ export const EditorHeaderBar: React.FC<EditorHeaderBarProps> = ({
                   </select>
                 )}
 
-                {DISPLAY_TOGGLE_ITEMS.map(({ key, label, title, icon: Icon }) => {
-                  const active = Boolean(displayOptions[key] ?? false)
-                  return (
+                <Popover>
+                  <PopoverTrigger asChild>
                     <button
-                      key={key}
                       type="button"
-                      onClick={() => onToggleDisplayOption(key)}
-                      className={`inline-flex items-center gap-1 px-2 py-1 rounded transition-colors ${active ? 'bg-violet-500/20 text-violet-400 font-medium' : 'hover:bg-accent'
-                        }`}
-                      title={title}
+                      data-testid="toggle-display-options-btn"
+                      onMouseDown={(e) => e.preventDefault()}
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded transition-colors ${
+                        activeDisplayCount > 0
+                          ? 'bg-violet-500/20 text-violet-400 font-medium'
+                          : 'hover:bg-accent'
+                      }`}
+                      title="切换正文显示项（可多选）"
                     >
-                      <Icon className="w-3 h-3" />
-                      <span>{label}</span>
+                      <SlidersHorizontal className="w-3 h-3" />
+                      <span>显示</span>
+                      {activeDisplayCount > 0 && (
+                        <span
+                          data-testid="display-options-active-count"
+                          className="inline-flex items-center justify-center min-w-[14px] h-3.5 px-1 rounded-full bg-violet-500/25 text-[10px] leading-none font-semibold"
+                        >
+                          {activeDisplayCount}
+                        </span>
+                      )}
+                      <ChevronDown className="w-3 h-3 opacity-70" />
                     </button>
-                  )
-                })}
+                  </PopoverTrigger>
+                  <PopoverContent
+                    align="end"
+                    onOpenAutoFocus={(e) => e.preventDefault()}
+                    data-testid="display-options-popover"
+                    className="w-44 p-1"
+                  >
+                    <div role="menu" aria-label="正文显示项" className="flex flex-col gap-0.5">
+                      {DISPLAY_TOGGLE_ITEMS.map(({ key, label, title, icon: Icon }) => {
+                        const active = Boolean(displayOptions[key] ?? false)
+                        return (
+                          <button
+                            key={key}
+                            type="button"
+                            role="menuitemcheckbox"
+                            aria-checked={active}
+                            title={title}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => onToggleDisplayOption(key)}
+                            className={`w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs transition-colors text-left ${
+                              active
+                                ? 'bg-violet-500/20 text-violet-400 font-medium'
+                                : 'text-foreground hover:bg-accent'
+                            }`}
+                          >
+                            <Icon className="w-3.5 h-3.5 shrink-0" />
+                            <span className="flex-1">{label}</span>
+                            <span className="w-3.5 h-3.5 flex items-center justify-center shrink-0">
+                              {active && <Check className="w-3.5 h-3.5 text-violet-400" />}
+                            </span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </PopoverContent>
+                </Popover>
 
                 {hasSnapshots && (
                   <button
