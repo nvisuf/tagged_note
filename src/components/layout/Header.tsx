@@ -11,6 +11,7 @@ import {
   Calendar,
   ChevronLeft,
   ChevronRight,
+  Zap,
 } from 'lucide-react'
 import { Button } from '@/components/ui'
 import {
@@ -28,7 +29,9 @@ export const VIEW_META: Record<string, { icon: React.ComponentType<{ className?:
   editor: { icon: FileText, iconClass: 'text-muted-foreground', title: '文档编辑' },
   home: { icon: Home, iconClass: 'text-emerald-500', title: '主页' },
   calendar: { icon: Calendar, iconClass: 'text-yellow-500', title: '日历' },
-  tags: { icon: Tag, iconClass: 'text-blue-500', title: '标签管理与关系图谱' },
+  tags: { icon: Tag, iconClass: 'text-blue-500', title: '标签库' },
+  tag_detail: { icon: Tag, iconClass: 'text-primary', title: '标签详情' },
+  preset_detail: { icon: Zap, iconClass: 'text-warning', title: '预设详情' },
   search: { icon: Search, iconClass: 'text-purple-500', title: '全局检索与属性查询' },
   database: { icon: Database, iconClass: 'text-cyan-500', title: '数据库' },
   trash: { icon: Trash2, iconClass: 'text-rose-500', title: '回收站' },
@@ -39,6 +42,8 @@ export const Header: React.FC<HeaderProps> = ({ isSaving }) => {
     activeView,
     activeDocumentId,
     documents,
+    tags,
+    selectedTagId,
     isSidebarCollapsed,
     toggleSidebar,
     navHistory,
@@ -47,6 +52,10 @@ export const Header: React.FC<HeaderProps> = ({ isSaving }) => {
     navigateForward,
   } = useAppStore()
   const activeDoc = documents.find((d) => d.id === activeDocumentId)
+  const activeTag =
+    (activeView === 'tag_detail' || activeView === 'preset_detail') && selectedTagId
+      ? tags.find((t) => t.id === selectedTagId)
+      : undefined
 
   const canGoBack = Array.isArray(navHistory) && navHistoryIndex > 0
   const canGoForward = Array.isArray(navHistory) && navHistoryIndex < navHistory.length - 1
@@ -109,7 +118,11 @@ export const Header: React.FC<HeaderProps> = ({ isSaving }) => {
           data-testid="header-active-tab"
           className="inline-flex items-center gap-1.5 h-6 px-2.5 rounded-md bg-accent/60 text-foreground text-xs font-medium max-w-[16rem]"
         >
-          <Icon className={`w-3.5 h-3.5 shrink-0 ${meta.iconClass}`} />
+          {activeTag?.icon?.trim() ? (
+            <span className="text-[13px] leading-none shrink-0">{activeTag.icon.trim()}</span>
+          ) : (
+            <Icon className={`w-3.5 h-3.5 shrink-0 ${meta.iconClass}`} />
+          )}
           <span className="truncate">{tabTitle}</span>
         </div>
       </div>

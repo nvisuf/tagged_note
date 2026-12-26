@@ -306,6 +306,8 @@ export class QueryRepository {
       document: [],
       block: [],
       asset: [],
+      tag: [],
+      preset: [],
     }
     for (const r of matchedRows) {
       idsByType[r.entity_type].push(r.entity_id)
@@ -501,21 +503,55 @@ export class QueryRepository {
 
   queryBlocksByPreset(
     preset: TagPreset,
-    extraParams?: { property_id?: string; num_min?: number; num_max?: number; text_match?: string; exact_val?: string }
+    extraParams?: { property_id?: string; num_min?: number; num_max?: number; text_match?: string; exact_val?: string },
+    options?: { includeDescendants?: boolean }
   ): Block[] {
+    const includeDescendants = options?.includeDescendants ?? true
+    const targetTagIds = includeDescendants
+      ? [preset.tag_id, ...this.getDescendantTagIds(preset.tag_id)]
+      : [preset.tag_id]
+    const tagPlaceholders = targetTagIds.map(() => '?').join(',')
+
     let sql = `
-      SELECT DISTINCT b.id, b.document_id, b.parent_block_id, b.type, b.content_json, b.content_text, b.sort_order, b.created_at, b.updated_at
+      SELECT DISTINCT b.id, b.document_id, b.parent_block_id, b.type, b.content_json, b.content_text, b.sort_order, b.effective_at, b.effective_at_has_time, b.created_at, b.updated_at
       FROM blocks b
       JOIN documents d ON b.document_id = d.id
       JOIN entity_tags et ON et.entity_type = 'block' AND b.id = et.entity_id
       JOIN tags t ON et.tag_id = t.id
-      WHERE et.tag_id = ? AND d.deleted_at IS NULL AND b.deleted_at IS NULL AND t.deleted_at IS NULL
+      WHERE et.tag_id IN (${tagPlaceholders}) AND d.deleted_at IS NULL AND b.deleted_at IS NULL AND t.deleted_at IS NULL
     `
-    const args: any[] = [preset.tag_id]
+    const args: any[] = [...targetTagIds]
 
     const activeEntries = Object.entries(preset.preset_values || {}).filter(
       ([, val]) => val !== undefined && val !== null && val !== ''
     )
+
+    const buildExactValueClause = (col: string, val: unknown): { clause: string; params: any[] } => {
+      const jsonVal = JSON.stringify(val)
+      const strVal = String(val)
+      const strJson = JSON.stringify(strVal)
+      const clauses = [`${col} = ?`]
+      const params: any[] = [jsonVal]
+      if (strJson !== jsonVal) {
+        clauses.push(`${col} = ?`)
+        params.push(strJson)
+      }
+      if (typeof val === 'string' && val.trim() !== '' && Number.isFinite(Number(val))) {
+        const numJson = JSON.stringify(Number(val))
+        if (numJson !== jsonVal && numJson !== strJson) {
+          clauses.push(`${col} = ?`)
+          params.push(numJson)
+        }
+      }
+      if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') {
+        const sqliteScalar = typeof val === 'boolean' ? (val ? 1 : 0) : val
+        clauses.push(
+          `(json_valid(${col}) AND json_type(${col}) = 'array' AND EXISTS (SELECT 1 FROM json_each(${col}) WHERE json_each.value = ? OR CAST(json_each.value AS TEXT) = ?))`
+        )
+        params.push(sqliteScalar, strVal)
+      }
+      return { clause: `(${clauses.join(' OR ')})`, params }
+    }
 
     if (activeEntries.length === 0) {
       sql += ` AND et.preset_id = ?`
@@ -524,15 +560,24 @@ export class QueryRepository {
       const attrConditions: string[] = []
       const attrArgs: any[] = []
       for (const [propId, val] of activeEntries) {
-        const valStr = JSON.stringify(val)
-        const rawStr = String(val)
-        attrConditions.push(`EXISTS (
-          SELECT 1 FROM entity_tag_values etv
-          WHERE etv.entity_type = 'block' AND etv.entity_id = b.id
-            AND etv.tag_id = ? AND etv.instance_id = et.instance_id AND etv.property_id = ?
-            AND (etv.val_json = ? OR etv.val_json LIKE ?)
+        const etvMatch = buildExactValueClause('etv.val_json', val)
+        const tpvMatch = buildExactValueClause('tpv.val_json', val)
+        attrConditions.push(`(
+          EXISTS (
+            SELECT 1 FROM entity_tag_values etv
+            WHERE etv.entity_type = 'block' AND etv.entity_id = b.id
+              AND etv.tag_id = et.tag_id AND etv.instance_id = et.instance_id AND etv.property_id = ?
+              AND ${etvMatch.clause}
+          )
+          OR (
+            et.preset_id IS NOT NULL AND EXISTS (
+              SELECT 1 FROM tag_preset_values tpv
+              WHERE tpv.preset_id = et.preset_id AND tpv.property_id = ?
+                AND ${tpvMatch.clause}
+            )
+          )
         )`)
-        attrArgs.push(preset.tag_id, propId, valStr, `%${rawStr}%`)
+        attrArgs.push(propId, ...etvMatch.params, propId, ...tpvMatch.params)
       }
       sql += ` AND (et.preset_id = ? OR (${attrConditions.join(' AND ')}))`
       args.push(preset.id, ...attrArgs)

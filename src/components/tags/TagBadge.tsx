@@ -206,7 +206,7 @@ export const TagBadge: React.FC<TagBadgeProps> = ({
       >
         {matchedPreset ? (
           <span className="inline-flex items-center gap-0.5 font-medium text-amber-500">
-            <span>{matchedPreset.icon || '⚡'}</span>
+            <span>{matchedPreset.icon || tag.icon || '⚡'}</span>
             <span>{matchedPreset.name}</span>
             <span className="text-[9px] opacity-75 font-normal text-muted-foreground">({tag.name})</span>
           </span>
@@ -266,7 +266,7 @@ export const TagBadge: React.FC<TagBadgeProps> = ({
       >
         {matchedPreset ? (
           <span className="inline-flex items-center gap-1 font-semibold text-amber-500">
-            <span>{matchedPreset.icon || '⚡'}</span>
+            <span>{matchedPreset.icon || tag.icon || '⚡'}</span>
             <span>{matchedPreset.name}</span>
             <span className="text-[10px] opacity-75 font-normal text-muted-foreground">({tag.name})</span>
           </span>

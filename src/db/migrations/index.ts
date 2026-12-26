@@ -15,8 +15,36 @@ export interface MigrationSqliteHandle {
   vacuumInto?(destPath: string): void
 }
 
-export const LATEST_SCHEMA_VERSION = 4
+export const LATEST_SCHEMA_VERSION = 5
 export { DEFAULT_STORAGE_ROOT_ID }
+
+/**
+ * Extracts a block's effective timestamp (preferring `attrs.customCreatedAt` from
+ * `content_json`, falling back to `created_at` with `hasTime = 1`).
+ */
+export function extractBlockEffectiveTime(
+  contentJson: string | null | undefined,
+  fallbackCreatedAt: number
+): { effectiveAt: number; hasTime: number } {
+  if (contentJson) {
+    try {
+      const parsed = JSON.parse(contentJson)
+      const customCreatedAt = parsed?.attrs?.customCreatedAt
+      if (typeof customCreatedAt === 'number' && Number.isFinite(customCreatedAt)) {
+        return {
+          effectiveAt: customCreatedAt,
+          hasTime: parsed?.attrs?.customCreatedAtHasTime === false ? 0 : 1,
+        }
+      }
+    } catch {
+      // Malformed JSON falls back to created_at
+    }
+  }
+  return {
+    effectiveAt: fallbackCreatedAt,
+    hasTime: 1,
+  }
+}
 
 export type BeforeMigrateCallback = (
   backupData: Uint8Array,
@@ -69,6 +97,7 @@ function getTableColumns(db: MigrationSqliteHandle, tableName: string): Set<stri
 }
 
 function ensureColumn(db: MigrationSqliteHandle, tableName: string, columnName: string, definitionSql: string): void {
+  if (!tableExists(db, tableName)) return
   const cols = getTableColumns(db, tableName)
   if (!cols.has(columnName)) {
     db.run(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${definitionSql};`)
@@ -579,6 +608,179 @@ function migrateV3ToV4(db: MigrationSqliteHandle): void {
 }
 
 /**
+ * Migrates a v4 database to v5:
+ * - documents.kind + indexes
+ * - blocks.effective_at / effective_at_has_time + TS backfill from content_json.attrs.customCreatedAt
+ * - assets created_at index
+ * - tags & tag_presets profile fields (incl. tag_presets.aliases)
+ * - tag_properties inheritable / visibility
+ * - entity_tags is_primary + indexes + unique primary index + self-cleanup triggers
+ * - daily_activity table + indexes + independent AFTER DELETE cleanup triggers
+ * (No FTS5 table — Option B deferred.)
+ */
+function migrateV4ToV5(db: MigrationSqliteHandle): void {
+  const hasEntityTags = tableExists(db, 'entity_tags')
+  const hasEntityTagValues = tableExists(db, 'entity_tag_values')
+
+  // 1. Documents
+  if (tableExists(db, 'documents')) {
+    ensureColumn(db, 'documents', 'kind', "TEXT NOT NULL DEFAULT 'note'")
+    db.run(`
+      CREATE INDEX IF NOT EXISTS idx_docs_kind_folder
+        ON documents(kind, folder_id, sort_order) WHERE deleted_at IS NULL;
+      CREATE INDEX IF NOT EXISTS idx_docs_created
+        ON documents(created_at) WHERE deleted_at IS NULL;
+    `)
+  }
+
+  // 2. Blocks
+  if (tableExists(db, 'blocks')) {
+    ensureColumn(db, 'blocks', 'effective_at', 'INTEGER NOT NULL DEFAULT 0')
+    ensureColumn(db, 'blocks', 'effective_at_has_time', 'INTEGER NOT NULL DEFAULT 1')
+    db.run(`UPDATE blocks SET effective_at = created_at WHERE effective_at = 0;`)
+
+    const rows = db.exec('SELECT id, created_at, content_json FROM blocks;')
+    if (rows.length > 0 && rows[0].values.length > 0) {
+      const updateStmt = db.prepare(
+        'UPDATE blocks SET effective_at = ?, effective_at_has_time = ? WHERE id = ?;'
+      )
+      try {
+        for (const row of rows[0].values) {
+          const id = String(row[0])
+          const createdAt = Number(row[1]) || 0
+          const contentJson = row[2] != null ? String(row[2]) : null
+          const { effectiveAt, hasTime } = extractBlockEffectiveTime(contentJson, createdAt)
+          if (effectiveAt !== createdAt || hasTime !== 1) {
+            updateStmt.run([effectiveAt, hasTime, id])
+          }
+        }
+      } finally {
+        updateStmt.free()
+      }
+    }
+
+    db.run(`
+      CREATE INDEX IF NOT EXISTS idx_blocks_effective_at
+        ON blocks(effective_at) WHERE deleted_at IS NULL;
+      CREATE INDEX IF NOT EXISTS idx_blocks_created
+        ON blocks(created_at) WHERE deleted_at IS NULL;
+    `)
+  }
+
+  // 3. Assets
+  if (tableExists(db, 'assets') && getTableColumns(db, 'assets').has('deleted_at')) {
+    db.run(`
+      CREATE INDEX IF NOT EXISTS idx_assets_created
+        ON assets(created_at) WHERE deleted_at IS NULL;
+    `)
+  }
+
+  // 4. Tags
+  if (tableExists(db, 'tags')) {
+    ensureColumn(db, 'tags', 'description', "TEXT NOT NULL DEFAULT ''")
+    ensureColumn(db, 'tags', 'avatar_asset_id', 'TEXT REFERENCES assets(id) ON DELETE SET NULL')
+    ensureColumn(db, 'tags', 'banner_asset_id', 'TEXT REFERENCES assets(id) ON DELETE SET NULL')
+    ensureColumn(db, 'tags', 'badge_style_json', 'TEXT')
+    ensureColumn(db, 'tags', 'instance_ui_json', 'TEXT')
+    db.run(`
+      CREATE INDEX IF NOT EXISTS idx_tags_created
+        ON tags(created_at) WHERE deleted_at IS NULL;
+    `)
+    if (hasEntityTags && hasEntityTagValues) {
+      db.run(`
+        CREATE TRIGGER IF NOT EXISTS trg_tags_delete_self_entity_tags AFTER DELETE ON tags BEGIN
+          DELETE FROM entity_tags WHERE entity_type = 'tag' AND entity_id = OLD.id;
+          DELETE FROM entity_tag_values WHERE entity_type = 'tag' AND entity_id = OLD.id;
+        END;
+      `)
+    }
+  }
+
+  // 5. Tag Presets
+  if (tableExists(db, 'tag_presets')) {
+    ensureColumn(db, 'tag_presets', 'aliases', 'TEXT')
+    ensureColumn(db, 'tag_presets', 'description', "TEXT NOT NULL DEFAULT ''")
+    ensureColumn(db, 'tag_presets', 'avatar_asset_id', 'TEXT REFERENCES assets(id) ON DELETE SET NULL')
+    ensureColumn(db, 'tag_presets', 'banner_asset_id', 'TEXT REFERENCES assets(id) ON DELETE SET NULL')
+    ensureColumn(db, 'tag_presets', 'badge_style_json', 'TEXT')
+    if (hasEntityTags && hasEntityTagValues) {
+      db.run(`
+        CREATE TRIGGER IF NOT EXISTS trg_presets_delete_self_entity_tags AFTER DELETE ON tag_presets BEGIN
+          DELETE FROM entity_tags WHERE entity_type = 'preset' AND entity_id = OLD.id;
+          DELETE FROM entity_tag_values WHERE entity_type = 'preset' AND entity_id = OLD.id;
+        END;
+      `)
+    }
+  }
+
+  // 6. Tag Properties
+  if (tableExists(db, 'tag_properties')) {
+    ensureColumn(db, 'tag_properties', 'inheritable', 'INTEGER NOT NULL DEFAULT 1')
+    ensureColumn(db, 'tag_properties', 'visibility', "TEXT NOT NULL DEFAULT 'always'")
+  }
+
+  // 7. Entity Tags
+  if (hasEntityTags) {
+    ensureColumn(db, 'entity_tags', 'is_primary', 'INTEGER NOT NULL DEFAULT 0')
+    db.run(`
+      CREATE INDEX IF NOT EXISTS idx_et_tag_tagged_at
+        ON entity_tags(tag_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_et_tagged_at
+        ON entity_tags(created_at);
+      CREATE INDEX IF NOT EXISTS idx_et_entity
+        ON entity_tags(entity_type, entity_id);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_et_entity_primary
+        ON entity_tags(entity_type, entity_id) WHERE is_primary = 1;
+    `)
+  }
+
+  // 8. Daily Activity + independent cleanup triggers
+  db.run(`
+    CREATE TABLE IF NOT EXISTS daily_activity (
+      day_key TEXT NOT NULL,
+      entity_type TEXT NOT NULL,
+      entity_id TEXT NOT NULL,
+      action TEXT NOT NULL,
+      last_at INTEGER NOT NULL,
+      PRIMARY KEY (day_key, entity_type, entity_id, action)
+    );
+    CREATE INDEX IF NOT EXISTS idx_daily_activity_day_action
+      ON daily_activity(day_key, action, entity_type);
+    CREATE INDEX IF NOT EXISTS idx_daily_activity_entity
+      ON daily_activity(entity_type, entity_id);
+  `)
+
+  if (tableExists(db, 'documents')) {
+    db.run(`
+      CREATE TRIGGER IF NOT EXISTS trg_documents_delete_activity AFTER DELETE ON documents BEGIN
+        DELETE FROM daily_activity WHERE entity_type = 'document' AND entity_id = OLD.id;
+      END;
+    `)
+  }
+  if (tableExists(db, 'blocks')) {
+    db.run(`
+      CREATE TRIGGER IF NOT EXISTS trg_blocks_delete_activity AFTER DELETE ON blocks BEGIN
+        DELETE FROM daily_activity WHERE entity_type = 'block' AND entity_id = OLD.id;
+      END;
+    `)
+  }
+  if (tableExists(db, 'assets')) {
+    db.run(`
+      CREATE TRIGGER IF NOT EXISTS trg_assets_delete_activity AFTER DELETE ON assets BEGIN
+        DELETE FROM daily_activity WHERE entity_type = 'asset' AND entity_id = OLD.id;
+      END;
+    `)
+  }
+  if (tableExists(db, 'tags')) {
+    db.run(`
+      CREATE TRIGGER IF NOT EXISTS trg_tags_delete_activity AFTER DELETE ON tags BEGIN
+        DELETE FROM daily_activity WHERE entity_type = 'tag' AND entity_id = OLD.id;
+      END;
+    `)
+  }
+}
+
+/**
  * Runs PRAGMA user_version-based schema initialization or lossless sequential migrations.
  */
 export async function runDatabaseMigrations(
@@ -658,6 +860,9 @@ export async function runDatabaseMigrations(
     }
     if (currentVersion < 4) {
       migrateV3ToV4(db)
+    }
+    if (currentVersion < 5) {
+      migrateV4ToV5(db)
     }
 
     verifyForeignKeys(db)

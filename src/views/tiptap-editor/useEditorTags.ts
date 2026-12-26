@@ -21,14 +21,9 @@ import {
   broadcastPeerTagValues,
   broadcastSyncGroupTagValues,
 } from '../../editor/editor-registry'
-import {
-  areTagPropertiesEqual,
-  doesValuesMatchPreset,
-  generateTagInstanceId,
-  getBoxTagBindings,
-  getTagIdsFromBindings,
-  type BoxTagBinding,
-} from '../../utils/tag-instance'
+import { generateTagInstanceId, getBoxTagBindings, getTagIdsFromBindings, type BoxTagBinding, areTagPropertiesEqual, doesValuesMatchPreset } from '../../utils/tag-instance'
+import { generateUniqueEntityUid } from '../../utils/tag-uid'
+import { useAppStore } from '../../store/useAppStore'
 
 export type BatchTagTarget = string[] | { blockIds?: string[]; positions?: number[] }
 
@@ -129,6 +124,7 @@ export function useEditorTags({
 }: UseEditorTagsParams) {
   const [tagVersion, setTagVersion] = useState(0)
   const [schemaVersion, setSchemaVersion] = useState(0)
+  const tagDataVersion = useAppStore((s) => s.tagDataVersion)
   const blockValuesStore = useMemo(() => new BlockValuesStore(), [])
   const blockValuesMapRef = useRef<Record<string, BlockTagValue[]>>({})
   const [allTags, setAllTags] = useState<Tag[]>([])
@@ -232,7 +228,7 @@ export function useEditorTags({
     return () => {
       cancelled = true
     }
-  }, [tagRepo, tagSchemaCache, tagVersion, externalTagVersion, schemaVersion])
+  }, [tagRepo, tagSchemaCache, tagVersion, externalTagVersion, schemaVersion, tagDataVersion])
 
   // Load folder & document inherited tags
   useEffect(() => {
@@ -802,8 +798,13 @@ export function useEditorTags({
         ? target.length === 0
         : (target.blockIds?.length ?? 0) === 0 && (target.positions?.length ?? 0) === 0
       if (isEmpty) return
+      const [liveTags, trashedTags] = await Promise.all([
+        Promise.resolve(tagRepo.listTags()),
+        Promise.resolve(tagRepo.listTrashedTags()),
+      ])
+      const existingIds = new Set<string>([...liveTags, ...trashedTags].map((t) => t.id))
       const newTag = await tagRepo.createTag({
-        id: `tag_${Date.now()}`,
+        id: generateUniqueEntityUid('tag_', name, existingIds),
         name,
         color: '#8b5cf6',
       })

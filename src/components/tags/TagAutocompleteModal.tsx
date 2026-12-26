@@ -3,26 +3,40 @@ import { createPortal } from 'react-dom'
 import { Plus, Tag as TagIcon, X, Zap } from 'lucide-react'
 import type { Tag, TagPreset } from '../../types/domain'
 import { Badge, Input } from '@/components/ui'
+import {
+  getMatchedAlias,
+  matchesPresetQuery,
+  matchesTagQuery,
+  normalizeTagSearchQuery,
+} from '../../utils/tag-search'
 
-interface TagAutocompleteModalProps {
+export interface TagAutocompleteModalProps {
   existingTags: Tag[]
   presets?: TagPreset[]
   currentTagIds: string[]
+  excludeTagIds?: string[]
   anchorPosition?: { x: number; y: number } | null
   allowCreate?: boolean
   keepOpenOnSelect?: boolean
+  showAllOption?: boolean
+  allOptionLabel?: string
+  isAllSelected?: boolean
+  initialQuery?: string
   title?: string
   placeholder?: string
+  presetValueFormatter?: (propId: string, val: unknown) => string
+  onSelectAll?: () => void
   onSelectTag: (tag: Tag) => void
   onSelectPreset?: (preset: TagPreset) => void
   onCreateTag?: (name: string) => void
   onClose: () => void
 }
 
-const MENU_WIDTH = 288
+const MENU_WIDTH = 300
 const ESTIMATED_HEIGHT = 340
 
 type NavigableItem =
+  | { kind: 'all'; key: string }
   | { kind: 'preset'; key: string; preset: TagPreset }
   | { kind: 'tag'; key: string; tag: Tag }
   | { kind: 'create'; key: string; name: string }
@@ -31,17 +45,24 @@ export const TagAutocompleteModal: React.FC<TagAutocompleteModalProps> = ({
   existingTags,
   presets = [],
   currentTagIds,
+  excludeTagIds,
   anchorPosition,
   allowCreate = true,
   keepOpenOnSelect = false,
+  showAllOption = false,
+  allOptionLabel = '全部标签 (跨标签查询)',
+  isAllSelected = false,
+  initialQuery = '',
   title = '选择或新建标签 / 快捷标签',
   placeholder = '搜索标签或快捷别名 (如 3v, 维吉尔)...',
+  presetValueFormatter,
+  onSelectAll,
   onSelectTag,
   onSelectPreset,
   onCreateTag,
   onClose,
 }) => {
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(initialQuery)
   const [activeIndex, setActiveIndex] = useState(0)
   const [coords, setCoords] = useState<{ left: number; top: number }>(() => {
     const rawLeft = anchorPosition?.x ?? 16
@@ -68,6 +89,7 @@ export const TagAutocompleteModal: React.FC<TagAutocompleteModalProps> = ({
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault()
+        e.stopPropagation()
         onClose()
       }
     }
@@ -97,29 +119,27 @@ export const TagAutocompleteModal: React.FC<TagAutocompleteModalProps> = ({
     }
   }, [onClose])
 
-  const cleanQuery = query.trim().toLowerCase().replace(/^#/, '')
+  const excludeSet = useMemo(() => new Set(excludeTagIds ?? []), [excludeTagIds])
+  const cleanQuery = normalizeTagSearchQuery(query)
   const rawCreateName = query.trim().replace(/^#/, '').trim()
 
   const filteredTags = useMemo(
     () =>
-      existingTags.filter(
-        (t) =>
-          t.name.toLowerCase().includes(cleanQuery) ||
-          t.id.toLowerCase().includes(cleanQuery)
-      ),
-    [existingTags, cleanQuery]
+      existingTags.filter((t) => {
+        if (excludeSet.has(t.id)) return false
+        return matchesTagQuery(t, cleanQuery)
+      }),
+    [existingTags, excludeSet, cleanQuery]
   )
 
   const filteredPresets = useMemo(
     () =>
       presets.filter((p) => {
-        if (!cleanQuery) return true
-        if (p.name.toLowerCase().includes(cleanQuery)) return true
+        if (excludeSet.has(p.tag_id)) return false
         const hostTag = existingTags.find((t) => t.id === p.tag_id)
-        if (hostTag && hostTag.name.toLowerCase().includes(cleanQuery)) return true
-        return false
+        return matchesPresetQuery(p, cleanQuery, hostTag)
       }),
-    [presets, existingTags, cleanQuery]
+    [presets, existingTags, excludeSet, cleanQuery]
   )
 
   const isExactMatch = useMemo(
@@ -128,9 +148,13 @@ export const TagAutocompleteModal: React.FC<TagAutocompleteModalProps> = ({
   )
 
   const canCreate = Boolean(allowCreate && onCreateTag && rawCreateName && !isExactMatch)
+  const hasAllOption = Boolean(showAllOption && onSelectAll)
 
   const navigableItems = useMemo<NavigableItem[]>(() => {
     const items: NavigableItem[] = []
+    if (hasAllOption) {
+      items.push({ kind: 'all', key: 'all' })
+    }
     if (onSelectPreset) {
       for (const p of filteredPresets) {
         items.push({ kind: 'preset', key: `preset:${p.id}`, preset: p })
@@ -143,7 +167,7 @@ export const TagAutocompleteModal: React.FC<TagAutocompleteModalProps> = ({
       items.push({ kind: 'create', key: `create:${rawCreateName}`, name: rawCreateName })
     }
     return items
-  }, [onSelectPreset, filteredPresets, filteredTags, canCreate, rawCreateName])
+  }, [hasAllOption, onSelectPreset, filteredPresets, filteredTags, canCreate, rawCreateName])
 
   useEffect(() => {
     setActiveIndex(0)
@@ -181,7 +205,9 @@ export const TagAutocompleteModal: React.FC<TagAutocompleteModalProps> = ({
   if (typeof document === 'undefined') return null
 
   const activateItem = (item: NavigableItem) => {
-    if (item.kind === 'preset') {
+    if (item.kind === 'all') {
+      onSelectAll?.()
+    } else if (item.kind === 'preset') {
       onSelectPreset?.(item.preset)
     } else if (item.kind === 'tag') {
       onSelectTag(item.tag)
@@ -220,19 +246,20 @@ export const TagAutocompleteModal: React.FC<TagAutocompleteModalProps> = ({
       role="dialog"
       aria-label={title}
       data-tag-popover-portal="true"
+      data-testid="tag-autocomplete-modal"
       style={{ left: `${coords.left}px`, top: `${coords.top}px`, width: `${MENU_WIDTH}px` }}
-      className="fixed z-[80] rounded-lg border border-border bg-popover text-popover-foreground p-3 shadow-xl space-y-2.5"
+      className="fixed z-[80] pointer-events-auto rounded-lg border border-border bg-popover text-popover-foreground p-3 shadow-xl space-y-2.5"
       onMouseDown={(e) => e.stopPropagation()}
     >
       <div className="flex items-center justify-between border-b border-border pb-2 px-0.5">
         <div className="flex items-center gap-1.5 text-xs font-semibold truncate">
-          <TagIcon className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+          <TagIcon className="w-3.5 h-3.5 text-primary shrink-0" />
           <span className="truncate">{title}</span>
         </div>
         <button
           type="button"
           onClick={onClose}
-          className="p-0.5 rounded text-muted-foreground hover:bg-accent hover:text-foreground transition-colors shrink-0"
+          className="p-0.5 rounded text-muted-foreground hover:bg-accent hover:text-foreground transition-colors shrink-0 cursor-pointer"
           aria-label="关闭标签菜单"
         >
           <X className="w-3.5 h-3.5" />
@@ -249,14 +276,45 @@ export const TagAutocompleteModal: React.FC<TagAutocompleteModalProps> = ({
         onChange={(e) => setQuery(e.target.value)}
         onKeyDown={handleInputKeyDown}
         placeholder={placeholder}
+        data-testid="tag-autocomplete-search-input"
       />
 
       {/* List */}
       <div className="max-h-60 overflow-y-auto space-y-2">
+        {hasAllOption && (() => {
+          cursorIndex += 1
+          const idx = cursorIndex
+          const isHighlighted = idx === activeIndex
+          return (
+            <button
+              ref={(el) => {
+                itemRefs.current.all = el
+              }}
+              type="button"
+              onMouseEnter={() => setActiveIndex(idx)}
+              onClick={() => activateItem({ kind: 'all', key: 'all' })}
+              className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded text-xs transition-colors text-left cursor-pointer ${
+                isHighlighted
+                  ? 'bg-accent text-accent-foreground ring-1 ring-primary/30'
+                  : isAllSelected
+                  ? 'bg-primary/10 text-primary font-medium'
+                  : 'hover:bg-accent'
+              }`}
+              data-highlighted={isHighlighted ? 'true' : 'false'}
+              data-testid="target-option-all"
+            >
+              <span className="flex items-center gap-2">
+                <span>🌐</span>
+                <span>{allOptionLabel}</span>
+              </span>
+            </button>
+          )
+        })()}
+
         {/* 1. Shortcuts / Presets */}
         {onSelectPreset && filteredPresets.length > 0 && (
           <div className="space-y-1">
-            <div className="px-2 py-0.5 text-[10px] font-semibold text-amber-500 uppercase tracking-wider flex items-center gap-1">
+            <div className="px-2 py-0.5 text-[10px] font-semibold text-warning uppercase tracking-wider flex items-center gap-1">
               <Zap className="w-3 h-3" />
               <span>快捷标签 / 预设组合</span>
             </div>
@@ -275,25 +333,29 @@ export const TagAutocompleteModal: React.FC<TagAutocompleteModalProps> = ({
                   type="button"
                   onMouseEnter={() => setActiveIndex(idx)}
                   onClick={() => activateItem({ kind: 'preset', key: itemKey, preset: p })}
-                  className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded text-xs transition-colors text-left border ${
+                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded text-xs transition-colors text-left border cursor-pointer ${
                     isHighlighted
-                      ? 'bg-accent text-accent-foreground border-amber-500/40'
-                      : 'border-transparent hover:bg-accent hover:border-amber-500/30'
+                      ? 'bg-accent text-accent-foreground border-warning/40'
+                      : 'border-transparent hover:bg-accent hover:border-warning/30'
                   }`}
                   data-highlighted={isHighlighted ? 'true' : 'false'}
                   data-testid={`select-preset-${p.name}`}
                 >
-                  <div className="flex items-center gap-2 truncate">
-                    <span className="text-amber-500">{p.icon || '⚡'}</span>
-                    <span className="font-semibold text-foreground">#{p.name}</span>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="shrink-0">{p.icon || hostTag?.icon || '⚡'}</span>
+                    <span className="font-semibold text-foreground truncate">#{p.name}</span>
                     <span className="text-muted-foreground text-[11px] truncate">
                       ➔ {hostTag?.icon} {hostTag?.name || p.tag_id}
                     </span>
                   </div>
-                  <div className="flex items-center gap-1 flex-wrap shrink-0">
-                    {Object.entries(p.preset_values).map(([propId, val]) => (
-                      <Badge key={propId} variant="muted" size="sm" className="font-mono">
-                        {typeof val === 'object' ? JSON.stringify(val) : String(val)}
+                  <div className="flex items-center gap-1 flex-wrap shrink-0 max-w-[110px] justify-end">
+                    {Object.entries(p.preset_values || {}).map(([propId, val]) => (
+                      <Badge key={propId} variant="muted" size="sm" className="font-mono truncate max-w-full">
+                        {presetValueFormatter
+                          ? presetValueFormatter(propId, val)
+                          : typeof val === 'object'
+                          ? JSON.stringify(val)
+                          : String(val)}
                       </Badge>
                     ))}
                   </div>
@@ -325,19 +387,30 @@ export const TagAutocompleteModal: React.FC<TagAutocompleteModalProps> = ({
                 type="button"
                 onMouseEnter={() => setActiveIndex(idx)}
                 onClick={() => activateItem({ kind: 'tag', key: itemKey, tag: t })}
-                className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded text-xs transition-colors text-left ${
+                className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded text-xs transition-colors text-left cursor-pointer ${
                   isHighlighted
                     ? 'bg-accent text-accent-foreground ring-1 ring-primary/30'
                     : isApplied
-                    ? 'bg-blue-500/10 text-blue-500 font-medium'
+                    ? 'bg-primary/10 text-primary font-medium'
                     : 'hover:bg-accent'
                 }`}
                 data-highlighted={isHighlighted ? 'true' : 'false'}
                 data-testid={`select-tag-${t.id}`}
               >
                 <div className="flex items-center gap-2 min-w-0">
-                  <span>{t.icon || '🏷️'}</span>
+                  <span className="shrink-0">{t.icon || '🏷️'}</span>
                   <span className="truncate">{t.name}</span>
+                  {cleanQuery && !t.name.toLowerCase().includes(cleanQuery) && (() => {
+                    const matchedAlias = getMatchedAlias(t.aliases, cleanQuery)
+                    return matchedAlias ? (
+                      <span
+                        data-testid={`tag-alias-hint-${t.id}`}
+                        className="text-[10px] text-muted-foreground shrink-0"
+                      >
+                        别名: {matchedAlias}
+                      </span>
+                    ) : null
+                  })()}
                 </div>
                 {isApplied && (
                   <Badge variant="info" size="sm" className="shrink-0">
@@ -362,7 +435,7 @@ export const TagAutocompleteModal: React.FC<TagAutocompleteModalProps> = ({
               type="button"
               onMouseEnter={() => setActiveIndex(idx)}
               onClick={() => activateItem({ kind: 'create', key: itemKey, name: rawCreateName })}
-              className={`w-full flex items-center gap-2 px-2.5 py-2 rounded text-xs text-primary transition-colors font-medium text-left ${
+              className={`w-full flex items-center gap-2 px-2.5 py-2 rounded text-xs text-primary transition-colors font-medium text-left cursor-pointer ${
                 isHighlighted ? 'bg-primary/15 ring-1 ring-primary/40' : 'hover:bg-primary/10'
               }`}
               data-highlighted={isHighlighted ? 'true' : 'false'}

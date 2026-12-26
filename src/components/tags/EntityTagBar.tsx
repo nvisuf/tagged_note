@@ -20,6 +20,7 @@ import {
 } from '../../services/tag-inheritance'
 import type { EntityTagInstance, EntityTagValue, Tag, TagPreset, TagProperty } from '../../types/domain'
 import { generateTagInstanceId, areTagPropertiesEqual } from '../../utils/tag-instance'
+import { generateUniqueEntityUid } from '../../utils/tag-uid'
 
 type TagPropertyWithSource = TagProperty & {
   inheritedFromTagId?: string | null
@@ -178,8 +179,13 @@ export const EntityTagBar: React.FC<EntityTagBarProps> = ({
   }
 
   const handleCreateTag = async (name: string) => {
+    const [liveTags, trashedTags] = await Promise.all([
+      Promise.resolve(tagRepo.listTags()),
+      Promise.resolve(tagRepo.listTrashedTags()),
+    ])
+    const existingIds = new Set<string>([...liveTags, ...trashedTags].map((t) => t.id))
     const newTag = await tagRepo.createTag({
-      id: `tag_${Date.now().toString(36)}`,
+      id: generateUniqueEntityUid('tag_', name, existingIds),
       name,
       color: '#8b5cf6',
     })

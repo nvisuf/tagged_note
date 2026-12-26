@@ -1,7 +1,9 @@
-import type { DatabaseAdapter } from '../adapter'
+import { runInTransaction, type DatabaseAdapter } from '../adapter'
 import type {
   Tag,
   TagProperty,
+  TagPropertyVisibility,
+  TagUsageStats,
   Property,
   BlockTagInstance,
   BlockTagValue,
@@ -13,9 +15,68 @@ import type {
   PropertyType,
 } from '../../types/domain'
 import { parseOptionsConfig } from '../../types/domain'
+import { parseBadgeStyleConfig, parseInstanceUiConfig } from '../../utils/tag-appearance'
+
+/**
+ * Computes `val_num_min` / `val_num_max` index bounds from a property's type and JSON value.
+ * Contract:
+ * - `date`:       `{"start": ms, "hasTime": bool}` -> `[start, start]`
+ * - `date_range`: `{"start": ms, "end": ms, "hasTime": bool}` -> `[start, end]`
+ * - `checkbox`:   `true` / `false` -> `[1, 1]` / `[0, 0]`
+ * - `number`:     finite number -> `[v, v]`
+ * - `range`:      `{"min": a, "max": b}` -> `[a ?? null, b ?? null]`
+ */
+export function encodePropertyValueBounds(
+  type: PropertyType | string,
+  valJson: string
+): { val_num_min: number | null; val_num_max: number | null } {
+  let parsed: any
+  try {
+    parsed = JSON.parse(valJson)
+  } catch {
+    return { val_num_min: null, val_num_max: null }
+  }
+
+  if (type === 'date') {
+    const start = typeof parsed?.start === 'number' && Number.isFinite(parsed.start) ? parsed.start : null
+    return { val_num_min: start, val_num_max: start }
+  }
+  if (type === 'date_range') {
+    const start = typeof parsed?.start === 'number' && Number.isFinite(parsed.start) ? parsed.start : null
+    const end =
+      typeof parsed?.end === 'number' && Number.isFinite(parsed.end) ? parsed.end : start
+    return { val_num_min: start, val_num_max: end }
+  }
+  if (type === 'checkbox') {
+    const num = parsed ? 1 : 0
+    return { val_num_min: num, val_num_max: num }
+  }
+  if (type === 'number') {
+    const num = typeof parsed === 'number' && Number.isFinite(parsed) ? parsed : null
+    return { val_num_min: num, val_num_max: num }
+  }
+  if (type === 'range') {
+    const min = typeof parsed?.min === 'number' && Number.isFinite(parsed.min) ? parsed.min : null
+    const max = typeof parsed?.max === 'number' && Number.isFinite(parsed.max) ? parsed.max : null
+    return { val_num_min: min, val_num_max: max }
+  }
+  return { val_num_min: null, val_num_max: null }
+}
+
+function parseAliasesJson(raw: unknown): string[] | undefined {
+  if (!raw || typeof raw !== 'string') return undefined
+  try {
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
 
 export class TagRepository {
   private onSchemaChange?: () => void
+  private schemaNotifySuppressDepth = 0
+  private pendingSchemaNotify = false
 
   constructor(private db: DatabaseAdapter) {}
 
@@ -24,18 +85,33 @@ export class TagRepository {
   }
 
   private notifySchemaChange(): void {
+    if (this.schemaNotifySuppressDepth > 0) {
+      this.pendingSchemaNotify = true
+      return
+    }
     this.onSchemaChange?.()
   }
 
-  private mapTagRow(row: any): Tag {
-    let aliases: string[] | undefined
-    if (row.aliases) {
-      try {
-        aliases = JSON.parse(row.aliases)
-      } catch {
-        aliases = []
+  private runInSchemaTransaction<T>(fn: () => T): T {
+    this.schemaNotifySuppressDepth++
+    let committed = false
+    try {
+      const result = runInTransaction(this.db, fn)
+      committed = true
+      return result
+    } finally {
+      this.schemaNotifySuppressDepth--
+      if (this.schemaNotifySuppressDepth === 0) {
+        const shouldNotify = committed && this.pendingSchemaNotify
+        this.pendingSchemaNotify = false
+        if (shouldNotify) {
+          this.onSchemaChange?.()
+        }
       }
     }
+  }
+
+  private mapTagRow(row: any): Tag {
     return {
       id: row.id,
       name: row.name,
@@ -44,11 +120,27 @@ export class TagRepository {
       created_at: row.created_at,
       updated_at: row.updated_at,
       deleted_at: row.deleted_at ?? null,
-      aliases,
+      aliases: parseAliasesJson(row.aliases),
+      description: row.description ?? '',
+      avatar_asset_id: row.avatar_asset_id ?? null,
+      banner_asset_id: row.banner_asset_id ?? null,
+      badge_style_json: row.badge_style_json ?? null,
+      instance_ui_json: row.instance_ui_json ?? null,
     }
   }
 
-  createTag(params: { id: string; name: string; icon?: string; color?: string; aliases?: string[] }): Tag {
+  createTag(params: {
+    id: string
+    name: string
+    icon?: string
+    color?: string
+    aliases?: string[]
+    description?: string
+    avatar_asset_id?: string | null
+    banner_asset_id?: string | null
+    badge_style_json?: string | null
+    instance_ui_json?: string | null
+  }): Tag {
     const now = Date.now()
     const tag: Tag = {
       id: params.id,
@@ -58,10 +150,16 @@ export class TagRepository {
       created_at: now,
       updated_at: now,
       aliases: params.aliases,
+      description: params.description ?? '',
+      avatar_asset_id: params.avatar_asset_id ?? null,
+      banner_asset_id: params.banner_asset_id ?? null,
+      badge_style_json: params.badge_style_json ?? null,
+      instance_ui_json: params.instance_ui_json ?? null,
     }
 
     this.db.execute(
-      `INSERT INTO tags (id, name, icon, color, created_at, updated_at, aliases) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO tags (id, name, icon, color, created_at, updated_at, aliases, description, avatar_asset_id, banner_asset_id, badge_style_json, instance_ui_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         tag.id,
         tag.name,
@@ -70,6 +168,11 @@ export class TagRepository {
         tag.created_at,
         tag.updated_at,
         tag.aliases ? JSON.stringify(tag.aliases) : null,
+        tag.description ?? '',
+        tag.avatar_asset_id ?? null,
+        tag.banner_asset_id ?? null,
+        tag.badge_style_json ?? null,
+        tag.instance_ui_json ?? null,
       ]
     )
 
@@ -79,24 +182,97 @@ export class TagRepository {
 
   getTag(id: string, includeTrashed = false): Tag | null {
     const sql = includeTrashed
-      ? `SELECT id, name, icon, color, created_at, updated_at, deleted_at, aliases FROM tags WHERE id = ?`
-      : `SELECT id, name, icon, color, created_at, updated_at, deleted_at, aliases FROM tags WHERE id = ? AND deleted_at IS NULL`
+      ? `SELECT id, name, icon, color, created_at, updated_at, deleted_at, aliases, description, avatar_asset_id, banner_asset_id, badge_style_json, instance_ui_json FROM tags WHERE id = ?`
+      : `SELECT id, name, icon, color, created_at, updated_at, deleted_at, aliases, description, avatar_asset_id, banner_asset_id, badge_style_json, instance_ui_json FROM tags WHERE id = ? AND deleted_at IS NULL`
     const row = this.db.queryOne<any>(sql, [id])
     return row ? this.mapTagRow(row) : null
   }
 
   listTags(): Tag[] {
     const rows = this.db.query<any>(
-      `SELECT id, name, icon, color, created_at, updated_at, deleted_at, aliases FROM tags WHERE deleted_at IS NULL ORDER BY name ASC`
+      `SELECT id, name, icon, color, created_at, updated_at, deleted_at, aliases, description, avatar_asset_id, banner_asset_id, badge_style_json, instance_ui_json FROM tags WHERE deleted_at IS NULL ORDER BY name ASC`
     )
     return rows.map((r) => this.mapTagRow(r))
   }
 
   listTrashedTags(): Tag[] {
     const rows = this.db.query<any>(
-      `SELECT id, name, icon, color, created_at, updated_at, deleted_at, aliases FROM tags WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC`
+      `SELECT id, name, icon, color, created_at, updated_at, deleted_at, aliases, description, avatar_asset_id, banner_asset_id, badge_style_json, instance_ui_json FROM tags WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC`
     )
     return rows.map((r) => this.mapTagRow(r))
+  }
+
+  listTagUsageStats(): TagUsageStats[] {
+    return this.db.query<TagUsageStats>(
+      `SELECT
+         t.id,
+         t.name,
+         t.created_at AS tag_created_at,
+         COUNT(et.entity_id) AS usage_count,
+         MAX(et.created_at) AS last_tagged_at
+       FROM tags t
+       LEFT JOIN entity_tags et ON et.tag_id = t.id
+       LEFT JOIN blocks b       ON et.entity_type = 'block'    AND et.entity_id = b.id
+       LEFT JOIN documents d    ON et.entity_type = 'document' AND et.entity_id = d.id
+       LEFT JOIN assets a       ON et.entity_type = 'asset'    AND et.entity_id = a.id
+       LEFT JOIN folders f      ON et.entity_type = 'folder'   AND et.entity_id = f.id
+       LEFT JOIN tags target_t  ON et.entity_type = 'tag'      AND et.entity_id = target_t.id
+       LEFT JOIN tag_presets tp ON et.entity_type = 'preset'   AND et.entity_id = tp.id
+       WHERE t.deleted_at IS NULL
+         AND (
+           et.entity_id IS NULL
+           OR (et.entity_type = 'block'    AND b.id IS NOT NULL        AND b.deleted_at IS NULL)
+           OR (et.entity_type = 'document' AND d.id IS NOT NULL        AND d.deleted_at IS NULL)
+           OR (et.entity_type = 'asset'    AND a.id IS NOT NULL        AND a.deleted_at IS NULL)
+           OR (et.entity_type = 'folder'   AND f.id IS NOT NULL        AND f.deleted_at IS NULL)
+           OR (et.entity_type = 'tag'      AND target_t.id IS NOT NULL AND target_t.deleted_at IS NULL)
+           OR (et.entity_type = 'preset'   AND tp.id IS NOT NULL       AND tp.deleted_at IS NULL)
+         )
+       GROUP BY t.id
+       ORDER BY t.name ASC`
+    )
+  }
+
+  listPresetUsageStats(): TagUsageStats[] {
+    return this.db.query<TagUsageStats>(
+      `SELECT
+         tp.id,
+         tp.name,
+         tp.created_at AS tag_created_at,
+         COUNT(et.entity_id) AS usage_count,
+         MAX(et.created_at) AS last_tagged_at
+       FROM tag_presets tp
+       JOIN tags host_t ON tp.tag_id = host_t.id
+       LEFT JOIN entity_tags et ON et.preset_id = tp.id
+       LEFT JOIN blocks b       ON et.entity_type = 'block'    AND et.entity_id = b.id
+       LEFT JOIN documents d    ON et.entity_type = 'document' AND et.entity_id = d.id
+       LEFT JOIN assets a       ON et.entity_type = 'asset'    AND et.entity_id = a.id
+       LEFT JOIN folders f      ON et.entity_type = 'folder'   AND et.entity_id = f.id
+       LEFT JOIN tags target_t  ON et.entity_type = 'tag'      AND et.entity_id = target_t.id
+       LEFT JOIN tag_presets target_p ON et.entity_type = 'preset' AND et.entity_id = target_p.id
+       WHERE host_t.deleted_at IS NULL
+         AND tp.deleted_at IS NULL
+         AND (
+           et.entity_id IS NULL
+           OR (et.entity_type = 'block'    AND b.id IS NOT NULL        AND b.deleted_at IS NULL)
+           OR (et.entity_type = 'document' AND d.id IS NOT NULL        AND d.deleted_at IS NULL)
+           OR (et.entity_type = 'asset'    AND a.id IS NOT NULL        AND a.deleted_at IS NULL)
+           OR (et.entity_type = 'folder'   AND f.id IS NOT NULL        AND f.deleted_at IS NULL)
+           OR (et.entity_type = 'tag'      AND target_t.id IS NOT NULL AND target_t.deleted_at IS NULL)
+           OR (et.entity_type = 'preset'   AND target_p.id IS NOT NULL AND target_p.deleted_at IS NULL)
+         )
+       GROUP BY tp.id
+       ORDER BY tp.name ASC`
+    )
+  }
+
+  private touchEntityUpdatedAt(entityType: EntityType, entityId: string): void {
+    const now = Date.now()
+    if (entityType === 'tag') {
+      this.db.execute(`UPDATE tags SET updated_at = ? WHERE id = ?`, [now, entityId])
+    } else if (entityType === 'preset') {
+      this.db.execute(`UPDATE tag_presets SET updated_at = ? WHERE id = ?`, [now, entityId])
+    }
   }
 
   trashTag(id: string): void {
@@ -109,19 +285,53 @@ export class TagRepository {
     this.notifySchemaChange()
   }
 
-  updateTag(id: string, updates: Partial<Pick<Tag, 'name' | 'icon' | 'color' | 'aliases'>>): Tag | null {
+  updateTag(
+    id: string,
+    updates: {
+      name?: string
+      icon?: string | null
+      color?: string | null
+      aliases?: string[]
+      description?: string
+      avatar_asset_id?: string | null
+      banner_asset_id?: string | null
+      badge_style_json?: string | null
+      instance_ui_json?: string | null
+    }
+  ): Tag | null {
     const existing = this.getTag(id)
     if (!existing) return null
 
     const now = Date.now()
     const newName = updates.name ?? existing.name
-    const newIcon = updates.icon !== undefined ? updates.icon : existing.icon
-    const newColor = updates.color !== undefined ? updates.color : existing.color
+    const rawIcon = updates.icon !== undefined ? updates.icon : existing.icon
+    const newIcon = rawIcon && rawIcon.trim() ? rawIcon.trim() : undefined
+    const rawColor = updates.color !== undefined ? updates.color : existing.color
+    const newColor = rawColor && rawColor.trim() ? rawColor.trim() : undefined
     const newAliases = updates.aliases !== undefined ? updates.aliases : existing.aliases
+    const newDescription = updates.description !== undefined ? updates.description : (existing.description ?? '')
+    const newAvatar = updates.avatar_asset_id !== undefined ? updates.avatar_asset_id : (existing.avatar_asset_id ?? null)
+    const newBanner = updates.banner_asset_id !== undefined ? updates.banner_asset_id : (existing.banner_asset_id ?? null)
+    const newBadgeStyle = updates.badge_style_json !== undefined ? updates.badge_style_json : (existing.badge_style_json ?? null)
+    const newInstanceUi = updates.instance_ui_json !== undefined ? updates.instance_ui_json : (existing.instance_ui_json ?? null)
 
     this.db.execute(
-      `UPDATE tags SET name = ?, icon = ?, color = ?, aliases = ?, updated_at = ? WHERE id = ?`,
-      [newName, newIcon ?? null, newColor ?? null, newAliases ? JSON.stringify(newAliases) : null, now, id]
+      `UPDATE tags
+       SET name = ?, icon = ?, color = ?, aliases = ?, description = ?, avatar_asset_id = ?, banner_asset_id = ?, badge_style_json = ?, instance_ui_json = ?, updated_at = ?
+       WHERE id = ?`,
+      [
+        newName,
+        newIcon ?? null,
+        newColor ?? null,
+        newAliases ? JSON.stringify(newAliases) : null,
+        newDescription,
+        newAvatar,
+        newBanner,
+        newBadgeStyle,
+        newInstanceUi,
+        now,
+        id,
+      ]
     )
 
     this.notifySchemaChange()
@@ -131,40 +341,49 @@ export class TagRepository {
       icon: newIcon,
       color: newColor,
       aliases: newAliases,
+      description: newDescription,
+      avatar_asset_id: newAvatar,
+      banner_asset_id: newBanner,
+      badge_style_json: newBadgeStyle,
+      instance_ui_json: newInstanceUi,
       updated_at: now,
     }
   }
 
   deleteTag(id: string): void {
-    // 1. Delete associated entity values and bindings
-    this.db.execute(`DELETE FROM entity_tag_values WHERE tag_id = ?`, [id])
-    this.db.execute(`DELETE FROM entity_tags WHERE tag_id = ?`, [id])
-    // 2. Delete relations involving this tag
-    this.db.execute(`DELETE FROM tag_relations WHERE source_tag_id = ? OR target_tag_id = ?`, [id, id])
-    // 3. Delete presets and preset values
-    this.db.execute(`DELETE FROM tag_preset_values WHERE preset_id IN (SELECT id FROM tag_presets WHERE tag_id = ?)`, [id])
-    this.db.execute(`DELETE FROM tag_presets WHERE tag_id = ?`, [id])
-    // 4. Delete properties that exclusively belonged to this tag
-    this.db.execute(
-      `DELETE FROM properties
-       WHERE id IN (
-         SELECT tp.property_id FROM tag_properties tp
-         WHERE tp.tag_id = ?
-         AND tp.property_id NOT IN (SELECT tp2.property_id FROM tag_properties tp2 WHERE tp2.tag_id != ?)
-       )`,
-      [id, id]
-    )
-    this.db.execute(`DELETE FROM tag_properties WHERE tag_id = ?`, [id])
-    // 5. Delete tag itself
-    this.db.execute(`DELETE FROM tags WHERE id = ?`, [id])
-    this.notifySchemaChange()
+    this.runInSchemaTransaction(() => {
+      // 1. Delete associated entity values and bindings
+      this.db.execute(`DELETE FROM entity_tag_values WHERE tag_id = ?`, [id])
+      this.db.execute(`DELETE FROM entity_tags WHERE tag_id = ?`, [id])
+      // 2. Delete relations involving this tag
+      this.db.execute(`DELETE FROM tag_relations WHERE source_tag_id = ? OR target_tag_id = ?`, [id, id])
+      // 3. Delete presets and preset values
+      this.db.execute(`DELETE FROM tag_preset_values WHERE preset_id IN (SELECT id FROM tag_presets WHERE tag_id = ?)`, [id])
+      this.db.execute(`DELETE FROM tag_presets WHERE tag_id = ?`, [id])
+      // 4. Delete properties that exclusively belonged to this tag
+      this.db.execute(
+        `DELETE FROM properties
+         WHERE id IN (
+           SELECT tp.property_id FROM tag_properties tp
+           WHERE tp.tag_id = ?
+           AND tp.property_id NOT IN (SELECT tp2.property_id FROM tag_properties tp2 WHERE tp2.tag_id != ?)
+         )`,
+        [id, id]
+      )
+      this.db.execute(`DELETE FROM tag_properties WHERE tag_id = ?`, [id])
+      // 5. Delete tag itself
+      this.db.execute(`DELETE FROM tags WHERE id = ?`, [id])
+      this.notifySchemaChange()
+    })
   }
 
   clearTrashTags(): void {
-    const trashed = this.listTrashedTags()
-    for (const t of trashed) {
-      this.deleteTag(t.id)
-    }
+    this.runInSchemaTransaction(() => {
+      const trashed = this.listTrashedTags()
+      for (const t of trashed) {
+        this.deleteTag(t.id)
+      }
+    })
   }
 
   // Properties Library & Tag Properties (Reusable Many-to-Many)
@@ -230,11 +449,49 @@ export class TagRepository {
     }
   }
 
-  attachPropertyToTag(tagId: string, propertyId: string, sortOrder: number = 0): void {
+  attachPropertyToTag(
+    tagId: string,
+    propertyId: string,
+    sortOrder: number = 0,
+    options?: { inheritable?: number; visibility?: TagPropertyVisibility }
+  ): void {
+    const inheritable = options?.inheritable ?? 1
+    const visibility = options?.visibility ?? 'always'
     this.db.execute(
-      `INSERT OR IGNORE INTO tag_properties (tag_id, property_id, sort_order) VALUES (?, ?, ?)`,
-      [tagId, propertyId, sortOrder]
+      `INSERT OR IGNORE INTO tag_properties (tag_id, property_id, sort_order, inheritable, visibility)
+       VALUES (?, ?, ?, ?, ?)`,
+      [tagId, propertyId, sortOrder, inheritable, visibility]
     )
+    this.touchEntityUpdatedAt('tag', tagId)
+    this.notifySchemaChange()
+  }
+
+  updateTagPropertyBinding(
+    tagId: string,
+    propertyId: string,
+    updates: { inheritable?: number; visibility?: TagPropertyVisibility; sort_order?: number }
+  ): void {
+    const sets: string[] = []
+    const args: any[] = []
+    if (updates.inheritable !== undefined) {
+      sets.push('inheritable = ?')
+      args.push(updates.inheritable)
+    }
+    if (updates.visibility !== undefined) {
+      sets.push('visibility = ?')
+      args.push(updates.visibility)
+    }
+    if (updates.sort_order !== undefined) {
+      sets.push('sort_order = ?')
+      args.push(updates.sort_order)
+    }
+    if (sets.length === 0) return
+    args.push(tagId, propertyId)
+    this.db.execute(
+      `UPDATE tag_properties SET ${sets.join(', ')} WHERE tag_id = ? AND property_id = ?`,
+      args
+    )
+    this.touchEntityUpdatedAt('tag', tagId)
     this.notifySchemaChange()
   }
 
@@ -245,6 +502,7 @@ export class TagRepository {
       `DELETE FROM tag_preset_values WHERE property_id = ? AND preset_id IN (SELECT id FROM tag_presets WHERE tag_id = ?)`,
       [propertyId, tagId]
     )
+    this.touchEntityUpdatedAt('tag', tagId)
     this.notifySchemaChange()
   }
 
@@ -286,7 +544,7 @@ export class TagRepository {
 
   getTagProperties(tagId: string): TagProperty[] {
     return this.db.query<TagProperty>(
-      `SELECT p.id, tp.tag_id, p.name, p.type, p.options_json
+      `SELECT p.id, tp.tag_id, p.name, p.type, p.options_json, tp.inheritable, tp.visibility
        FROM properties p
        JOIN tag_properties tp ON p.id = tp.property_id
        WHERE tp.tag_id = ? AND p.deleted_at IS NULL
@@ -397,9 +655,17 @@ export class TagRepository {
     for (let i = 0; i < instances.length; i++) {
       const inst = instances[i]
       this.db.execute(
-        `INSERT OR IGNORE INTO entity_tags (entity_type, entity_id, tag_id, instance_id, preset_id, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-        [entityType, entityId, inst.tag_id, inst.instance_id ?? '', inst.preset_id ?? null, inst.created_at ?? now + i]
+        `INSERT OR IGNORE INTO entity_tags (entity_type, entity_id, tag_id, instance_id, preset_id, is_primary, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [
+          entityType,
+          entityId,
+          inst.tag_id,
+          inst.instance_id ?? '',
+          inst.preset_id ?? null,
+          inst.is_primary ?? 0,
+          inst.created_at ?? now + i,
+        ]
       )
     }
 
@@ -416,6 +682,19 @@ export class TagRepository {
         )
       }
     }
+    this.touchEntityUpdatedAt(entityType, entityId)
+  }
+
+  setPrimaryEntityTag(entityType: EntityType, entityId: string, tagId: string, instanceId = ''): void {
+    this.db.execute(
+      `UPDATE entity_tags SET is_primary = 0 WHERE entity_type = ? AND entity_id = ? AND is_primary = 1`,
+      [entityType, entityId]
+    )
+    this.db.execute(
+      `UPDATE entity_tags SET is_primary = 1 WHERE entity_type = ? AND entity_id = ? AND tag_id = ? AND instance_id = ?`,
+      [entityType, entityId, tagId, instanceId]
+    )
+    this.touchEntityUpdatedAt(entityType, entityId)
   }
 
   updateEntityTagInstancePreset(
@@ -433,7 +712,7 @@ export class TagRepository {
 
   getEntityTagInstances(entityType: EntityType, entityId: string): EntityTagInstance[] {
     return this.db.query<EntityTagInstance>(
-      `SELECT et.entity_type, et.entity_id, et.instance_id, et.tag_id, et.preset_id, et.created_at
+      `SELECT et.entity_type, et.entity_id, et.instance_id, et.tag_id, et.preset_id, et.is_primary, et.created_at
        FROM entity_tags et
        JOIN tags t ON et.tag_id = t.id
        WHERE et.entity_type = ? AND et.entity_id = ? AND t.deleted_at IS NULL
@@ -457,6 +736,19 @@ export class TagRepository {
 
   setEntityTagValue(val: EntityTagValue): void {
     const instanceId = val.instance_id ?? ''
+    let valNumMin: number | null = val.val_num_min ?? null
+    let valNumMax: number | null = val.val_num_max ?? null
+    if (val.val_num_min === undefined && val.val_num_max === undefined) {
+      const propRow = this.db.queryOne<{ type: PropertyType }>(
+        `SELECT type FROM properties WHERE id = ?`,
+        [val.property_id]
+      )
+      if (propRow) {
+        const bounds = encodePropertyValueBounds(propRow.type, val.val_json)
+        valNumMin = bounds.val_num_min
+        valNumMax = bounds.val_num_max
+      }
+    }
     this.db.execute(
       `INSERT INTO entity_tag_values (entity_type, entity_id, tag_id, instance_id, property_id, val_json, val_num_min, val_num_max)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -471,10 +763,11 @@ export class TagRepository {
         instanceId,
         val.property_id,
         val.val_json,
-        val.val_num_min ?? null,
-        val.val_num_max ?? null,
+        valNumMin,
+        valNumMax,
       ]
     )
+    this.touchEntityUpdatedAt(val.entity_type, val.entity_id)
   }
 
   deleteEntityTagValue(
@@ -489,6 +782,7 @@ export class TagRepository {
        WHERE entity_type = ? AND entity_id = ? AND tag_id = ? AND instance_id = ? AND property_id = ?`,
       [entityType, entityId, tagId, instanceId, propertyId]
     )
+    this.touchEntityUpdatedAt(entityType, entityId)
   }
 
   deleteEntityTagInstanceValues(
@@ -577,7 +871,7 @@ export class TagRepository {
       const placeholders = ids.map(() => '?').join(',')
 
       const tagRows = this.db.query<EntityTagInstance>(
-        `SELECT et.entity_type, et.entity_id, et.instance_id, et.tag_id, et.preset_id, et.created_at
+        `SELECT et.entity_type, et.entity_id, et.instance_id, et.tag_id, et.preset_id, et.is_primary, et.created_at
          FROM entity_tags et
          JOIN tags t ON et.tag_id = t.id
          WHERE et.entity_type = ? AND et.entity_id IN (${placeholders}) AND t.deleted_at IS NULL
@@ -1013,6 +1307,11 @@ export class TagRepository {
     name: string
     icon?: string
     color?: string
+    aliases?: string[]
+    description?: string
+    avatar_asset_id?: string | null
+    banner_asset_id?: string | null
+    badge_style_json?: string | null
     preset_values: Record<string, any>
   }): TagPreset {
     const id = params.id || `preset_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
@@ -1023,20 +1322,30 @@ export class TagRepository {
       name: params.name,
       icon: params.icon,
       color: params.color,
+      aliases: params.aliases,
+      description: params.description ?? '',
+      avatar_asset_id: params.avatar_asset_id ?? null,
+      banner_asset_id: params.banner_asset_id ?? null,
+      badge_style_json: params.badge_style_json ?? null,
       preset_values: params.preset_values || {},
       created_at: now,
       updated_at: now,
     }
 
     this.db.execute(
-      `INSERT INTO tag_presets (id, tag_id, name, icon, color, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO tag_presets (id, tag_id, name, icon, color, aliases, description, avatar_asset_id, banner_asset_id, badge_style_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         preset.id,
         preset.tag_id,
         preset.name,
         preset.icon ?? null,
         preset.color ?? null,
+        preset.aliases ? JSON.stringify(preset.aliases) : null,
+        preset.description ?? '',
+        preset.avatar_asset_id ?? null,
+        preset.banner_asset_id ?? null,
+        preset.badge_style_json ?? null,
         preset.created_at,
         preset.updated_at,
       ]
@@ -1053,6 +1362,7 @@ export class TagRepository {
       }
     }
 
+    this.notifySchemaChange()
     return preset
   }
 
@@ -1065,8 +1375,13 @@ export class TagRepository {
           id: r.id,
           tag_id: r.tag_id,
           name: r.name,
-          icon: r.icon,
-          color: r.color,
+          icon: r.icon ?? undefined,
+          color: r.color ?? undefined,
+          aliases: parseAliasesJson(r.aliases),
+          description: r.description ?? '',
+          avatar_asset_id: r.avatar_asset_id ?? null,
+          banner_asset_id: r.banner_asset_id ?? null,
+          badge_style_json: r.badge_style_json ?? null,
           preset_values: {},
           created_at: r.created_at,
           updated_at: r.updated_at,
@@ -1087,7 +1402,7 @@ export class TagRepository {
 
   getTagPresets(tagId: string, includeDeleted = false): TagPreset[] {
     const rows = this.db.query<any>(
-      `SELECT tp.id, tp.tag_id, tp.name, tp.icon, tp.color, tp.created_at, tp.updated_at, tp.deleted_at,
+      `SELECT tp.id, tp.tag_id, tp.name, tp.icon, tp.color, tp.aliases, tp.description, tp.avatar_asset_id, tp.banner_asset_id, tp.badge_style_json, tp.created_at, tp.updated_at, tp.deleted_at,
               tpv.property_id, tpv.val_json
        FROM tag_presets tp
        LEFT JOIN tag_preset_values tpv ON tp.id = tpv.preset_id
@@ -1100,7 +1415,7 @@ export class TagRepository {
 
   listAllPresets(includeDeleted = false): TagPreset[] {
     const rows = this.db.query<any>(
-      `SELECT tp.id, tp.tag_id, tp.name, tp.icon, tp.color, tp.created_at, tp.updated_at, tp.deleted_at,
+      `SELECT tp.id, tp.tag_id, tp.name, tp.icon, tp.color, tp.aliases, tp.description, tp.avatar_asset_id, tp.banner_asset_id, tp.badge_style_json, tp.created_at, tp.updated_at, tp.deleted_at,
               tpv.property_id, tpv.val_json
        FROM tag_presets tp
        JOIN tags t ON tp.tag_id = t.id
@@ -1113,7 +1428,7 @@ export class TagRepository {
 
   listTrashedPresets(): TagPreset[] {
     const rows = this.db.query<any>(
-      `SELECT tp.id, tp.tag_id, tp.name, tp.icon, tp.color, tp.created_at, tp.updated_at, tp.deleted_at,
+      `SELECT tp.id, tp.tag_id, tp.name, tp.icon, tp.color, tp.aliases, tp.description, tp.avatar_asset_id, tp.banner_asset_id, tp.badge_style_json, tp.created_at, tp.updated_at, tp.deleted_at,
               tpv.property_id, tpv.val_json
        FROM tag_presets tp
        LEFT JOIN tag_preset_values tpv ON tp.id = tpv.preset_id
@@ -1125,7 +1440,7 @@ export class TagRepository {
 
   getPreset(id: string, includeDeleted = false): TagPreset | null {
     const rows = this.db.query<any>(
-      `SELECT tp.id, tp.tag_id, tp.name, tp.icon, tp.color, tp.created_at, tp.updated_at, tp.deleted_at,
+      `SELECT tp.id, tp.tag_id, tp.name, tp.icon, tp.color, tp.aliases, tp.description, tp.avatar_asset_id, tp.banner_asset_id, tp.badge_style_json, tp.created_at, tp.updated_at, tp.deleted_at,
               tpv.property_id, tpv.val_json
        FROM tag_presets tp
        LEFT JOIN tag_preset_values tpv ON tp.id = tpv.preset_id
@@ -1138,10 +1453,12 @@ export class TagRepository {
 
   trashTagPreset(id: string): void {
     this.db.execute(`UPDATE tag_presets SET deleted_at = ? WHERE id = ?`, [Date.now(), id])
+    this.notifySchemaChange()
   }
 
   restoreTagPreset(id: string): void {
     this.db.execute(`UPDATE tag_presets SET deleted_at = NULL WHERE id = ?`, [id])
+    this.notifySchemaChange()
   }
 
   clearTrashPresets(): void {
@@ -1153,20 +1470,50 @@ export class TagRepository {
 
   updateTagPreset(
     id: string,
-    updates: Partial<Pick<TagPreset, 'name' | 'icon' | 'color' | 'preset_values'>>
+    updates: {
+      name?: string
+      icon?: string | null
+      color?: string | null
+      aliases?: string[]
+      description?: string
+      avatar_asset_id?: string | null
+      banner_asset_id?: string | null
+      badge_style_json?: string | null
+      preset_values?: Record<string, any>
+    }
   ): TagPreset | null {
     const existing = this.getPreset(id, true)
     if (!existing) return null
 
     const now = Date.now()
     const newName = updates.name ?? existing.name
-    const newIcon = updates.icon !== undefined ? updates.icon : existing.icon
-    const newColor = updates.color !== undefined ? updates.color : existing.color
+    const rawIcon = updates.icon !== undefined ? updates.icon : existing.icon
+    const newIcon = rawIcon && rawIcon.trim() ? rawIcon.trim() : undefined
+    const rawColor = updates.color !== undefined ? updates.color : existing.color
+    const newColor = rawColor && rawColor.trim() ? rawColor.trim() : undefined
+    const newAliases = updates.aliases !== undefined ? updates.aliases : existing.aliases
+    const newDescription = updates.description !== undefined ? updates.description : (existing.description ?? '')
+    const newAvatar = updates.avatar_asset_id !== undefined ? updates.avatar_asset_id : (existing.avatar_asset_id ?? null)
+    const newBanner = updates.banner_asset_id !== undefined ? updates.banner_asset_id : (existing.banner_asset_id ?? null)
+    const newBadgeStyle = updates.badge_style_json !== undefined ? updates.badge_style_json : (existing.badge_style_json ?? null)
     const newValues = updates.preset_values !== undefined ? updates.preset_values : existing.preset_values
 
     this.db.execute(
-      `UPDATE tag_presets SET name = ?, icon = ?, color = ?, updated_at = ? WHERE id = ?`,
-      [newName, newIcon ?? null, newColor ?? null, now, id]
+      `UPDATE tag_presets
+       SET name = ?, icon = ?, color = ?, aliases = ?, description = ?, avatar_asset_id = ?, banner_asset_id = ?, badge_style_json = ?, updated_at = ?
+       WHERE id = ?`,
+      [
+        newName,
+        newIcon ?? null,
+        newColor ?? null,
+        newAliases ? JSON.stringify(newAliases) : null,
+        newDescription,
+        newAvatar,
+        newBanner,
+        newBadgeStyle,
+        now,
+        id,
+      ]
     )
 
     if (updates.preset_values !== undefined) {
@@ -1223,20 +1570,29 @@ export class TagRepository {
       }
     }
 
+    this.notifySchemaChange()
     return {
       ...existing,
       name: newName,
       icon: newIcon,
       color: newColor,
+      aliases: newAliases,
+      description: newDescription,
+      avatar_asset_id: newAvatar,
+      banner_asset_id: newBanner,
+      badge_style_json: newBadgeStyle,
       preset_values: newValues,
       updated_at: now,
     }
   }
 
   deleteTagPreset(id: string): void {
-    this.db.execute(`UPDATE entity_tags SET preset_id = NULL WHERE preset_id = ?`, [id])
-    this.db.execute(`DELETE FROM tag_preset_values WHERE preset_id = ?`, [id])
-    this.db.execute(`DELETE FROM tag_presets WHERE id = ?`, [id])
+    runInTransaction(this.db, () => {
+      this.db.execute(`UPDATE entity_tags SET preset_id = NULL WHERE preset_id = ?`, [id])
+      this.db.execute(`DELETE FROM tag_preset_values WHERE preset_id = ?`, [id])
+      this.db.execute(`DELETE FROM tag_presets WHERE id = ?`, [id])
+    })
+    this.notifySchemaChange()
   }
 
   // --- Tag & Preset Dynamic Evolution (Merge & Promote) ---
@@ -1245,94 +1601,122 @@ export class TagRepository {
     if (sourceTagId === targetTagId) {
       throw new Error('无法合并相同标签')
     }
-    const sourceTag = this.getTag(sourceTagId, true)
-    const targetTag = this.getTag(targetTagId, true)
-    if (!sourceTag) throw new Error(`源标签不存在: ${sourceTagId}`)
-    if (!targetTag) throw new Error(`目标标签不存在: ${targetTagId}`)
+    this.runInSchemaTransaction(() => {
+      const sourceTag = this.getTag(sourceTagId, true)
+      const targetTag = this.getTag(targetTagId, true)
+      if (!sourceTag) throw new Error(`源标签不存在: ${sourceTagId}`)
+      if (!targetTag) throw new Error(`目标标签不存在: ${targetTagId}`)
 
-    // 1. Inherit properties from sourceTag to targetTag
-    const sourceProps = this.getTagProperties(sourceTagId)
-    const targetPropIds = new Set(this.getTagProperties(targetTagId).map((p) => p.id))
-    for (const sp of sourceProps) {
-      if (!targetPropIds.has(sp.id)) {
-        this.attachPropertyToTag(targetTagId, sp.id)
-      }
-    }
-
-    // 2. Migrate entity_tags (deduped per entity_type, entity_id, instance_id)
-    this.db.execute(
-      `DELETE FROM entity_tags
-       WHERE tag_id = ? AND (entity_type, entity_id, instance_id) IN (
-         SELECT entity_type, entity_id, instance_id FROM entity_tags WHERE tag_id = ?
-       )`,
-      [sourceTagId, targetTagId]
-    )
-    this.db.execute(
-      `UPDATE entity_tags SET tag_id = ? WHERE tag_id = ?`,
-      [targetTagId, sourceTagId]
-    )
-
-    // 3. Migrate entity_tag_values (deduped per entity_type, entity_id, instance_id, property_id)
-    this.db.execute(
-      `DELETE FROM entity_tag_values
-       WHERE tag_id = ? AND (entity_type, entity_id, instance_id, property_id) IN (
-         SELECT entity_type, entity_id, instance_id, property_id FROM entity_tag_values WHERE tag_id = ?
-       )`,
-      [sourceTagId, targetTagId]
-    )
-    this.db.execute(
-      `UPDATE entity_tag_values SET tag_id = ? WHERE tag_id = ?`,
-      [targetTagId, sourceTagId]
-    )
-
-    // 4. Migrate tag_relations
-    this.db.execute(
-      `DELETE FROM tag_relations
-       WHERE (source_tag_id = ? AND target_tag_id = ?)
-          OR (source_tag_id = ? AND target_tag_id = ?)`,
-      [sourceTagId, targetTagId, targetTagId, sourceTagId]
-    )
-    this.db.execute(
-      `UPDATE tag_relations SET source_tag_id = ? WHERE source_tag_id = ?`,
-      [targetTagId, sourceTagId]
-    )
-    this.db.execute(
-      `UPDATE tag_relations SET target_tag_id = ? WHERE target_tag_id = ?`,
-      [targetTagId, sourceTagId]
-    )
-    this.db.execute(
-      `DELETE FROM tag_relations WHERE rowid NOT IN (
-         SELECT MIN(rowid) FROM tag_relations
-         GROUP BY source_tag_id, target_tag_id, relation_name
-       )`
-    )
-
-    // 5. Migrate tag_presets
-    this.db.execute(
-      `UPDATE tag_presets SET tag_id = ? WHERE tag_id = ?`,
-      [targetTagId, sourceTagId]
-    )
-
-    // 6. Update targetTag Aliases with sourceTag name & aliases
-    const currentAliases: string[] = targetTag.aliases ? [...targetTag.aliases] : []
-    if (!currentAliases.includes(sourceTag.name)) {
-      currentAliases.push(sourceTag.name)
-    }
-    if (sourceTag.aliases && Array.isArray(sourceTag.aliases)) {
-      for (const a of sourceTag.aliases) {
-        if (!currentAliases.includes(a)) {
-          currentAliases.push(a)
+      // 1. Inherit properties from sourceTag to targetTag
+      const sourceProps = this.getTagProperties(sourceTagId)
+      const targetPropIds = new Set(this.getTagProperties(targetTagId).map((p) => p.id))
+      for (const sp of sourceProps) {
+        if (!targetPropIds.has(sp.id)) {
+          this.attachPropertyToTag(targetTagId, sp.id)
         }
       }
-    }
-    this.db.execute(
-      `UPDATE tags SET aliases = ?, updated_at = ? WHERE id = ?`,
-      [JSON.stringify(currentAliases), Date.now(), targetTagId]
-    )
 
-    // 7. Delete sourceTag completely
-    this.db.execute(`DELETE FROM tags WHERE id = ?`, [sourceTagId])
-    this.notifySchemaChange()
+      // 2. Migrate entity_tags (deduped per entity_type, entity_id, instance_id)
+      this.db.execute(
+        `DELETE FROM entity_tags
+         WHERE tag_id = ? AND (entity_type, entity_id, instance_id) IN (
+           SELECT entity_type, entity_id, instance_id FROM entity_tags WHERE tag_id = ?
+         )`,
+        [sourceTagId, targetTagId]
+      )
+      this.db.execute(
+        `UPDATE entity_tags SET tag_id = ? WHERE tag_id = ?`,
+        [targetTagId, sourceTagId]
+      )
+
+      // 3. Migrate entity_tag_values (deduped per entity_type, entity_id, instance_id, property_id)
+      this.db.execute(
+        `DELETE FROM entity_tag_values
+         WHERE tag_id = ? AND (entity_type, entity_id, instance_id, property_id) IN (
+           SELECT entity_type, entity_id, instance_id, property_id FROM entity_tag_values WHERE tag_id = ?
+         )`,
+        [sourceTagId, targetTagId]
+      )
+      this.db.execute(
+        `UPDATE entity_tag_values SET tag_id = ? WHERE tag_id = ?`,
+        [targetTagId, sourceTagId]
+      )
+
+      // 4. Migrate tag_relations
+      this.db.execute(
+        `DELETE FROM tag_relations
+         WHERE (source_tag_id = ? AND target_tag_id = ?)
+            OR (source_tag_id = ? AND target_tag_id = ?)`,
+        [sourceTagId, targetTagId, targetTagId, sourceTagId]
+      )
+      this.db.execute(
+        `UPDATE tag_relations SET source_tag_id = ? WHERE source_tag_id = ?`,
+        [targetTagId, sourceTagId]
+      )
+      this.db.execute(
+        `UPDATE tag_relations SET target_tag_id = ? WHERE target_tag_id = ?`,
+        [targetTagId, sourceTagId]
+      )
+      this.db.execute(
+        `DELETE FROM tag_relations WHERE rowid NOT IN (
+           SELECT MIN(rowid) FROM tag_relations
+           GROUP BY source_tag_id, target_tag_id, relation_name
+         )`
+      )
+
+      // 5. Migrate tag_presets
+      this.db.execute(
+        `UPDATE tag_presets SET tag_id = ? WHERE tag_id = ?`,
+        [targetTagId, sourceTagId]
+      )
+
+      // 6. Update targetTag Aliases with sourceTag name & aliases
+      const currentAliases: string[] = targetTag.aliases ? [...targetTag.aliases] : []
+      if (!currentAliases.includes(sourceTag.name)) {
+        currentAliases.push(sourceTag.name)
+      }
+      if (sourceTag.aliases && Array.isArray(sourceTag.aliases)) {
+        for (const a of sourceTag.aliases) {
+          if (!currentAliases.includes(a)) {
+            currentAliases.push(a)
+          }
+        }
+      }
+      this.db.execute(
+        `UPDATE tags SET aliases = ?, updated_at = ? WHERE id = ?`,
+        [JSON.stringify(currentAliases), Date.now(), targetTagId]
+      )
+
+      // 7. Delete sourceTag completely
+      this.db.execute(`DELETE FROM tags WHERE id = ?`, [sourceTagId])
+      this.notifySchemaChange()
+    })
+  }
+
+  private deriveUniquePresetIdFromTagId(sourceTagId: string): string {
+    const suffix = sourceTagId.startsWith('tag_') ? sourceTagId.slice(4) : sourceTagId
+    const base = `preset_${suffix}`
+    if (!this.db.queryOne<any>(`SELECT 1 FROM tag_presets WHERE id = ?`, [base])) {
+      return base
+    }
+    let idx = 2
+    while (this.db.queryOne<any>(`SELECT 1 FROM tag_presets WHERE id = ?`, [`${base}_${idx}`])) {
+      idx += 1
+    }
+    return `${base}_${idx}`
+  }
+
+  private deriveUniqueTagIdFromPresetId(presetId: string): string {
+    const suffix = presetId.startsWith('preset_') ? presetId.slice(7) : presetId
+    const base = `tag_${suffix}`
+    if (!this.db.queryOne<any>(`SELECT 1 FROM tags WHERE id = ?`, [base])) {
+      return base
+    }
+    let idx = 2
+    while (this.db.queryOne<any>(`SELECT 1 FROM tags WHERE id = ?`, [`${base}_${idx}`])) {
+      idx += 1
+    }
+    return `${base}_${idx}`
   }
 
   demoteTagToPreset(
@@ -1343,270 +1727,460 @@ export class TagRepository {
     if (sourceTagId === targetTagId) {
       throw new Error('无法将标签收编为自身的预设')
     }
-    const sourceTag = this.getTag(sourceTagId, true)
-    const targetTag = this.getTag(targetTagId, true)
-    if (!sourceTag) throw new Error(`源标签不存在: ${sourceTagId}`)
-    if (!targetTag) throw new Error(`目标标签不存在: ${targetTagId}`)
+    return this.runInSchemaTransaction(() => {
+      const sourceTag = this.getTag(sourceTagId, true)
+      const targetTag = this.getTag(targetTagId, true)
+      if (!sourceTag) throw new Error(`源标签不存在: ${sourceTagId}`)
+      if (!targetTag) throw new Error(`目标标签不存在: ${targetTagId}`)
 
-    const presetName = params?.preset_name?.trim() || sourceTag.name
-    const presetValues = params?.preset_values || {}
+      const presetName = params?.preset_name?.trim() || sourceTag.name
+      const presetValues = params?.preset_values || {}
+      const presetId = this.deriveUniquePresetIdFromTagId(sourceTag.id)
 
-    const preset = this.createTagPreset({
-      tag_id: targetTagId,
-      name: presetName,
-      icon: sourceTag.icon || '⚡',
-      color: sourceTag.color || '#f59e0b',
-      preset_values: presetValues,
-    })
+      const srcBadge = parseBadgeStyleConfig(sourceTag.badge_style_json)
+      const srcUi = parseInstanceUiConfig(sourceTag.instance_ui_json)
+      const mergedBadgeStyle: Record<string, any> = {}
+      const badgeColor = srcBadge.color ?? srcUi.defaultBadgeColor ?? undefined
+      if (badgeColor) mergedBadgeStyle.color = badgeColor
+      const shape = srcUi.shape ?? srcBadge.shape ?? undefined
+      if (shape) mergedBadgeStyle.shape = shape
+      const size = srcUi.size ?? srcBadge.size ?? undefined
+      if (size) mergedBadgeStyle.size = size
+      const avatarCrop = srcUi.avatarCrop ?? srcBadge.avatarCrop ?? undefined
+      if (avatarCrop) mergedBadgeStyle.avatarCrop = avatarCrop
+      const bannerCrop = srcUi.bannerCrop ?? srcBadge.bannerCrop ?? undefined
+      if (bannerCrop) mergedBadgeStyle.bannerCrop = bannerCrop
+      const badgeStyleJson =
+        Object.keys(mergedBadgeStyle).length > 0 ? JSON.stringify(mergedBadgeStyle) : null
 
-    const entityRows = this.db.query<{
-      entity_type: EntityType
-      entity_id: string
-      instance_id: string
-    }>(
-      `SELECT entity_type, entity_id, instance_id FROM entity_tags WHERE tag_id = ?`,
-      [sourceTagId]
-    )
+      const preset = this.createTagPreset({
+        id: presetId,
+        tag_id: targetTagId,
+        name: presetName,
+        icon: sourceTag.icon,
+        color: sourceTag.color,
+        aliases: sourceTag.aliases,
+        description: sourceTag.description,
+        avatar_asset_id: sourceTag.avatar_asset_id ?? null,
+        banner_asset_id: sourceTag.banner_asset_id ?? null,
+        badge_style_json: badgeStyleJson,
+        preset_values: presetValues,
+      })
 
-    for (const { entity_type, entity_id, instance_id } of entityRows) {
-      const srcInstId = instance_id ?? ''
-      const hasCollision = this.db.queryOne<any>(
-        `SELECT 1 FROM entity_tags WHERE entity_type = ? AND entity_id = ? AND tag_id = ? AND instance_id = ?`,
-        [entity_type, entity_id, targetTagId, srcInstId]
+      const entityRows = this.db.query<{
+        entity_type: EntityType
+        entity_id: string
+        instance_id: string
+      }>(
+        `SELECT entity_type, entity_id, instance_id FROM entity_tags WHERE tag_id = ?`,
+        [sourceTagId]
       )
-      let targetInstanceId = srcInstId
-      if (hasCollision) {
-        targetInstanceId = `ti_demote_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
-        this.db.execute(
-          `INSERT INTO entity_tags (entity_type, entity_id, tag_id, instance_id, preset_id, created_at)
-           VALUES (?, ?, ?, ?, ?, ?)`,
-          [entity_type, entity_id, targetTagId, targetInstanceId, preset.id, Date.now()]
-        )
-        this.db.execute(
-          `DELETE FROM entity_tags WHERE entity_type = ? AND entity_id = ? AND tag_id = ? AND instance_id = ?`,
-          [entity_type, entity_id, sourceTagId, srcInstId]
-        )
-      } else {
-        this.db.execute(
-          `UPDATE entity_tags SET tag_id = ?, preset_id = ?
-           WHERE entity_type = ? AND entity_id = ? AND tag_id = ? AND instance_id = ?`,
-          [targetTagId, preset.id, entity_type, entity_id, sourceTagId, srcInstId]
-        )
-      }
 
-      for (const [propId, val] of Object.entries(presetValues)) {
-        if (val !== undefined && val !== null && val !== '') {
-          this.setEntityTagValue({
-            entity_type,
-            entity_id,
-            tag_id: targetTagId,
-            instance_id: targetInstanceId,
-            property_id: propId,
-            val_json: JSON.stringify(val),
-            val_num_min: typeof val === 'number' ? val : (val as any)?.min ?? undefined,
-            val_num_max: typeof val === 'number' ? val : (val as any)?.max ?? undefined,
-          })
-        }
-      }
-
-      const existingSourceValues = this.db.query<any>(
-        `SELECT property_id, val_json, val_num_min, val_num_max FROM entity_tag_values
-         WHERE entity_type = ? AND entity_id = ? AND tag_id = ? AND instance_id = ?`,
-        [entity_type, entity_id, sourceTagId, srcInstId]
-      )
-      for (const sv of existingSourceValues) {
-        if (!(sv.property_id in presetValues)) {
+      for (const { entity_type, entity_id, instance_id } of entityRows) {
+        const srcInstId = instance_id ?? ''
+        const hasCollision = this.db.queryOne<any>(
+          `SELECT 1 FROM entity_tags WHERE entity_type = ? AND entity_id = ? AND tag_id = ? AND instance_id = ?`,
+          [entity_type, entity_id, targetTagId, srcInstId]
+        )
+        let targetInstanceId = srcInstId
+        if (hasCollision) {
+          targetInstanceId = `ti_demote_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
           this.db.execute(
-            `INSERT OR IGNORE INTO entity_tag_values
-               (entity_type, entity_id, tag_id, instance_id, property_id, val_json, val_num_min, val_num_max)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-            [entity_type, entity_id, targetTagId, targetInstanceId, sv.property_id, sv.val_json, sv.val_num_min, sv.val_num_max]
+            `INSERT INTO entity_tags (entity_type, entity_id, tag_id, instance_id, preset_id, created_at)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+            [entity_type, entity_id, targetTagId, targetInstanceId, preset.id, Date.now()]
+          )
+          this.db.execute(
+            `DELETE FROM entity_tags WHERE entity_type = ? AND entity_id = ? AND tag_id = ? AND instance_id = ?`,
+            [entity_type, entity_id, sourceTagId, srcInstId]
+          )
+        } else {
+          this.db.execute(
+            `UPDATE entity_tags SET tag_id = ?, preset_id = ?
+             WHERE entity_type = ? AND entity_id = ? AND tag_id = ? AND instance_id = ?`,
+            [targetTagId, preset.id, entity_type, entity_id, sourceTagId, srcInstId]
           )
         }
+
+        for (const [propId, val] of Object.entries(presetValues)) {
+          if (val !== undefined && val !== null && val !== '') {
+            this.setEntityTagValue({
+              entity_type,
+              entity_id,
+              tag_id: targetTagId,
+              instance_id: targetInstanceId,
+              property_id: propId,
+              val_json: JSON.stringify(val),
+              val_num_min: typeof val === 'number' ? val : (val as any)?.min ?? undefined,
+              val_num_max: typeof val === 'number' ? val : (val as any)?.max ?? undefined,
+            })
+          }
+        }
+
+        const existingSourceValues = this.db.query<any>(
+          `SELECT property_id, val_json, val_num_min, val_num_max FROM entity_tag_values
+           WHERE entity_type = ? AND entity_id = ? AND tag_id = ? AND instance_id = ?`,
+          [entity_type, entity_id, sourceTagId, srcInstId]
+        )
+        for (const sv of existingSourceValues) {
+          if (!(sv.property_id in presetValues)) {
+            this.db.execute(
+              `INSERT OR IGNORE INTO entity_tag_values
+                 (entity_type, entity_id, tag_id, instance_id, property_id, val_json, val_num_min, val_num_max)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+              [entity_type, entity_id, targetTagId, targetInstanceId, sv.property_id, sv.val_json, sv.val_num_min, sv.val_num_max]
+            )
+          }
+        }
+        this.db.execute(
+          `DELETE FROM entity_tag_values
+           WHERE entity_type = ? AND entity_id = ? AND tag_id = ? AND instance_id = ?`,
+          [entity_type, entity_id, sourceTagId, srcInstId]
+        )
       }
+
+      // Migrate any TypeTags & profile values attached to sourceTag itself -> preset
       this.db.execute(
-        `DELETE FROM entity_tag_values
-         WHERE entity_type = ? AND entity_id = ? AND tag_id = ? AND instance_id = ?`,
-        [entity_type, entity_id, sourceTagId, srcInstId]
+        `DELETE FROM entity_tags WHERE entity_type = 'tag' AND entity_id = ? AND tag_id = ?`,
+        [sourceTagId, sourceTagId]
       )
-    }
+      this.db.execute(
+        `UPDATE entity_tags SET entity_type = 'preset', entity_id = ? WHERE entity_type = 'tag' AND entity_id = ?`,
+        [preset.id, sourceTagId]
+      )
+      this.db.execute(
+        `UPDATE entity_tag_values SET entity_type = 'preset', entity_id = ? WHERE entity_type = 'tag' AND entity_id = ?`,
+        [preset.id, sourceTagId]
+      )
 
-    this.db.execute(`DELETE FROM tag_relations WHERE source_tag_id = ? OR target_tag_id = ?`, [sourceTagId, sourceTagId])
-    this.db.execute(
-      `UPDATE entity_tags SET preset_id = NULL WHERE preset_id IN (SELECT id FROM tag_presets WHERE tag_id = ?)`,
-      [sourceTagId]
-    )
-    this.db.execute(`DELETE FROM tag_presets WHERE tag_id = ?`, [sourceTagId])
+      this.db.execute(`DELETE FROM tag_relations WHERE source_tag_id = ? OR target_tag_id = ?`, [sourceTagId, sourceTagId])
+      this.db.execute(
+        `UPDATE entity_tags SET preset_id = NULL WHERE preset_id IN (SELECT id FROM tag_presets WHERE tag_id = ?)`,
+        [sourceTagId]
+      )
+      this.db.execute(`DELETE FROM tag_presets WHERE tag_id = ?`, [sourceTagId])
 
-    this.db.execute(`DELETE FROM tags WHERE id = ?`, [sourceTagId])
-    this.db.execute(`UPDATE tags SET updated_at = ? WHERE id = ?`, [Date.now(), targetTagId])
-    this.notifySchemaChange()
+      this.db.execute(`DELETE FROM tags WHERE id = ?`, [sourceTagId])
+      this.db.execute(`UPDATE tags SET updated_at = ? WHERE id = ?`, [Date.now(), targetTagId])
+      this.notifySchemaChange()
 
-    return preset
+      return preset
+    })
   }
 
   promotePresetToTag(
     presetId: string,
     options?: { newTagName?: string; newTagIcon?: string; newTagColor?: string }
   ): Tag {
-    const preset = this.getPreset(presetId)
-    if (!preset) throw new Error(`预设不存在: ${presetId}`)
-    const parentTag = this.getTag(preset.tag_id, true)
-    if (!parentTag) throw new Error(`母标签不存在: ${preset.tag_id}`)
+    return this.runInSchemaTransaction(() => {
+      const preset = this.getPreset(presetId)
+      if (!preset) throw new Error(`预设不存在: ${presetId}`)
+      const parentTag = this.getTag(preset.tag_id, true)
+      if (!parentTag) throw new Error(`母标签不存在: ${preset.tag_id}`)
 
-    const newTagId = `tag_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
-    const newTagName = options?.newTagName?.trim() || preset.name
-    const newTagIcon = options?.newTagIcon || preset.icon || parentTag.icon || '🏷️'
-    const newTagColor = options?.newTagColor || preset.color || parentTag.color || '#3b82f6'
+      const newTagId = this.deriveUniqueTagIdFromPresetId(preset.id)
+      const newTagName = options?.newTagName?.trim() || preset.name
+      const newTagIcon = options?.newTagIcon ?? preset.icon
+      const newTagColor = options?.newTagColor ?? preset.color
 
-    const newTag = this.createTag({
-      id: newTagId,
-      name: newTagName,
-      icon: newTagIcon,
-      color: newTagColor,
-    })
+      const srcBadge = parseBadgeStyleConfig(preset.badge_style_json)
+      const nextUi: Record<string, any> = {}
+      if (srcBadge.shape) nextUi.shape = srcBadge.shape
+      if (srcBadge.size) nextUi.size = srcBadge.size
+      if (srcBadge.avatarCrop) nextUi.avatarCrop = srcBadge.avatarCrop
+      if (srcBadge.bannerCrop) nextUi.bannerCrop = srcBadge.bannerCrop
+      const instanceUiJson = Object.keys(nextUi).length > 0 ? JSON.stringify(nextUi) : null
+      const badgeStyleJson = srcBadge.color ? JSON.stringify({ color: srcBadge.color }) : null
 
-    const parentProps = this.getTagProperties(parentTag.id)
-    for (const prop of parentProps) {
-      this.attachPropertyToTag(newTagId, prop.id)
-    }
+      const newTag = this.createTag({
+        id: newTagId,
+        name: newTagName,
+        icon: newTagIcon,
+        color: newTagColor,
+        aliases: preset.aliases,
+        description: preset.description,
+        avatar_asset_id: preset.avatar_asset_id ?? null,
+        banner_asset_id: preset.banner_asset_id ?? null,
+        badge_style_json: badgeStyleJson,
+        instance_ui_json: instanceUiJson,
+      })
 
-    const presetEntries = Object.entries(preset.preset_values || {})
+      const parentProps = this.getTagProperties(parentTag.id)
+      for (const prop of parentProps) {
+        this.attachPropertyToTag(newTagId, prop.id)
+      }
 
-    const boundRows = this.db.query<{
-      entity_type: EntityType
-      entity_id: string
-      instance_id: string
-    }>(
-      `SELECT entity_type, entity_id, instance_id FROM entity_tags WHERE preset_id = ?`,
-      [presetId]
-    )
-    const upgradedEntityKeys = new Set<string>()
-    for (const { entity_type, entity_id, instance_id } of boundRows) {
-      const srcInstId = instance_id ?? ''
-      upgradedEntityKeys.add(`${entity_type}:${entity_id}`)
+      const presetEntries = Object.entries(preset.preset_values || {})
 
-      const hasCollision = this.db.queryOne<any>(
-        `SELECT 1 FROM entity_tags WHERE entity_type = ? AND entity_id = ? AND tag_id = ? AND instance_id = ?`,
-        [entity_type, entity_id, newTagId, srcInstId]
+      const boundRows = this.db.query<{
+        entity_type: EntityType
+        entity_id: string
+        instance_id: string
+      }>(
+        `SELECT entity_type, entity_id, instance_id FROM entity_tags WHERE preset_id = ?`,
+        [presetId]
       )
-      let targetInstId = srcInstId
-      if (hasCollision) {
-        targetInstId = `ti_promote_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
-        this.db.execute(
-          `INSERT INTO entity_tags (entity_type, entity_id, tag_id, instance_id, preset_id, created_at)
-           VALUES (?, ?, ?, ?, NULL, ?)`,
-          [entity_type, entity_id, newTagId, targetInstId, Date.now()]
+      const upgradedEntityKeys = new Set<string>()
+      for (const { entity_type, entity_id, instance_id } of boundRows) {
+        const srcInstId = instance_id ?? ''
+        upgradedEntityKeys.add(`${entity_type}:${entity_id}`)
+
+        const hasCollision = this.db.queryOne<any>(
+          `SELECT 1 FROM entity_tags WHERE entity_type = ? AND entity_id = ? AND tag_id = ? AND instance_id = ?`,
+          [entity_type, entity_id, newTagId, srcInstId]
         )
-        this.db.execute(
-          `DELETE FROM entity_tags WHERE entity_type = ? AND entity_id = ? AND tag_id = ? AND instance_id = ?`,
+        let targetInstId = srcInstId
+        if (hasCollision) {
+          targetInstId = `ti_promote_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+          this.db.execute(
+            `INSERT INTO entity_tags (entity_type, entity_id, tag_id, instance_id, preset_id, created_at)
+             VALUES (?, ?, ?, ?, NULL, ?)`,
+            [entity_type, entity_id, newTagId, targetInstId, Date.now()]
+          )
+          this.db.execute(
+            `DELETE FROM entity_tags WHERE entity_type = ? AND entity_id = ? AND tag_id = ? AND instance_id = ?`,
+            [entity_type, entity_id, parentTag.id, srcInstId]
+          )
+        } else {
+          this.db.execute(
+            `UPDATE entity_tags SET tag_id = ?, preset_id = NULL
+             WHERE entity_type = ? AND entity_id = ? AND tag_id = ? AND instance_id = ?`,
+            [newTagId, entity_type, entity_id, parentTag.id, srcInstId]
+          )
+        }
+
+        const existingVals = this.db.query<any>(
+          `SELECT property_id, val_json, val_num_min, val_num_max FROM entity_tag_values
+           WHERE entity_type = ? AND entity_id = ? AND tag_id = ? AND instance_id = ?`,
           [entity_type, entity_id, parentTag.id, srcInstId]
         )
-      } else {
+        for (const ev of existingVals) {
+          this.db.execute(
+            `INSERT OR IGNORE INTO entity_tag_values
+               (entity_type, entity_id, tag_id, instance_id, property_id, val_json, val_num_min, val_num_max)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            [entity_type, entity_id, newTagId, targetInstId, ev.property_id, ev.val_json, ev.val_num_min, ev.val_num_max]
+          )
+        }
         this.db.execute(
-          `UPDATE entity_tags SET tag_id = ?, preset_id = NULL
+          `DELETE FROM entity_tag_values
            WHERE entity_type = ? AND entity_id = ? AND tag_id = ? AND instance_id = ?`,
-          [newTagId, entity_type, entity_id, parentTag.id, srcInstId]
+          [entity_type, entity_id, parentTag.id, srcInstId]
+        )
+
+        for (const [propId, val] of presetEntries) {
+          if (val !== undefined && val !== null && val !== '') {
+            this.setEntityTagValue({
+              entity_type,
+              entity_id,
+              tag_id: newTagId,
+              instance_id: targetInstId,
+              property_id: propId,
+              val_json: JSON.stringify(val),
+              val_num_min: typeof val === 'number' ? val : (val as any)?.min ?? undefined,
+              val_num_max: typeof val === 'number' ? val : (val as any)?.max ?? undefined,
+            })
+          }
+        }
+      }
+
+      let matchingEntities: Array<{ entity_type: EntityType; entity_id: string }> = []
+      if (presetEntries.length > 0) {
+        let sql = `
+          SELECT DISTINCT et.entity_type, et.entity_id FROM entity_tags et
+          WHERE et.tag_id = ?
+        `
+        const args: any[] = [parentTag.id]
+        for (const [propId, val] of presetEntries) {
+          if (val === undefined || val === null || val === '') continue
+          const valStr = JSON.stringify(val)
+          const rawStr = String(val)
+          sql += ` AND EXISTS (
+            SELECT 1 FROM entity_tag_values etv
+            WHERE etv.entity_type = et.entity_type AND etv.entity_id = et.entity_id
+              AND etv.tag_id = ? AND etv.property_id = ?
+              AND (etv.val_json = ? OR etv.val_json LIKE ?)
+          )`
+          args.push(parentTag.id, propId, valStr, `%${rawStr}%`)
+        }
+        matchingEntities = this.db.query<{ entity_type: EntityType; entity_id: string }>(sql, args)
+      } else {
+        matchingEntities = this.db.query<{ entity_type: EntityType; entity_id: string }>(
+          `SELECT DISTINCT entity_type, entity_id FROM entity_tag_values WHERE val_json LIKE ?`,
+          [`%"preset_id":"${presetId}"%`]
         )
       }
 
-      const existingVals = this.db.query<any>(
-        `SELECT property_id, val_json, val_num_min, val_num_max FROM entity_tag_values
-         WHERE entity_type = ? AND entity_id = ? AND tag_id = ? AND instance_id = ?`,
-        [entity_type, entity_id, parentTag.id, srcInstId]
-      )
-      for (const ev of existingVals) {
+      for (const ent of matchingEntities) {
+        const key = `${ent.entity_type}:${ent.entity_id}`
+        if (upgradedEntityKeys.has(key)) continue
         this.db.execute(
-          `INSERT OR IGNORE INTO entity_tag_values
-             (entity_type, entity_id, tag_id, instance_id, property_id, val_json, val_num_min, val_num_max)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-          [entity_type, entity_id, newTagId, targetInstId, ev.property_id, ev.val_json, ev.val_num_min, ev.val_num_max]
+          `INSERT OR IGNORE INTO entity_tags (entity_type, entity_id, tag_id, instance_id, created_at)
+           VALUES (?, ?, ?, '', ?)`,
+          [ent.entity_type, ent.entity_id, newTagId, Date.now()]
         )
-      }
-      this.db.execute(
-        `DELETE FROM entity_tag_values
-         WHERE entity_type = ? AND entity_id = ? AND tag_id = ? AND instance_id = ?`,
-        [entity_type, entity_id, parentTag.id, srcInstId]
-      )
-
-      for (const [propId, val] of presetEntries) {
-        if (val !== undefined && val !== null && val !== '') {
-          this.setEntityTagValue({
-            entity_type,
-            entity_id,
-            tag_id: newTagId,
-            instance_id: targetInstId,
-            property_id: propId,
-            val_json: JSON.stringify(val),
-            val_num_min: typeof val === 'number' ? val : (val as any)?.min ?? undefined,
-            val_num_max: typeof val === 'number' ? val : (val as any)?.max ?? undefined,
-          })
+        for (const [propId, val] of presetEntries) {
+          if (val !== undefined && val !== null && val !== '') {
+            this.setEntityTagValue({
+              entity_type: ent.entity_type,
+              entity_id: ent.entity_id,
+              tag_id: newTagId,
+              property_id: propId,
+              val_json: JSON.stringify(val),
+            })
+          }
         }
       }
-    }
 
-    let matchingEntities: Array<{ entity_type: EntityType; entity_id: string }> = []
-    if (presetEntries.length > 0) {
-      let sql = `
-        SELECT DISTINCT et.entity_type, et.entity_id FROM entity_tags et
-        WHERE et.tag_id = ?
-      `
-      const args: any[] = [parentTag.id]
-      for (const [propId, val] of presetEntries) {
-        if (val === undefined || val === null || val === '') continue
-        const valStr = JSON.stringify(val)
-        const rawStr = String(val)
-        sql += ` AND EXISTS (
-          SELECT 1 FROM entity_tag_values etv
-          WHERE etv.entity_type = et.entity_type AND etv.entity_id = et.entity_id
-            AND etv.tag_id = ? AND etv.property_id = ?
-            AND (etv.val_json = ? OR etv.val_json LIKE ?)
-        )`
-        args.push(parentTag.id, propId, valStr, `%${rawStr}%`)
-      }
-      matchingEntities = this.db.query<{ entity_type: EntityType; entity_id: string }>(sql, args)
-    } else {
-      matchingEntities = this.db.query<{ entity_type: EntityType; entity_id: string }>(
-        `SELECT DISTINCT entity_type, entity_id FROM entity_tag_values WHERE val_json LIKE ?`,
-        [`%"preset_id":"${presetId}"%`]
-      )
-    }
-
-    for (const ent of matchingEntities) {
-      const key = `${ent.entity_type}:${ent.entity_id}`
-      if (upgradedEntityKeys.has(key)) continue
+      // Migrate TypeTags & profile values attached to the preset itself -> newTag
       this.db.execute(
-        `INSERT OR IGNORE INTO entity_tags (entity_type, entity_id, tag_id, instance_id, created_at)
-         VALUES (?, ?, ?, '', ?)`,
-        [ent.entity_type, ent.entity_id, newTagId, Date.now()]
+        `UPDATE entity_tags SET entity_type = 'tag', entity_id = ? WHERE entity_type = 'preset' AND entity_id = ?`,
+        [newTagId, presetId]
       )
-      for (const [propId, val] of presetEntries) {
-        if (val !== undefined && val !== null && val !== '') {
-          this.setEntityTagValue({
-            entity_type: ent.entity_type,
-            entity_id: ent.entity_id,
-            tag_id: newTagId,
-            property_id: propId,
-            val_json: JSON.stringify(val),
-          })
-        }
-      }
-    }
+      this.db.execute(
+        `UPDATE entity_tag_values SET entity_type = 'tag', entity_id = ? WHERE entity_type = 'preset' AND entity_id = ?`,
+        [newTagId, presetId]
+      )
 
-    this.deleteTagPreset(presetId)
+      this.deleteTagPreset(presetId)
 
-    this.createTagRelation({
-      id: `rel_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      source_tag_id: parentTag.id,
-      relation_name: '形态',
-      target_tag_id: newTagId,
-      inverse_name: '母体',
-      is_bidirectional: false,
+      this.createTagRelation({
+        id: `rel_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        source_tag_id: parentTag.id,
+        relation_name: '形态',
+        target_tag_id: newTagId,
+        inverse_name: '母体',
+        is_bidirectional: false,
+      })
+      this.addParentTag(newTagId, parentTag.id)
+
+      this.db.execute(`UPDATE tags SET updated_at = ? WHERE id = ?`, [Date.now(), parentTag.id])
+      this.notifySchemaChange()
+      return newTag
     })
-    this.addParentTag(newTagId, parentTag.id)
+  }
 
-    this.db.execute(`UPDATE tags SET updated_at = ? WHERE id = ?`, [Date.now(), parentTag.id])
-    this.notifySchemaChange()
-    return newTag
+  /**
+   * Lists the primary TypeTag ID (`is_primary = 1`) for every tag or preset in a single query.
+   */
+  listEntityPrimaryTypes(entityType: 'tag' | 'preset'): Record<string, string> {
+    const rows = this.db.query<{ entity_id: string; tag_id: string }>(
+      `SELECT et.entity_id, et.tag_id
+       FROM entity_tags et
+       JOIN tags t ON et.tag_id = t.id
+       WHERE et.entity_type = ? AND et.is_primary = 1 AND t.deleted_at IS NULL`,
+      [entityType]
+    )
+    const map: Record<string, string> = {}
+    for (const r of rows) {
+      map[r.entity_id] = r.tag_id
+    }
+    return map
+  }
+
+  /**
+   * FK-safe atomic rename of a Tag primary key (`oldId` -> `newId`).
+   * Inserts a copy under `newId`, repoints all dependent tables, then deletes `oldId`.
+   */
+  renameTagId(oldId: string, newId: string): Tag {
+    const trimmed = newId.trim()
+    if (!trimmed) throw new Error('新 UID 不能为空')
+    if (trimmed === oldId) {
+      const same = this.getTag(oldId, true)
+      if (!same) throw new Error(`找不到标签: ${oldId}`)
+      return same
+    }
+    if (this.getTag(trimmed, true)) {
+      throw new Error(`UID "${trimmed}" 已存在`)
+    }
+    const existingRow = this.db.queryOne<any>(`SELECT * FROM tags WHERE id = ?`, [oldId])
+    if (!existingRow) {
+      throw new Error(`找不到标签: ${oldId}`)
+    }
+
+    return runInTransaction(this.db, () => {
+      const now = Date.now()
+      this.db.execute(
+        `INSERT INTO tags (id, name, icon, color, created_at, updated_at, deleted_at, aliases, description, avatar_asset_id, banner_asset_id, badge_style_json, instance_ui_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          trimmed,
+          existingRow.name,
+          existingRow.icon ?? null,
+          existingRow.color ?? null,
+          existingRow.created_at,
+          now,
+          existingRow.deleted_at ?? null,
+          existingRow.aliases ?? null,
+          existingRow.description ?? '',
+          existingRow.avatar_asset_id ?? null,
+          existingRow.banner_asset_id ?? null,
+          existingRow.badge_style_json ?? null,
+          existingRow.instance_ui_json ?? null,
+        ]
+      )
+      this.db.execute(`UPDATE entity_tags SET tag_id = ? WHERE tag_id = ?`, [trimmed, oldId])
+      this.db.execute(`UPDATE entity_tags SET entity_id = ? WHERE entity_type = 'tag' AND entity_id = ?`, [trimmed, oldId])
+      this.db.execute(`UPDATE entity_tag_values SET tag_id = ? WHERE tag_id = ?`, [trimmed, oldId])
+      this.db.execute(`UPDATE entity_tag_values SET entity_id = ? WHERE entity_type = 'tag' AND entity_id = ?`, [trimmed, oldId])
+      this.db.execute(`UPDATE tag_properties SET tag_id = ? WHERE tag_id = ?`, [trimmed, oldId])
+      this.db.execute(`UPDATE tag_relations SET source_tag_id = ? WHERE source_tag_id = ?`, [trimmed, oldId])
+      this.db.execute(`UPDATE tag_relations SET target_tag_id = ? WHERE target_tag_id = ?`, [trimmed, oldId])
+      this.db.execute(`UPDATE tag_presets SET tag_id = ? WHERE tag_id = ?`, [trimmed, oldId])
+      this.db.execute(`UPDATE daily_activity SET entity_id = ? WHERE entity_type = 'tag' AND entity_id = ?`, [trimmed, oldId])
+      this.db.execute(`DELETE FROM tags WHERE id = ?`, [oldId])
+      this.notifySchemaChange()
+      return this.getTag(trimmed, true)!
+    })
+  }
+
+  /**
+   * FK-safe atomic rename of a TagPreset primary key (`oldId` -> `newId`).
+   */
+  renamePresetId(oldId: string, newId: string): TagPreset {
+    const trimmed = newId.trim()
+    if (!trimmed) throw new Error('新 UID 不能为空')
+    if (trimmed === oldId) {
+      const same = this.getPreset(oldId, true)
+      if (!same) throw new Error(`找不到预设: ${oldId}`)
+      return same
+    }
+    if (this.getPreset(trimmed, true)) {
+      throw new Error(`UID "${trimmed}" 已存在`)
+    }
+    const existingRow = this.db.queryOne<any>(`SELECT * FROM tag_presets WHERE id = ?`, [oldId])
+    if (!existingRow) {
+      throw new Error(`找不到预设: ${oldId}`)
+    }
+
+    return runInTransaction(this.db, () => {
+      const now = Date.now()
+      this.db.execute(
+        `INSERT INTO tag_presets (id, tag_id, name, icon, color, aliases, description, avatar_asset_id, banner_asset_id, badge_style_json, created_at, updated_at, deleted_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          trimmed,
+          existingRow.tag_id,
+          existingRow.name,
+          existingRow.icon ?? null,
+          existingRow.color ?? null,
+          existingRow.aliases ?? null,
+          existingRow.description ?? '',
+          existingRow.avatar_asset_id ?? null,
+          existingRow.banner_asset_id ?? null,
+          existingRow.badge_style_json ?? null,
+          existingRow.created_at,
+          now,
+          existingRow.deleted_at ?? null,
+        ]
+      )
+      this.db.execute(`UPDATE tag_preset_values SET preset_id = ? WHERE preset_id = ?`, [trimmed, oldId])
+      this.db.execute(`UPDATE entity_tags SET preset_id = ? WHERE preset_id = ?`, [trimmed, oldId])
+      this.db.execute(`UPDATE entity_tags SET entity_id = ? WHERE entity_type = 'preset' AND entity_id = ?`, [trimmed, oldId])
+      this.db.execute(`UPDATE entity_tag_values SET entity_id = ? WHERE entity_type = 'preset' AND entity_id = ?`, [trimmed, oldId])
+      this.db.execute(`DELETE FROM tag_presets WHERE id = ?`, [oldId])
+      this.notifySchemaChange()
+      return this.getPreset(trimmed, true)!
+    })
   }
 }

@@ -29,6 +29,8 @@ export type ActiveView =
   | 'home'
   | 'calendar'
   | 'tags'
+  | 'tag_detail'
+  | 'preset_detail'
   | 'search'
   | 'database'
   | 'trash'
@@ -71,6 +73,7 @@ export interface NavigationEntry {
   selectedDatabaseRootId: string | null
   databaseShowMissingOnly: boolean
   selectedTagId: string | null
+  selectedPresetId?: string | null
 }
 
 const INITIAL_NAV_ENTRY: NavigationEntry = {
@@ -297,6 +300,11 @@ export interface AppState {
   navHistory: NavigationEntry[]
   navHistoryIndex: number
   documentDisplayOptions: Record<string, DocumentDisplayOptions>
+  tagLibraryPinnedFilters: string[]
+  tagDataVersion: number
+
+  setTagLibraryPinnedFilters: (ids: string[]) => void
+  bumpTagDataVersion: () => void
 
   setActivePaneId: (paneId: string) => void
   openTab: (
@@ -403,6 +411,12 @@ export const useAppStore = create<AppState>()(
       navHistory: [INITIAL_NAV_ENTRY],
       navHistoryIndex: 0,
       documentDisplayOptions: {},
+      tagLibraryPinnedFilters: [],
+      tagDataVersion: 0,
+
+      setTagLibraryPinnedFilters: (tagLibraryPinnedFilters) =>
+        set({ tagLibraryPinnedFilters: Array.from(new Set(tagLibraryPinnedFilters.filter(Boolean))) }),
+      bumpTagDataVersion: () => set((state) => ({ tagDataVersion: state.tagDataVersion + 1 })),
 
       setActivePaneId: (paneId) =>
         set((state) => {
@@ -453,7 +467,8 @@ export const useAppStore = create<AppState>()(
       moveTab: (sourcePaneId, tabId, targetPaneId, targetIndex) =>
         set((state) => {
           const ws = getWorkspaceFromState(state)
-          return projectActivePane(moveTabInWorkspace(ws, sourcePaneId, tabId, targetPaneId, targetIndex))
+          const nextWs = moveTabInWorkspace(ws, sourcePaneId, tabId, targetPaneId, targetIndex)
+          return projectActivePane(nextWs)
         }),
       updateTabState: (paneId, tabId, patch) =>
         set((state) => {
@@ -855,6 +870,7 @@ export const useAppStore = create<AppState>()(
         navHistory: state.navHistory,
         navHistoryIndex: state.navHistoryIndex,
         documentDisplayOptions: state.documentDisplayOptions,
+        tagLibraryPinnedFilters: state.tagLibraryPinnedFilters,
       }),
       merge: (persistedState, currentState) => {
         const persisted = (persistedState ?? {}) as Partial<AppState>

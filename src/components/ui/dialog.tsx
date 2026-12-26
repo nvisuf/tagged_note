@@ -43,10 +43,18 @@ function DialogOverlay({
   )
 }
 
+function isInsideTagPortal(target: EventTarget | null): boolean {
+  return Boolean((target as HTMLElement | null)?.closest?.('[data-tag-popover-portal="true"]'))
+}
+
 function DialogContent({
   className,
   children,
   showCloseButton = true,
+  onPointerDownOutside,
+  onInteractOutside,
+  onFocusOutside,
+  onEscapeKeyDown,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean
@@ -60,6 +68,37 @@ function DialogContent({
           "fixed left-1/2 top-1/2 z-50 grid w-full max-w-md -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl border border-border bg-card p-5 text-card-foreground shadow-xl animate-in fade-in duration-100",
           className
         )}
+        onPointerDownOutside={(e) => {
+          if (isInsideTagPortal(e.target)) {
+            e.preventDefault()
+            return
+          }
+          onPointerDownOutside?.(e)
+        }}
+        onInteractOutside={(e) => {
+          if (isInsideTagPortal(e.target)) {
+            e.preventDefault()
+            return
+          }
+          onInteractOutside?.(e)
+        }}
+        onFocusOutside={(e) => {
+          if (isInsideTagPortal(e.target)) {
+            e.preventDefault()
+            return
+          }
+          onFocusOutside?.(e)
+        }}
+        onEscapeKeyDown={(e) => {
+          if (
+            typeof document !== 'undefined' &&
+            document.querySelector('[data-tag-popover-portal="true"]')
+          ) {
+            e.preventDefault()
+            return
+          }
+          onEscapeKeyDown?.(e)
+        }}
         {...props}
       >
         {children}

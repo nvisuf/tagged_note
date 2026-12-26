@@ -1,4 +1,5 @@
 import { runInTransaction, type DatabaseAdapter } from '../adapter'
+import { extractBlockEffectiveTime } from '../migrations'
 import type {
   Block,
   BlockAsset,
@@ -410,9 +411,14 @@ export class SnapshotRepository {
       const validBlockIds = new Set(snapBlockIds)
       for (const b of payload.blocks) {
         const safeParentId = b.parent_block_id && validBlockIds.has(b.parent_block_id) ? b.parent_block_id : null
+        const fallbackEff = extractBlockEffectiveTime(b.content_json, b.created_at)
+        const effectiveAt =
+          typeof b.effective_at === 'number' && b.effective_at > 0 ? b.effective_at : fallbackEff.effectiveAt
+        const effectiveAtHasTime =
+          typeof b.effective_at_has_time === 'number' ? b.effective_at_has_time : fallbackEff.hasTime
         this.db.execute(
-          `INSERT INTO blocks (id, document_id, parent_block_id, type, content_json, content_text, sort_order, created_at, updated_at, deleted_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+          `INSERT INTO blocks (id, document_id, parent_block_id, type, content_json, content_text, sort_order, effective_at, effective_at_has_time, created_at, updated_at, deleted_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
           [
             b.id,
             docId,
@@ -421,6 +427,8 @@ export class SnapshotRepository {
             b.content_json,
             b.content_text,
             b.sort_order,
+            effectiveAt,
+            effectiveAtHasTime,
             b.created_at,
             b.updated_at,
           ]
@@ -542,10 +550,15 @@ export class SnapshotRepository {
         const newId = idMap.get(b.id)!
         const newParentId = b.id === root.id ? null : b.parent_block_id ? idMap.get(b.parent_block_id) ?? null : null
         const rewrittenJson = rewriteBoxRefsInJson(b.content_json, idMap)
+        const fallbackEff = extractBlockEffectiveTime(rewrittenJson, b.created_at)
+        const effectiveAt =
+          typeof b.effective_at === 'number' && b.effective_at > 0 ? b.effective_at : fallbackEff.effectiveAt
+        const effectiveAtHasTime =
+          typeof b.effective_at_has_time === 'number' ? b.effective_at_has_time : fallbackEff.hasTime
 
         this.db.execute(
-          `INSERT INTO blocks (id, document_id, parent_block_id, type, content_json, content_text, sort_order, created_at, updated_at, deleted_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+          `INSERT INTO blocks (id, document_id, parent_block_id, type, content_json, content_text, sort_order, effective_at, effective_at_has_time, created_at, updated_at, deleted_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
           [
             newId,
             targetDocumentId,
@@ -554,6 +567,8 @@ export class SnapshotRepository {
             rewrittenJson,
             b.content_text,
             currentOrder,
+            effectiveAt,
+            effectiveAtHasTime,
             b.created_at,
             now,
           ]

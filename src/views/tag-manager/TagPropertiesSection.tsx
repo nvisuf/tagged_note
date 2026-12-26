@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react'
 import { Link2, Plus, Edit2, Unlink, Trash2, Check, X } from 'lucide-react'
 import { Badge, Button, Input, Select } from '@/components/ui'
-import type { Tag, TagProperty, Property, TagPreset, PropertyType, PropertyOptionsConfig } from '../../types/domain'
+import type { Tag, TagProperty, TagPropertyVisibility, Property, TagPreset, PropertyType, PropertyOptionsConfig } from '../../types/domain'
 import { parseOptionsConfig } from '../../types/domain'
 import type { EffectiveTagProperty } from '../../services/tag-schema-cache'
 import { PropertyOptionsEditor } from '../../components/schema/PropertyOptionsEditor'
@@ -19,6 +19,7 @@ export interface TagPropertiesSectionProps {
   onDeleteUnattachedProperty: (propertyId: string) => void
   onAddProperty: (name: string, type: PropertyType, optionsConfig?: PropertyOptionsConfig) => void
   onUpdateProperty: (propertyId: string, name: string, type: PropertyType, optionsConfig?: PropertyOptionsConfig) => void
+  onUpdateBinding?: (propertyId: string, updates: { inheritable?: number; visibility?: TagPropertyVisibility }) => void
   onDeleteProperty: (propertyId: string) => void
 }
 
@@ -35,6 +36,7 @@ export const TagPropertiesSection: React.FC<TagPropertiesSectionProps> = ({
   onDeleteUnattachedProperty,
   onAddProperty,
   onUpdateProperty,
+  onUpdateBinding,
   onDeleteProperty,
 }) => {
   const [selectedReusePropId, setSelectedReusePropId] = useState<string>('')
@@ -260,6 +262,9 @@ export const TagPropertiesSection: React.FC<TagPropertiesSectionProps> = ({
                         <option value="select">下拉单选 (Select)</option>
                         <option value="multi_select">下拉多选 (Multi-Select)</option>
                         <option value="tag_ref">引用 Tag (Relation)</option>
+                        <option value="date">日期 (Date)</option>
+                        <option value="date_range">日期区间 (Date Range)</option>
+                        <option value="checkbox">复选框 (Checkbox)</option>
                       </Select>
                       <Button
                         size="sm"
@@ -323,6 +328,45 @@ export const TagPropertiesSection: React.FC<TagPropertiesSectionProps> = ({
                             +{parsedConfig.options.length - 4}
                           </span>
                         )}
+                      </div>
+                    )}
+                    {onUpdateBinding && (
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateBinding(p.id, {
+                              inheritable: (p.inheritable ?? 1) === 0 ? 1 : 0,
+                            })
+                          }
+                          data-testid={`toggle-inheritable-${p.id}`}
+                          className={`px-1.5 py-0.5 rounded border text-[10px] cursor-pointer transition ${
+                            (p.inheritable ?? 1) === 0
+                              ? 'border-border text-muted-foreground bg-muted/40'
+                              : 'border-success/50 text-success bg-success/10'
+                          }`}
+                          title="控制是否向下继承给子标签"
+                        >
+                          {(p.inheritable ?? 1) === 0 ? '仅自身' : '可继承'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const order: TagPropertyVisibility[] = ['always', 'popover_only', 'hidden']
+                            const cur = p.visibility ?? 'always'
+                            const next = order[(order.indexOf(cur) + 1) % order.length]
+                            onUpdateBinding(p.id, { visibility: next })
+                          }}
+                          data-testid={`cycle-visibility-${p.id}`}
+                          className="px-1.5 py-0.5 rounded border border-border text-[10px] text-muted-foreground hover:text-foreground bg-secondary/40 cursor-pointer"
+                          title="切换非编辑态可见性"
+                        >
+                          {(p.visibility ?? 'always') === 'always'
+                            ? '常驻'
+                            : p.visibility === 'popover_only'
+                              ? '仅弹窗'
+                              : '隐藏'}
+                        </button>
                       </div>
                     )}
                   </div>

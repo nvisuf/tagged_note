@@ -1,10 +1,16 @@
 import { describe, it, expect, vi } from 'vitest'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import initSqlJs from 'sql.js'
 import {
   createSqliteAdapter,
   DEFAULT_STORAGE_ROOT_ID,
   LATEST_SCHEMA_VERSION,
+  SCHEMA_SQL,
 } from '../sqlite-adapter'
+import { createNodeSqliteAdapter } from '../../server/node-sqlite-adapter'
 import { DocumentRepository } from '../repositories/document-repo'
 import { BlockRepository } from '../repositories/block-repo'
 import { TagRepository } from '../repositories/tag-repo'
@@ -610,5 +616,374 @@ describe('Database Schema v0 -> v1 Migrations & Triggers', () => {
       .map((r) => r.name)
     expect(docCols).toContain('sort_mode')
     expect(docCols).toContain('manual_order_json')
+    expect(docCols).toContain('kind')
+  })
+
+  it('initializes fresh v5 database without tags_fts and with all v5 tables, columns, indexes, and triggers', async () => {
+    const db = await createSqliteAdapter({ inMemory: true })
+    expect(LATEST_SCHEMA_VERSION).toBe(5)
+    expect(db.queryOne<{ user_version: number }>('PRAGMA user_version;')?.user_version).toBe(5)
+
+    // FTS5 explicitly deferred (Option B)
+    const ftsTable = db.queryOne<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'tags_fts'"
+    )
+    expect(ftsTable).toBeNull()
+
+    const tables = db.query<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'").map((r) => r.name)
+    expect(tables).toContain('daily_activity')
+
+    const indexes = db.query<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'index'").map((r) => r.name)
+    for (const idx of [
+      'idx_docs_kind_folder',
+      'idx_docs_created',
+      'idx_blocks_effective_at',
+      'idx_blocks_created',
+      'idx_assets_created',
+      'idx_tags_created',
+      'idx_et_tag_tagged_at',
+      'idx_et_tagged_at',
+      'idx_et_entity',
+      'idx_et_entity_primary',
+      'idx_daily_activity_day_action',
+      'idx_daily_activity_entity',
+    ]) {
+      expect(indexes).toContain(idx)
+    }
+
+    const triggers = db
+      .query<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'trigger'")
+      .map((r) => r.name)
+    for (const trg of [
+      'trg_tags_delete_self_entity_tags',
+      'trg_presets_delete_self_entity_tags',
+      'trg_documents_delete_activity',
+      'trg_blocks_delete_activity',
+      'trg_assets_delete_activity',
+      'trg_tags_delete_activity',
+    ]) {
+      expect(triggers).toContain(trg)
+    }
+
+    const presetCols = db.query<{ name: string }>('PRAGMA table_info(tag_presets)').map((r) => r.name)
+    expect(presetCols).toEqual(
+      expect.arrayContaining(['aliases', 'description', 'avatar_asset_id', 'banner_asset_id', 'badge_style_json'])
+    )
+
+    const tpCols = db.query<{ name: string }>('PRAGMA table_info(tag_properties)').map((r) => r.name)
+    expect(tpCols).toEqual(expect.arrayContaining(['inheritable', 'visibility']))
+  })
+
+  it('losslessly migrates a v4 database to v5 in sql.js with effective_at backfill, primary uniqueness, and cleanup triggers', async () => {
+    const SQL = await initSqlJs()
+    const rawDb = new SQL.Database()
+
+    rawDb.run(`
+      PRAGMA user_version = 4;
+      CREATE TABLE storage_roots (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        root_type TEXT NOT NULL DEFAULT 'local',
+        volume_marker TEXT NOT NULL,
+        last_mount_path TEXT,
+        is_online INTEGER NOT NULL DEFAULT 1,
+        last_seen_at INTEGER NOT NULL
+      );
+      CREATE TABLE folders (
+        id TEXT PRIMARY KEY,
+        parent_id TEXT,
+        root_id TEXT,
+        relative_path TEXT,
+        fs_file_id TEXT,
+        name TEXT NOT NULL,
+        icon TEXT,
+        color TEXT,
+        sort_order TEXT NOT NULL DEFAULT 'a0',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        deleted_at INTEGER
+      );
+      CREATE TABLE documents (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        folder_id TEXT,
+        sort_order TEXT NOT NULL DEFAULT 'a0',
+        sort_mode TEXT NOT NULL DEFAULT 'manual',
+        manual_order_json TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        deleted_at INTEGER
+      );
+      CREATE TABLE sync_groups (
+        id TEXT PRIMARY KEY,
+        content_json TEXT NOT NULL,
+        content_text TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE blocks (
+        id TEXT PRIMARY KEY,
+        document_id TEXT NOT NULL,
+        parent_block_id TEXT,
+        sync_group_id TEXT,
+        type TEXT NOT NULL DEFAULT 'paragraph',
+        content_json TEXT NOT NULL,
+        content_text TEXT NOT NULL,
+        sort_order TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        deleted_at INTEGER,
+        FOREIGN KEY(document_id) REFERENCES documents(id) ON DELETE CASCADE
+      );
+      CREATE TABLE assets (
+        id TEXT PRIMARY KEY,
+        root_id TEXT NOT NULL,
+        folder_id TEXT,
+        relative_path TEXT NOT NULL,
+        fs_file_id TEXT,
+        quick_hash TEXT,
+        sha256 TEXT,
+        original_name TEXT NOT NULL,
+        ext TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        asset_kind TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL DEFAULT 0,
+        thumb_path TEXT,
+        preview_status TEXT NOT NULL DEFAULT 'pending',
+        rating INTEGER NOT NULL DEFAULT 0,
+        annotation TEXT NOT NULL DEFAULT '',
+        source_url TEXT,
+        meta_json TEXT NOT NULL DEFAULT '{}',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        missing_at INTEGER,
+        deleted_at INTEGER
+      );
+      CREATE TABLE tags (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        icon TEXT,
+        color TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        deleted_at INTEGER,
+        aliases TEXT
+      );
+      CREATE TABLE properties (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        type TEXT NOT NULL,
+        options_json TEXT,
+        created_at INTEGER NOT NULL,
+        deleted_at INTEGER
+      );
+      CREATE TABLE tag_properties (
+        tag_id TEXT NOT NULL,
+        property_id TEXT NOT NULL,
+        sort_order INTEGER DEFAULT 0,
+        PRIMARY KEY (tag_id, property_id)
+      );
+      CREATE TABLE entity_tags (
+        entity_type TEXT NOT NULL,
+        entity_id TEXT NOT NULL,
+        tag_id TEXT NOT NULL,
+        instance_id TEXT NOT NULL DEFAULT '',
+        preset_id TEXT,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (entity_type, entity_id, tag_id, instance_id),
+        FOREIGN KEY(tag_id) REFERENCES tags(id) ON DELETE CASCADE
+      );
+      CREATE TABLE entity_tag_values (
+        entity_type TEXT NOT NULL,
+        entity_id TEXT NOT NULL,
+        tag_id TEXT NOT NULL,
+        instance_id TEXT NOT NULL DEFAULT '',
+        property_id TEXT NOT NULL,
+        val_json TEXT NOT NULL,
+        val_num_min REAL,
+        val_num_max REAL,
+        PRIMARY KEY (entity_type, entity_id, tag_id, instance_id, property_id),
+        FOREIGN KEY(tag_id) REFERENCES tags(id) ON DELETE CASCADE,
+        FOREIGN KEY(property_id) REFERENCES properties(id) ON DELETE CASCADE
+      );
+      CREATE TABLE tag_presets (
+        id TEXT PRIMARY KEY,
+        tag_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        icon TEXT,
+        color TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        deleted_at INTEGER,
+        FOREIGN KEY(tag_id) REFERENCES tags(id) ON DELETE CASCADE
+      );
+
+      INSERT INTO documents VALUES ('doc_1', 'Doc 1', NULL, 'a0', 'manual', NULL, 1000, 1000, NULL);
+      INSERT INTO blocks VALUES ('b_plain', 'doc_1', NULL, NULL, 'boxBlock', '{"type":"boxBlock","attrs":{},"content":[]}', 'plain', 'a0', 1000, 1000, NULL);
+      INSERT INTO blocks VALUES ('b_custom_dt', 'doc_1', NULL, NULL, 'boxBlock', '{"type":"boxBlock","attrs":{"customCreatedAt":5000,"customCreatedAtHasTime":true},"content":[]}', 'custom dt', 'a1', 2000, 2000, NULL);
+      INSERT INTO blocks VALUES ('b_custom_date', 'doc_1', NULL, NULL, 'boxBlock', '{"type":"boxBlock","attrs":{"customCreatedAt":9000,"customCreatedAtHasTime":false},"content":[]}', 'custom date', 'a2', 3000, 3000, NULL);
+      INSERT INTO tags VALUES ('tag_type1', '人物', NULL, NULL, 100, 100, NULL, NULL);
+      INSERT INTO tags VALUES ('tag_type2', 'Boss', NULL, NULL, 100, 100, NULL, NULL);
+      INSERT INTO tags VALUES ('tag_target', '维吉尔', NULL, NULL, 100, 100, NULL, NULL);
+      INSERT INTO properties VALUES ('prop_bio', '简介', 'text', NULL, 100, NULL);
+      INSERT INTO tag_properties VALUES ('tag_type1', 'prop_bio', 0);
+      INSERT INTO tag_presets VALUES ('preset_target', 'tag_target', '3V', NULL, NULL, 100, 100, NULL);
+      INSERT INTO assets VALUES ('asset_1', 'root_local_managed', NULL, 'a.png', NULL, NULL, NULL, 'a.png', 'png', 'image/png', 'image', 0, NULL, 'ready', 0, '', NULL, '{}', 100, 100, NULL, NULL);
+    `)
+
+    const v4Bytes = rawDb.export()
+    rawDb.close()
+
+    let persisted: Uint8Array | null = null
+    const onBeforeMigrate = vi.fn()
+    const db = await createSqliteAdapter({
+      initialData: v4Bytes,
+      onBeforeMigrate,
+      onPersist: (data) => {
+        persisted = data
+      },
+    })
+
+    expect(onBeforeMigrate).toHaveBeenCalledTimes(1)
+    expect(onBeforeMigrate.mock.calls[0][1]).toBe(4)
+    expect(onBeforeMigrate.mock.calls[0][2]).toBe(5)
+    expect(db.queryOne<{ user_version: number }>('PRAGMA user_version;')?.user_version).toBe(5)
+    expect(db.queryOne("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'tags_fts'")).toBeNull()
+
+    // 1. effective_at backfill accuracy
+    const blocks = db.query<{ id: string; effective_at: number; effective_at_has_time: number }>(
+      'SELECT id, effective_at, effective_at_has_time FROM blocks ORDER BY id ASC'
+    )
+    expect(blocks).toEqual([
+      { id: 'b_custom_date', effective_at: 9000, effective_at_has_time: 0 },
+      { id: 'b_custom_dt', effective_at: 5000, effective_at_has_time: 1 },
+      { id: 'b_plain', effective_at: 1000, effective_at_has_time: 1 },
+    ])
+
+    // 2. is_primary partial unique index prevents 2 primary types on same entity
+    db.execute(
+      `INSERT INTO entity_tags (entity_type, entity_id, tag_id, instance_id, is_primary, created_at)
+       VALUES ('tag', 'tag_target', 'tag_type1', '', 1, 500)`
+    )
+    expect(() =>
+      db.execute(
+        `INSERT INTO entity_tags (entity_type, entity_id, tag_id, instance_id, is_primary, created_at)
+         VALUES ('tag', 'tag_target', 'tag_type2', '', 1, 501)`
+      )
+    ).toThrow()
+
+    // 3. Self meta-tag cleanup triggers for tag & preset
+    db.execute(
+      `INSERT INTO entity_tag_values (entity_type, entity_id, tag_id, instance_id, property_id, val_json)
+       VALUES ('tag', 'tag_target', 'tag_type1', '', 'prop_bio', '"dark slayer"')`
+    )
+    db.execute(
+      `INSERT INTO entity_tags (entity_type, entity_id, tag_id, instance_id, is_primary, created_at)
+       VALUES ('preset', 'preset_target', 'tag_type1', '', 1, 502)`
+    )
+    db.execute(
+      `INSERT INTO entity_tag_values (entity_type, entity_id, tag_id, instance_id, property_id, val_json)
+       VALUES ('preset', 'preset_target', 'tag_type1', '', 'prop_bio', '"dmc3"')`
+    )
+
+    db.execute(`DELETE FROM tag_presets WHERE id = 'preset_target'`)
+    expect(db.query(`SELECT * FROM entity_tags WHERE entity_type = 'preset' AND entity_id = 'preset_target'`)).toEqual([])
+    expect(db.query(`SELECT * FROM entity_tag_values WHERE entity_type = 'preset' AND entity_id = 'preset_target'`)).toEqual([])
+
+    db.execute(`DELETE FROM tags WHERE id = 'tag_target'`)
+    expect(db.query(`SELECT * FROM entity_tags WHERE entity_type = 'tag' AND entity_id = 'tag_target'`)).toEqual([])
+    expect(db.query(`SELECT * FROM entity_tag_values WHERE entity_type = 'tag' AND entity_id = 'tag_target'`)).toEqual([])
+
+    // 4. daily_activity cleanup triggers on hard delete (document, block, asset, tag)
+    for (const [et, id] of [
+      ['document', 'doc_1'],
+      ['block', 'b_plain'],
+      ['asset', 'asset_1'],
+      ['tag', 'tag_type2'],
+    ] as const) {
+      db.execute(
+        `INSERT INTO daily_activity (day_key, entity_type, entity_id, action, last_at)
+         VALUES ('2026-12-26', ?, ?, 'edited', 12345)`,
+        [et, id]
+      )
+    }
+    db.execute(`DELETE FROM blocks WHERE id = 'b_plain'`)
+    expect(db.query(`SELECT * FROM daily_activity WHERE entity_type = 'block' AND entity_id = 'b_plain'`)).toEqual([])
+    db.execute(`DELETE FROM documents WHERE id = 'doc_1'`)
+    expect(db.query(`SELECT * FROM daily_activity WHERE entity_type = 'document' AND entity_id = 'doc_1'`)).toEqual([])
+    db.execute(`DELETE FROM assets WHERE id = 'asset_1'`)
+    expect(db.query(`SELECT * FROM daily_activity WHERE entity_type = 'asset' AND entity_id = 'asset_1'`)).toEqual([])
+    db.execute(`DELETE FROM tags WHERE id = 'tag_type2'`)
+    expect(db.query(`SELECT * FROM daily_activity WHERE entity_type = 'tag' AND entity_id = 'tag_type2'`)).toEqual([])
+
+    // 5. Re-opening migrated DB skips re-migration
+    const onBeforeMigrateReopen = vi.fn()
+    await createSqliteAdapter({ initialData: persisted!, onBeforeMigrate: onBeforeMigrateReopen })
+    expect(onBeforeMigrateReopen).not.toHaveBeenCalled()
+  })
+
+  it('losslessly migrates a v4 database to v5 in node:sqlite and skips re-migration', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tn-v5-mig-'))
+    const dbPath = path.join(tmpDir, 'test.db')
+    try {
+      const seed = new DatabaseSync(dbPath)
+      seed.exec(`
+        PRAGMA user_version = 4;
+        CREATE TABLE storage_roots (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          root_type TEXT NOT NULL DEFAULT 'local',
+          volume_marker TEXT NOT NULL,
+          last_mount_path TEXT,
+          is_online INTEGER NOT NULL DEFAULT 1,
+          last_seen_at INTEGER NOT NULL
+        );
+        CREATE TABLE documents (
+          id TEXT PRIMARY KEY,
+          title TEXT NOT NULL,
+          folder_id TEXT,
+          sort_order TEXT NOT NULL DEFAULT 'a0',
+          sort_mode TEXT NOT NULL DEFAULT 'manual',
+          manual_order_json TEXT,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          deleted_at INTEGER
+        );
+        CREATE TABLE blocks (
+          id TEXT PRIMARY KEY,
+          document_id TEXT NOT NULL,
+          parent_block_id TEXT,
+          sync_group_id TEXT,
+          type TEXT NOT NULL DEFAULT 'paragraph',
+          content_json TEXT NOT NULL,
+          content_text TEXT NOT NULL,
+          sort_order TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          deleted_at INTEGER,
+          FOREIGN KEY(document_id) REFERENCES documents(id) ON DELETE CASCADE
+        );
+        INSERT INTO documents VALUES ('d1', 'Node Doc', NULL, 'a0', 'manual', NULL, 100, 100, NULL);
+        INSERT INTO blocks VALUES ('b1', 'd1', NULL, NULL, 'boxBlock', '{"type":"boxBlock","attrs":{"customCreatedAt":7777,"customCreatedAtHasTime":false}}', 'hi', 'a0', 200, 200, NULL);
+      `)
+      seed.close()
+
+      const adapter = await createNodeSqliteAdapter({ dbPath, schemaSql: SCHEMA_SQL })
+      expect(adapter.queryOne<{ user_version: number }>('PRAGMA user_version;')?.user_version).toBe(5)
+      expect(adapter.queryOne("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'tags_fts'")).toBeNull()
+      expect(
+        adapter.queryOne<{ effective_at: number; effective_at_has_time: number }>(
+          `SELECT effective_at, effective_at_has_time FROM blocks WHERE id = 'b1'`
+        )
+      ).toEqual({ effective_at: 7777, effective_at_has_time: 0 })
+      adapter.close()
+
+      const onBeforeMigrate = vi.fn()
+      const reopened = await createNodeSqliteAdapter({ dbPath, schemaSql: SCHEMA_SQL, onBeforeMigrate })
+      expect(onBeforeMigrate).not.toHaveBeenCalled()
+      reopened.close()
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
   })
 })

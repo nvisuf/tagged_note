@@ -1,4 +1,5 @@
 import { runInTransaction, type DatabaseAdapter } from '../adapter'
+import { extractBlockEffectiveTime } from '../migrations'
 import type {
   Block,
   BlockType,
@@ -16,6 +17,8 @@ export interface CreateBlockParams {
   content_json: string
   content_text: string
   sort_order: string
+  effective_at?: number
+  effective_at_has_time?: number
   created_at?: number
   deleted_at?: number | null
 }
@@ -39,6 +42,15 @@ export class BlockRepository {
       typeof params.created_at === 'number' && Number.isFinite(params.created_at)
         ? params.created_at
         : now
+    const derivedEff = extractBlockEffectiveTime(params.content_json, createdAt)
+    const effectiveAt =
+      typeof params.effective_at === 'number' && Number.isFinite(params.effective_at)
+        ? params.effective_at
+        : derivedEff.effectiveAt
+    const effectiveAtHasTime =
+      typeof params.effective_at_has_time === 'number'
+        ? params.effective_at_has_time
+        : derivedEff.hasTime
     const block: Block = {
       id: params.id,
       document_id: params.document_id,
@@ -48,6 +60,8 @@ export class BlockRepository {
       content_json: params.content_json,
       content_text: params.content_text,
       sort_order: params.sort_order,
+      effective_at: effectiveAt,
+      effective_at_has_time: effectiveAtHasTime,
       created_at: createdAt,
       updated_at: now,
       deleted_at: params.deleted_at ?? null,
@@ -58,8 +72,8 @@ export class BlockRepository {
     }
 
     this.db.execute(
-      `INSERT INTO blocks (id, document_id, parent_block_id, sync_group_id, type, content_json, content_text, sort_order, created_at, updated_at, deleted_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO blocks (id, document_id, parent_block_id, sync_group_id, type, content_json, content_text, sort_order, effective_at, effective_at_has_time, created_at, updated_at, deleted_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         block.id,
         block.document_id,
@@ -69,6 +83,8 @@ export class BlockRepository {
         block.content_json,
         block.content_text,
         block.sort_order,
+        block.effective_at ?? createdAt,
+        block.effective_at_has_time ?? 1,
         block.created_at,
         block.updated_at,
         block.deleted_at ?? null,
@@ -80,7 +96,7 @@ export class BlockRepository {
 
   getBlock(id: string, includeTrashed: boolean = false): Block | null {
     return this.db.queryOne<Block>(
-      `SELECT id, document_id, parent_block_id, sync_group_id, type, content_json, content_text, sort_order, created_at, updated_at, deleted_at
+      `SELECT id, document_id, parent_block_id, sync_group_id, type, content_json, content_text, sort_order, effective_at, effective_at_has_time, created_at, updated_at, deleted_at
        FROM blocks WHERE id = ?${includeTrashed ? '' : ' AND deleted_at IS NULL'}`,
       [id]
     )
@@ -88,7 +104,7 @@ export class BlockRepository {
 
   getBlocksByDocument(documentId: string, includeTrashed: boolean = false): Block[] {
     return this.db.query<Block>(
-      `SELECT id, document_id, parent_block_id, sync_group_id, type, content_json, content_text, sort_order, created_at, updated_at, deleted_at
+      `SELECT id, document_id, parent_block_id, sync_group_id, type, content_json, content_text, sort_order, effective_at, effective_at_has_time, created_at, updated_at, deleted_at
        FROM blocks WHERE document_id = ?${includeTrashed ? '' : ' AND deleted_at IS NULL'} ORDER BY sort_order ASC`,
       [documentId]
     )
@@ -105,12 +121,20 @@ export class BlockRepository {
       updated_at: now,
     }
 
+    if (updates.content_json !== undefined && updates.effective_at === undefined) {
+      const derivedEff = extractBlockEffectiveTime(updated.content_json, existing.created_at)
+      updated.effective_at = derivedEff.effectiveAt
+      if (updates.effective_at_has_time === undefined) {
+        updated.effective_at_has_time = derivedEff.hasTime
+      }
+    }
+
     if (updated.sync_group_id) {
       this.ensureSyncGroup(updated.sync_group_id, updated.content_json, updated.content_text)
     }
 
     this.db.execute(
-      `UPDATE blocks SET parent_block_id = ?, sync_group_id = ?, type = ?, content_json = ?, content_text = ?, sort_order = ?, updated_at = ?, deleted_at = ?
+      `UPDATE blocks SET parent_block_id = ?, sync_group_id = ?, type = ?, content_json = ?, content_text = ?, sort_order = ?, effective_at = ?, effective_at_has_time = ?, updated_at = ?, deleted_at = ?
        WHERE id = ?`,
       [
         updated.parent_block_id,
@@ -119,6 +143,8 @@ export class BlockRepository {
         updated.content_json,
         updated.content_text,
         updated.sort_order,
+        updated.effective_at ?? existing.created_at,
+        updated.effective_at_has_time ?? 1,
         now,
         updated.deleted_at ?? null,
         id,
@@ -153,7 +179,7 @@ export class BlockRepository {
   getBlocksBySyncGroup(syncGroupId: string): Block[] {
     if (!syncGroupId) return []
     return this.db.query<Block>(
-      `SELECT b.id, b.document_id, b.parent_block_id, b.sync_group_id, b.type, b.content_json, b.content_text, b.sort_order, b.created_at, b.updated_at, b.deleted_at
+      `SELECT b.id, b.document_id, b.parent_block_id, b.sync_group_id, b.type, b.content_json, b.content_text, b.sort_order, b.effective_at, b.effective_at_has_time, b.created_at, b.updated_at, b.deleted_at
        FROM blocks b
        JOIN documents d ON b.document_id = d.id
        WHERE b.sync_group_id = ? AND b.deleted_at IS NULL AND d.deleted_at IS NULL
@@ -325,7 +351,7 @@ export class BlockRepository {
       Block & { document_title: string | null; document_deleted_at: number | null }
     >(
       `SELECT b.id, b.document_id, b.parent_block_id, b.type, b.content_json, b.content_text,
-              b.sort_order, b.created_at, b.updated_at, b.deleted_at,
+              b.sort_order, b.effective_at, b.effective_at_has_time, b.created_at, b.updated_at, b.deleted_at,
               d.title AS document_title, d.deleted_at AS document_deleted_at
        FROM blocks b
        LEFT JOIN documents d ON b.document_id = d.id

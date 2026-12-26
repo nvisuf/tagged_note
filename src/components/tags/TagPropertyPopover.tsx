@@ -1,10 +1,11 @@
 import React, { useRef, useEffect, useLayoutEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { X, ExternalLink, Zap, Tag as TagIcon, Trash2 } from 'lucide-react'
+import { X, ExternalLink, Trash2, Search } from 'lucide-react'
 import type { Tag, TagProperty, BlockTagValue, EntityTagValue, TagPreset } from '../../types/domain'
 import { parseOptionsConfig } from '../../types/domain'
 import { useAppStore } from '../../store/useAppStore'
 import { Badge, Input, Select } from '@/components/ui'
+import { TagAutocompleteModal } from './TagAutocompleteModal'
 import type { EffectivePropertySource } from '../../services/tag-inheritance'
 
 export type PopoverProperty = TagProperty & {
@@ -39,143 +40,36 @@ const UnifiedTagPicker: React.FC<UnifiedTagPickerProps> = ({
   presets,
   onSelect,
 }) => {
-  const [query, setQuery] = useState('')
-  const [isOpen, setIsOpen] = useState(false)
-  const containerRef = useRef<HTMLDivElement>(null)
-
-  useEffect(() => {
-    function handleClickOutside(e: MouseEvent) {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setIsOpen(false)
-      }
-    }
-    if (isOpen) {
-      document.addEventListener('mousedown', handleClickOutside)
-    }
-    return () => {
-      document.removeEventListener('mousedown', handleClickOutside)
-    }
-  }, [isOpen])
-
-  const cleanQuery = query.startsWith('#')
-    ? query.slice(1).trim().toLowerCase()
-    : query.trim().toLowerCase()
-
-  const matchingTags = cleanQuery
-    ? allTags.filter(
-        (t) =>
-          t.name.toLowerCase().includes(cleanQuery) ||
-          t.id.toLowerCase().includes(cleanQuery)
-      )
-    : allTags
-
-  const matchingPresets = cleanQuery
-    ? presets.filter(
-        (p) =>
-          p.name.toLowerCase().includes(cleanQuery) ||
-          p.id.toLowerCase().includes(cleanQuery)
-      )
-    : presets
+  const [anchor, setAnchor] = useState<{ x: number; y: number } | null>(null)
 
   return (
-    <div ref={containerRef} className="relative">
-      <div className="relative flex items-center">
-        <Input
-          type="text"
-          variant="muted"
-          inputSize="xs"
-          value={query}
-          onChange={(e) => {
-            setQuery(e.target.value)
-            setIsOpen(true)
-          }}
-          onFocus={() => setIsOpen(true)}
-          placeholder="输入 # 或搜索标签/快捷预设..."
-          data-testid={`tag-ref-input-${propertyId}`}
+    <div className="relative">
+      <button
+        type="button"
+        onClick={(e) => {
+          const rect = e.currentTarget.getBoundingClientRect()
+          setAnchor({ x: rect.left, y: rect.bottom + 4 })
+        }}
+        data-testid={`tag-ref-input-${propertyId}`}
+        className="w-full h-7 px-2 rounded-md border border-input bg-muted/40 hover:border-primary text-left text-xs text-muted-foreground flex items-center gap-1.5 cursor-pointer transition-colors"
+      >
+        <Search className="w-3 h-3 shrink-0" />
+        <span className="truncate">输入 # 或搜索标签/快捷预设...</span>
+      </button>
+
+      {anchor && (
+        <TagAutocompleteModal
+          existingTags={allTags}
+          presets={presets}
+          currentTagIds={[]}
+          anchorPosition={anchor}
+          allowCreate={false}
+          title="选择关联标签 / 快捷预设"
+          placeholder="搜索标签、别名或快捷预设..."
+          onSelectTag={(t) => onSelect(t.id)}
+          onSelectPreset={(p) => onSelect({ tag_id: p.tag_id, preset_id: p.id, name: p.name })}
+          onClose={() => setAnchor(null)}
         />
-      </div>
-
-      {isOpen && (
-        <div
-          className="absolute top-8 left-0 right-0 z-50 max-h-56 overflow-y-auto bg-popover border border-border rounded-md shadow-lg p-1 space-y-1 animate-in fade-in duration-100"
-          data-testid={`tag-ref-dropdown-${propertyId}`}
-        >
-          {matchingTags.length === 0 && matchingPresets.length === 0 ? (
-            <div className="text-[11px] text-muted-foreground p-2 text-center">
-              未找到匹配的标签或快捷预设
-            </div>
-          ) : (
-            <>
-              {matchingPresets.length > 0 && (
-                <div>
-                  <div className="px-2 py-0.5 text-[10px] text-amber-500 font-semibold uppercase tracking-wider flex items-center gap-1">
-                    <Zap className="w-3 h-3" />
-                    <span>快捷预设 Presets ({matchingPresets.length})</span>
-                  </div>
-                  {matchingPresets.map((p) => {
-                    const hostTag = allTags.find((t) => t.id === p.tag_id)
-                    return (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => {
-                          onSelect({ tag_id: p.tag_id, preset_id: p.id, name: p.name })
-                          setIsOpen(false)
-                          setQuery('')
-                        }}
-                        className="w-full flex items-center justify-between px-2 py-1.5 rounded text-left text-xs hover:bg-muted transition-colors"
-                        data-testid={`tag-ref-preset-option-${p.id}`}
-                      >
-                        <span className="flex items-center gap-1.5 min-w-0">
-                          <span className="text-amber-500">{p.icon || '⚡'}</span>
-                          <span className="font-medium text-foreground truncate">{p.name}</span>
-                          {hostTag && (
-                            <span className="text-[10px] text-muted-foreground truncate">
-                              ➔ {hostTag.name}
-                            </span>
-                          )}
-                        </span>
-                        <Badge variant="warning" size="sm" className="font-mono shrink-0">
-                          PRESET
-                        </Badge>
-                      </button>
-                    )
-                  })}
-                </div>
-              )}
-
-              {matchingTags.length > 0 && (
-                <div>
-                  <div className="px-2 py-0.5 text-[10px] text-blue-500 font-semibold uppercase tracking-wider flex items-center gap-1">
-                    <TagIcon className="w-3 h-3" />
-                    <span>标签 Tags ({matchingTags.length})</span>
-                  </div>
-                  {matchingTags.map((t) => (
-                    <button
-                      key={t.id}
-                      type="button"
-                      onClick={() => {
-                        onSelect(t.id)
-                        setIsOpen(false)
-                        setQuery('')
-                      }}
-                      className="w-full flex items-center justify-between px-2 py-1.5 rounded text-left text-xs hover:bg-muted transition-colors"
-                      data-testid={`tag-ref-option-${t.id}`}
-                    >
-                      <span className="flex items-center gap-1.5 min-w-0">
-                        <span>{t.icon || '🏷️'}</span>
-                        <span className="font-medium text-foreground truncate">{t.name}</span>
-                      </span>
-                      <span className="text-[10px] text-muted-foreground font-mono shrink-0">
-                        {t.id}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </>
-          )}
-        </div>
       )}
     </div>
   )
@@ -232,6 +126,7 @@ export const TagPropertyPopover: React.FC<TagPropertyPopoverProps> = ({
       if (!target) return
       if (popoverRef.current?.contains(target)) return
       if (anchorRef?.current?.contains(target)) return
+      if ((target as HTMLElement)?.closest?.('[data-tag-popover-portal="true"]')) return
       onClose()
     }
     document.addEventListener('mousedown', handleClickOutside)
@@ -264,7 +159,7 @@ export const TagPropertyPopover: React.FC<TagPropertyPopoverProps> = ({
       }
       onMouseDown={(e) => e.stopPropagation()}
       className={`${
-        typeof document !== 'undefined' ? 'fixed z-[75]' : 'absolute top-7 left-0 z-50'
+        typeof document !== 'undefined' ? 'fixed z-[75] pointer-events-auto' : 'absolute top-7 left-0 z-50'
       } w-72 max-w-[calc(100vw-16px)] max-h-[calc(100vh-16px)] overflow-y-auto bg-popover text-popover-foreground rounded-xl shadow-xl border border-border p-3.5 text-xs space-y-3 animate-in fade-in zoom-in-95 duration-150`}
     >
       {/* Header */}

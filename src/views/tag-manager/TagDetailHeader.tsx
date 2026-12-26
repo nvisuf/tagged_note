@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react'
 import { Layers, GitMerge, ArrowDownToDot, Trash2, Plus, X, Search } from 'lucide-react'
 import { Badge, Button, Input } from '@/components/ui'
 import type { Tag } from '../../types/domain'
+import { matchesTagQuery } from '../../utils/tag-search'
 import type { TagRepository } from '../../db/repositories/tag-repo'
 import type { MaybeAsyncRepo } from '../../db/rpc-client'
 
@@ -58,7 +59,7 @@ export const TagDetailHeader: React.FC<TagDetailHeaderProps> = ({
   }, [tagRepo, selectedTag.id, parentTags, childTags])
 
   const candidateParents = rawCandidateParents.filter((t) =>
-    t.name.toLowerCase().includes(parentSearchText.toLowerCase())
+    matchesTagQuery(t, parentSearchText)
   )
 
   const handleSelectCandidate = (parentId: string) => {

@@ -4,7 +4,7 @@
 
 export const DEFAULT_STORAGE_ROOT_ID = 'root_local_managed'
 
-export type EntityType = 'folder' | 'document' | 'block' | 'asset'
+export type EntityType = 'folder' | 'document' | 'block' | 'asset' | 'tag' | 'preset'
 
 export type StorageRootType = 'local_managed' | 'local' | 'removable' | 'nas'
 
@@ -70,6 +70,7 @@ export interface BlockAsset {
 }
 
 export type DocumentSortMode = 'manual' | 'date_asc' | 'date_desc'
+export type DocumentKind = 'note' | 'inbox' | 'canvas'
 
 export interface SyncGroupReference {
   blockId: string
@@ -81,6 +82,7 @@ export interface Document {
   id: string
   title: string
   folder_id?: string | null
+  kind?: DocumentKind
   sort_order?: string
   sort_mode?: DocumentSortMode
   manual_order_json?: string | null
@@ -100,6 +102,8 @@ export interface Block {
   content_json: string
   content_text: string
   sort_order: string
+  effective_at?: number
+  effective_at_has_time?: number
   created_at: number
   updated_at: number
   deleted_at?: number | null
@@ -197,9 +201,25 @@ export interface Tag {
   updated_at: number
   deleted_at?: number | null
   aliases?: string[]
+  description?: string
+  avatar_asset_id?: string | null
+  banner_asset_id?: string | null
+  badge_style_json?: string | null
+  instance_ui_json?: string | null
 }
 
-export type PropertyType = 'text' | 'number' | 'range' | 'select' | 'multi_select' | 'tag_ref'
+export type PropertyType =
+  | 'text'
+  | 'number'
+  | 'range'
+  | 'select'
+  | 'multi_select'
+  | 'tag_ref'
+  | 'date'
+  | 'date_range'
+  | 'checkbox'
+
+export type TagPropertyVisibility = 'always' | 'popover_only' | 'hidden'
 
 export interface PropertySelectOption {
   id: string
@@ -264,6 +284,8 @@ export interface TagProperty {
   name: string
   type: PropertyType
   options_json?: string
+  inheritable?: number
+  visibility?: TagPropertyVisibility
 }
 
 export interface EntityTagInstance {
@@ -272,6 +294,7 @@ export interface EntityTagInstance {
   instance_id: string
   tag_id: string
   preset_id?: string | null
+  is_primary?: number
   created_at?: number
 }
 
@@ -319,10 +342,34 @@ export interface TagPreset {
   name: string
   icon?: string
   color?: string
+  aliases?: string[]
+  description?: string
+  avatar_asset_id?: string | null
+  banner_asset_id?: string | null
+  badge_style_json?: string | null
   preset_values: Record<string, any>
   created_at: number
   updated_at: number
   deleted_at?: number | null
+}
+
+export type DailyActivityEntityType = 'document' | 'block' | 'asset' | 'tag'
+export type DailyActivityAction = 'created' | 'edited'
+
+export interface DailyActivityRecord {
+  day_key: string
+  entity_type: DailyActivityEntityType
+  entity_id: string
+  action: DailyActivityAction
+  last_at: number
+}
+
+export interface TagUsageStats {
+  id: string
+  name: string
+  tag_created_at: number
+  usage_count: number
+  last_tagged_at: number | null
 }
 
 export interface TagPresetValue {
@@ -387,7 +434,7 @@ export function isProperty(obj: any): obj is Property {
   return typeof obj === 'object' && obj !== null &&
     typeof obj.id === 'string' &&
     typeof obj.name === 'string' &&
-    ['text', 'number', 'range', 'select', 'multi_select', 'tag_ref'].includes(obj.type)
+    ['text', 'number', 'range', 'select', 'multi_select', 'tag_ref', 'date', 'date_range', 'checkbox'].includes(obj.type)
 }
 
 export function isTagProperty(obj: any): obj is TagProperty {
@@ -395,7 +442,7 @@ export function isTagProperty(obj: any): obj is TagProperty {
     typeof obj.id === 'string' &&
     typeof obj.tag_id === 'string' &&
     typeof obj.name === 'string' &&
-    ['text', 'number', 'range', 'select', 'multi_select', 'tag_ref'].includes(obj.type)
+    ['text', 'number', 'range', 'select', 'multi_select', 'tag_ref', 'date', 'date_range', 'checkbox'].includes(obj.type)
 }
 
 export function isBlockTagValue(obj: any): obj is BlockTagValue {

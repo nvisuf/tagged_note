@@ -12,6 +12,8 @@ import {
 } from 'lucide-react'
 import { Badge, Button, Card, Input, Label, Select } from '@/components/ui'
 import { DynamicPropertyFilterInput } from '../components/query/DynamicPropertyFilterInput'
+import { TagAutocompleteModal } from '../components/tags/TagAutocompleteModal'
+import { useAppStore } from '../store/useAppStore'
 import type { EntityType, Tag, TagProperty, TagPreset } from '../types/domain'
 import type { EntityQueryResult, QueryRepository } from '../db/repositories/query-repo'
 import type { TagRepository } from '../db/repositories/tag-repo'
@@ -42,6 +44,7 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
   const [keyword, setKeyword] = useState('')
   const [results, setResults] = useState<EntityQueryResult[]>([])
   const [resultTagsMap, setResultTagsMap] = useState<Record<string, string[]>>({})
+  const tagDataVersion = useAppStore((s) => s.tagDataVersion)
 
   // Property filter states
   const [tags, setTags] = useState<Tag[]>([])
@@ -49,9 +52,8 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
   const [allProperties, setAllProperties] = useState<TagProperty[]>([])
   const [selectedTagId, setSelectedTagId] = useState<string>('')
   const [selectedPreset, setSelectedPreset] = useState<TagPreset | null>(null)
-  const [targetSearchQuery, setTargetSearchQuery] = useState<string>('')
-  const [isTargetDropdownOpen, setIsTargetDropdownOpen] = useState(false)
-  const targetDropdownRef = useRef<HTMLDivElement>(null)
+  const [targetPickerAnchor, setTargetPickerAnchor] = useState<{ x: number; y: number } | null>(null)
+  const targetTriggerRef = useRef<HTMLButtonElement>(null)
 
   const [properties, setProperties] = useState<TagProperty[]>([])
   const [selectedPropId, setSelectedPropId] = useState<string>('')
@@ -98,7 +100,7 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
 
   useEffect(() => {
     void loadTagsAndPresets()
-  }, [tagRepo])
+  }, [tagRepo, tagDataVersion])
 
   useEffect(() => {
     if (results.length === 0) {
@@ -121,20 +123,6 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
       cancelled = true
     }
   }, [results, tagRepo])
-
-  useEffect(() => {
-    function handleClickOutside(e: MouseEvent) {
-      if (targetDropdownRef.current && !targetDropdownRef.current.contains(e.target as Node)) {
-        setIsTargetDropdownOpen(false)
-      }
-    }
-    if (isTargetDropdownOpen) {
-      document.addEventListener('mousedown', handleClickOutside)
-    }
-    return () => {
-      document.removeEventListener('mousedown', handleClickOutside)
-    }
-  }, [isTargetDropdownOpen])
 
   useEffect(() => {
     let cancelled = false
@@ -181,51 +169,32 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
     if (!tag) {
       setSelectedTagId('')
       setSelectedPreset(null)
-      setTargetSearchQuery('')
     } else {
       setSelectedTagId(tag.id)
       setSelectedPreset(null)
-      setTargetSearchQuery(tag.name)
     }
-    setIsTargetDropdownOpen(false)
+    setTargetPickerAnchor(null)
   }
 
   const handleSelectPreset = (preset: TagPreset) => {
     setSelectedPreset(preset)
     setSelectedTagId(preset.tag_id)
-    setTargetSearchQuery(preset.name)
-    setIsTargetDropdownOpen(false)
+    setTargetPickerAnchor(null)
   }
 
   const handleClearTarget = () => {
     setSelectedTagId('')
     setSelectedPreset(null)
-    setTargetSearchQuery('')
-    setIsTargetDropdownOpen(false)
+    setTargetPickerAnchor(null)
   }
 
-  const queryLower = targetSearchQuery.trim().toLowerCase()
-  const filteredTags = queryLower
-    ? tags.filter(
-        (t) =>
-          t.name.toLowerCase().includes(queryLower) ||
-          t.id.toLowerCase().includes(queryLower)
-      )
-    : tags
-
-  const filteredPresets = queryLower
-    ? presets.filter((p) => {
-        const hostTagName = getTagName(p.tag_id).toLowerCase()
-        const nameMatch = p.name.toLowerCase().includes(queryLower)
-        const tagMatch = hostTagName.includes(queryLower)
-        const valueMatch = Object.entries(p.preset_values || {}).some(
-          ([k, v]) =>
-            k.toLowerCase().includes(queryLower) ||
-            String(v).toLowerCase().includes(queryLower)
-        )
-        return nameMatch || tagMatch || valueMatch
-      })
-    : presets
+  const openTargetPicker = () => {
+    const rect = targetTriggerRef.current?.getBoundingClientRect()
+    setTargetPickerAnchor({
+      x: rect ? rect.left : 16,
+      y: rect ? rect.bottom + 6 : 64,
+    })
+  }
 
   const handleFtsSearch = async () => {
     if (!keyword.trim()) {
@@ -415,26 +384,28 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
 
             <div className="grid grid-cols-1 md:grid-cols-4 gap-2.5">
               {/* Target Tag / Preset Search Box */}
-              <div className="relative" ref={targetDropdownRef}>
+              <div className="relative">
                 <Label variant="muted" className="mb-1">
                   目标标签 / 快捷标签 (Preset)
                 </Label>
 
                 <div className="relative flex items-center">
-                  <Input
-                    type="text"
-                    variant="muted"
-                    inputSize="sm"
-                    value={targetSearchQuery}
-                    onChange={(e) => {
-                      setTargetSearchQuery(e.target.value)
-                      setIsTargetDropdownOpen(true)
-                    }}
-                    onFocus={() => setIsTargetDropdownOpen(true)}
-                    placeholder="搜索标签或快捷标签 (Preset)..."
-                    className="pl-7 pr-7"
+                  <button
+                    ref={targetTriggerRef}
+                    type="button"
+                    onClick={openTargetPicker}
+                    onFocus={openTargetPicker}
+                    className="w-full h-8 pl-7 pr-7 rounded-md border border-input bg-muted/40 hover:border-primary text-left text-xs flex items-center cursor-pointer transition-colors"
                     data-testid="target-tag-search-input"
-                  />
+                  >
+                    <span className={`truncate ${selectedPreset || selectedTagId ? 'text-foreground font-medium' : 'text-muted-foreground'}`}>
+                      {selectedPreset
+                        ? selectedPreset.name
+                        : selectedTagId
+                        ? getTagName(selectedTagId)
+                        : '搜索标签或快捷标签 (Preset)...'}
+                    </span>
+                  </button>
                   <div className="absolute left-2 top-2 text-muted-foreground pointer-events-none">
                     {selectedPreset ? (
                       <Bookmark className="w-3.5 h-3.5 text-purple-500" />
@@ -445,11 +416,14 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
                     )}
                   </div>
 
-                  {(selectedTagId || selectedPreset || targetSearchQuery) && (
+                  {(selectedTagId || selectedPreset) && (
                     <button
                       type="button"
-                      onClick={handleClearTarget}
-                      className="absolute right-2 top-2 text-muted-foreground hover:text-foreground"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        handleClearTarget()
+                      }}
+                      className="absolute right-2 top-2 text-muted-foreground hover:text-foreground cursor-pointer"
                       title="清空选择"
                       data-testid="clear-target-btn"
                     >
@@ -486,111 +460,25 @@ export const QuerySearchView: React.FC<QuerySearchViewProps> = ({
                   </div>
                 ) : null}
 
-                {isTargetDropdownOpen && (
-                  <div
-                    className="absolute left-0 right-0 top-full mt-1 z-50 bg-popover text-popover-foreground border border-border rounded-lg shadow-xl max-h-64 overflow-y-auto p-1 text-xs space-y-1 animate-in fade-in zoom-in-95 duration-100"
-                    data-testid="target-autocomplete-dropdown"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => handleSelectTag(null)}
-                      className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded text-left transition-colors ${
-                        !selectedTagId && !selectedPreset ? 'bg-primary/10 text-primary font-medium' : 'hover:bg-accent'
-                      }`}
-                      data-testid="target-option-all"
-                    >
-                      <span className="flex items-center gap-2">
-                        <span>🌐</span>
-                        <span>全部标签 (跨标签查询)</span>
-                      </span>
-                    </button>
-
-                    {filteredTags.length > 0 && (
-                      <div>
-                        <div className="px-2 py-1 text-[10px] font-semibold text-muted-foreground uppercase tracking-wider flex items-center gap-1">
-                          <TagIcon className="w-3 h-3 text-blue-500" />
-                          <span>标签 ({filteredTags.length})</span>
-                        </div>
-                        {filteredTags.map((t) => (
-                          <button
-                            key={t.id}
-                            type="button"
-                            onClick={() => handleSelectTag(t)}
-                            className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded text-left transition-colors ${
-                              selectedTagId === t.id && !selectedPreset
-                                ? 'bg-primary/10 text-primary font-semibold'
-                                : 'hover:bg-accent'
-                            }`}
-                            data-testid={`target-tag-option-${t.id}`}
-                          >
-                            <span className="flex items-center gap-2 min-w-0">
-                              <span className="shrink-0">{t.icon || '🏷️'}</span>
-                              <span className="truncate">{t.name}</span>
-                            </span>
-                            <span className="text-[10px] px-1.5 py-0.2 rounded bg-muted text-muted-foreground shrink-0">
-                              标签
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-
-                    {filteredPresets.length > 0 && (
-                      <div>
-                        <div className="px-2 py-1 text-[10px] font-semibold text-muted-foreground uppercase tracking-wider flex items-center gap-1">
-                          <Bookmark className="w-3 h-3 text-purple-500" />
-                          <span>快捷标签 Presets ({filteredPresets.length})</span>
-                        </div>
-                        {filteredPresets.map((p) => {
-                          const hostName = getTagName(p.tag_id)
-                          const valPreview =
-                            p.preset_values && Object.keys(p.preset_values).length > 0
-                              ? Object.entries(p.preset_values)
-                                  .map(([k, v]) => `${getPropName(k)}:${String(v)}`)
-                                  .join(', ')
-                              : null
-
-                          return (
-                            <button
-                              key={p.id}
-                              type="button"
-                              onClick={() => handleSelectPreset(p)}
-                              className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded text-left transition-colors ${
-                                selectedPreset?.id === p.id
-                                  ? 'bg-primary/10 text-primary font-semibold'
-                                  : 'hover:bg-accent'
-                              }`}
-                              data-testid={`target-preset-option-${p.id}`}
-                            >
-                              <div className="min-w-0 flex-1 mr-2">
-                                <div className="flex items-center gap-2">
-                                  <span className="shrink-0">{p.icon || '🔖'}</span>
-                                  <span className="font-medium text-foreground truncate">{p.name}</span>
-                                  <span className="text-[10px] text-muted-foreground truncate">
-                                    ➔ {hostName}
-                                  </span>
-                                </div>
-                                {valPreview && (
-                                  <div className="text-[10px] text-muted-foreground/80 pl-5 truncate font-mono">
-                                    [{valPreview}]
-                                  </div>
-                                )}
-                              </div>
-                              <span className="text-[10px] px-1.5 py-0.2 rounded bg-purple-500/10 text-purple-500 shrink-0">
-                                快捷标签
-                              </span>
-                            </button>
-                          )
-                        })}
-                      </div>
-                    )}
-
-                    {filteredTags.length === 0 && filteredPresets.length === 0 && (
-                      <div className="py-4 text-center text-xs text-muted-foreground">
-                        未找到匹配的标签或快捷标签
-                      </div>
-                    )}
-                  </div>
+                {targetPickerAnchor && (
+                  <TagAutocompleteModal
+                    existingTags={tags}
+                    presets={presets}
+                    currentTagIds={selectedTagId && !selectedPreset ? [selectedTagId] : []}
+                    anchorPosition={targetPickerAnchor}
+                    allowCreate={false}
+                    showAllOption
+                    isAllSelected={!selectedTagId && !selectedPreset}
+                    title="选择目标标签 / 快捷预设"
+                    placeholder="搜索标签、别名或快捷预设..."
+                    presetValueFormatter={(propId, val) =>
+                      `${getPropName(propId)}:${typeof val === 'object' ? JSON.stringify(val) : String(val)}`
+                    }
+                    onSelectAll={() => handleSelectTag(null)}
+                    onSelectTag={(t) => handleSelectTag(t)}
+                    onSelectPreset={(p) => handleSelectPreset(p)}
+                    onClose={() => setTargetPickerAnchor(null)}
+                  />
                 )}
               </div>
 

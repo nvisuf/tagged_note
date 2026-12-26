@@ -541,8 +541,10 @@ describe('TagManagerView Integration', () => {
 
     // Merge modal opens
     expect(screen.getByTestId('merge-tag-modal')).toBeDefined()
-    const targetSelect = screen.getByTestId('merge-target-select') as HTMLSelectElement
-    fireEvent.change(targetSelect, { target: { value: 'tag_vergil' } })
+    fireEvent.click(screen.getByTestId('merge-target-trigger'))
+    const searchInput = await screen.findByTestId('tag-autocomplete-search-input')
+    fireEvent.change(searchInput, { target: { value: '维吉尔' } })
+    fireEvent.click(await screen.findByTestId('select-tag-tag_vergil'))
 
     // Confirm merge
     const confirmBtn = screen.getByTestId('confirm-merge-tag-btn')
@@ -575,8 +577,10 @@ describe('TagManagerView Integration', () => {
 
     // Demote modal opens
     expect(screen.getByTestId('demote-tag-modal')).toBeDefined()
-    const parentSelect = screen.getByTestId('demote-parent-select') as HTMLSelectElement
-    fireEvent.change(parentSelect, { target: { value: 'tag_vergil' } })
+    fireEvent.click(screen.getByTestId('demote-parent-trigger'))
+    const searchInput = await screen.findByTestId('tag-autocomplete-search-input')
+    fireEvent.change(searchInput, { target: { value: '维吉尔' } })
+    fireEvent.click(await screen.findByTestId('select-tag-tag_vergil'))
 
     const nameInput = screen.getByTestId('demote-preset-name-input') as HTMLInputElement
     expect(nameInput.value).toBe('3V')
@@ -592,7 +596,7 @@ describe('TagManagerView Integration', () => {
     })
 
     const vergilPresets = tagRepo.getTagPresets('tag_vergil')
-    expect(vergilPresets.some((p) => p.name === '3V')).toBe(true)
+    expect(vergilPresets.some((p) => p.id === 'preset_3v' && p.name === '3V')).toBe(true)
   })
 
   it('allows promoting a preset to an independent tag (Scenario C: Preset -> Tag)', async () => {

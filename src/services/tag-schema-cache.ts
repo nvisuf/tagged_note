@@ -1,5 +1,5 @@
 import type { DatabaseAdapter } from '../db/adapter'
-import type { Property, Tag, TagProperty } from '../types/domain'
+import type { Property, Tag, TagProperty, TagPropertyVisibility } from '../types/domain'
 
 export interface EffectiveTagProperty extends TagProperty {
   inheritedFromTagId: string | null
@@ -34,6 +34,11 @@ interface TagRow {
   updated_at: number
   deleted_at: number | null
   aliases: string | null
+  description: string | null
+  avatar_asset_id: string | null
+  banner_asset_id: string | null
+  badge_style_json: string | null
+  instance_ui_json: string | null
 }
 
 interface ParentRelationRow {
@@ -45,6 +50,8 @@ interface TagPropertyLinkRow {
   tag_id: string
   property_id: string
   sort_order: number
+  inheritable: number
+  visibility: TagPropertyVisibility
 }
 
 /**
@@ -122,7 +129,8 @@ export class TagSchemaCache implements TagSchemaCacheReader {
 
   reload(): void {
     const tagRows = this.db.query<TagRow>(
-      `SELECT id, name, icon, color, created_at, updated_at, deleted_at, aliases
+      `SELECT id, name, icon, color, created_at, updated_at, deleted_at, aliases,
+              description, avatar_asset_id, banner_asset_id, badge_style_json, instance_ui_json
        FROM tags WHERE deleted_at IS NULL ORDER BY name ASC`
     )
     const relRows = this.db.query<ParentRelationRow>(
@@ -135,7 +143,7 @@ export class TagSchemaCache implements TagSchemaCacheReader {
        FROM properties WHERE deleted_at IS NULL`
     )
     const linkRows = this.db.query<TagPropertyLinkRow>(
-      `SELECT tag_id, property_id, sort_order
+      `SELECT tag_id, property_id, sort_order, inheritable, visibility
        FROM tag_properties
        ORDER BY sort_order ASC`
     )
@@ -159,6 +167,11 @@ export class TagSchemaCache implements TagSchemaCacheReader {
         updated_at: r.updated_at,
         deleted_at: r.deleted_at ?? null,
         aliases,
+        description: r.description ?? '',
+        avatar_asset_id: r.avatar_asset_id ?? null,
+        banner_asset_id: r.banner_asset_id ?? null,
+        badge_style_json: r.badge_style_json ?? null,
+        instance_ui_json: r.instance_ui_json ?? null,
       })
     }
 
@@ -217,12 +230,20 @@ export class TagSchemaCache implements TagSchemaCacheReader {
       propsById.set(p.id, p)
     }
 
-    const directPropsByTag = new Map<string, Array<{ prop: Property; sortOrder: number }>>()
+    const directPropsByTag = new Map<
+      string,
+      Array<{ prop: Property; sortOrder: number; inheritable: number; visibility: TagPropertyVisibility }>
+    >()
     for (const link of linkRows) {
       const prop = propsById.get(link.property_id)
       if (!prop || !nextTagsById.has(link.tag_id)) continue
       const list = directPropsByTag.get(link.tag_id) || []
-      list.push({ prop, sortOrder: link.sort_order ?? 0 })
+      list.push({
+        prop,
+        sortOrder: link.sort_order ?? 0,
+        inheritable: link.inheritable ?? 1,
+        visibility: link.visibility ?? 'always',
+      })
       directPropsByTag.set(link.tag_id, list)
     }
     for (const list of directPropsByTag.values()) {
@@ -235,7 +256,7 @@ export class TagSchemaCache implements TagSchemaCacheReader {
       const resolved: EffectiveTagProperty[] = []
 
       // 1. Own direct properties first
-      for (const { prop } of directPropsByTag.get(tagId) || []) {
+      for (const { prop, inheritable, visibility } of directPropsByTag.get(tagId) || []) {
         if (!seenPropIds.has(prop.id)) {
           seenPropIds.add(prop.id)
           resolved.push({
@@ -244,15 +265,18 @@ export class TagSchemaCache implements TagSchemaCacheReader {
             name: prop.name,
             type: prop.type,
             options_json: prop.options_json,
+            inheritable,
+            visibility,
             inheritedFromTagId: null,
           })
         }
       }
 
-      // 2. Ancestor properties in BFS nearest-to-farthest order (TagPresets are NOT inherited)
+      // 2. Ancestor properties in BFS nearest-to-farthest order (respecting inheritable !== 0; TagPresets are NOT inherited)
       for (const ancId of nextAncestors.get(tagId) || []) {
         const ancTag = nextTagsById.get(ancId)
-        for (const { prop } of directPropsByTag.get(ancId) || []) {
+        for (const { prop, inheritable, visibility } of directPropsByTag.get(ancId) || []) {
+          if (inheritable === 0) continue
           if (!seenPropIds.has(prop.id)) {
             seenPropIds.add(prop.id)
             resolved.push({
@@ -261,6 +285,8 @@ export class TagSchemaCache implements TagSchemaCacheReader {
               name: prop.name,
               type: prop.type,
               options_json: prop.options_json,
+              inheritable,
+              visibility,
               inheritedFromTagId: ancId,
               inheritedFromTagName: ancTag?.name,
             })

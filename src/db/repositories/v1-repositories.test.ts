@@ -381,4 +381,31 @@ describe('v1 Repositories (Folder, Asset, Polymorphic Tag, Backfill)', () => {
     ])
     expect(propRes.some((r) => r.entityId === bOverride.id)).toBe(false)
   })
+
+  it('matches assets and folder-inherited assets when searching by tag alias', () => {
+    const f = folderRepo.createFolder({ id: 'f_alias', name: '文件夹' })
+    const aDirect = assetRepo.createAsset({
+      id: 'a_direct',
+      relative_path: 'a_direct.png',
+      original_name: 'shot1.png',
+      ext: 'png',
+      mime_type: 'image/png',
+      asset_kind: 'image',
+    })
+    const aInherited = assetRepo.createAsset({
+      id: 'a_inherited',
+      folder_id: f.id,
+      relative_path: 'a_inherited.png',
+      original_name: 'shot2.png',
+      ext: 'png',
+      mime_type: 'image/png',
+      asset_kind: 'image',
+    })
+    const t = tagRepo.createTag({ id: 'tag_vergil', name: '维吉尔', aliases: ['V哥', 'BlueCoat'] })
+    tagRepo.setEntityTags('asset', aDirect.id, [t.id])
+    tagRepo.setEntityTags('folder', f.id, [t.id])
+
+    const matched = assetRepo.listAssets({ search: 'bluecoat' }).map((a) => a.id).sort()
+    expect(matched).toEqual([aDirect.id, aInherited.id].sort())
+  })
 })

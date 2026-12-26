@@ -5,6 +5,7 @@ import type { Tag, TagProperty, Property, TagRelation, TagPreset, PropertyType, 
 import type { TagRepository } from '../db/repositories/tag-repo'
 import type { MaybeAsyncRepo } from '../db/rpc-client'
 import type { EffectiveTagProperty, TagSchemaCacheReader } from '../services/tag-schema-cache'
+import { generateUniqueEntityUid } from '../utils/tag-uid'
 import {
   TagSidebarList,
   TagDetailHeader,
@@ -148,11 +149,16 @@ export const TagManagerView: React.FC<TagManagerViewProps> = ({
 
   // Handlers: Tag Creation & Deletion
   const handleCreateTag = async (name: string, icon: string) => {
-    const id = `tag_${Date.now().toString(36)}`
+    const [liveTags, trashedTags] = await Promise.all([
+      Promise.resolve(tagRepo.listTags()),
+      Promise.resolve(tagRepo.listTrashedTags()),
+    ])
+    const existingIds = new Set<string>([...liveTags, ...trashedTags].map((t) => t.id))
+    const id = generateUniqueEntityUid('tag_', name, existingIds)
     await tagRepo.createTag({
       id,
       name,
-      icon,
+      icon: icon || undefined,
     })
     await reloadTags()
     setSelectedTagId(id)

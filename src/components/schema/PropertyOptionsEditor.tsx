@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from 'react'
 import { Plus, Minus, GripVertical, Check, AlertCircle, Tag as TagIcon, Zap, ArrowUp, ArrowDown } from 'lucide-react'
 import { Badge, Button, Input, Label, Select } from '@/components/ui'
 import type { PropertyOptionsConfig, PropertySelectOption, Tag, TagPreset } from '../../types/domain'
+import { matchesPresetQuery, matchesTagQuery } from '../../utils/tag-search'
 
 interface PropertyOptionsEditorProps {
   config: PropertyOptionsConfig
@@ -94,16 +95,11 @@ export const PropertyOptionsEditor: React.FC<PropertyOptionsEditorProps> = ({
   // Filter tags & presets based on #query
   const hashIndex = newOptionInput.lastIndexOf('#')
   const tagQuery = hashIndex !== -1 ? newOptionInput.slice(hashIndex + 1).trim().toLowerCase() : ''
-  const matchingTags = tags.filter(
-    (t) =>
-      t.name.toLowerCase().includes(tagQuery) ||
-      t.id.toLowerCase().includes(tagQuery)
-  )
-  const matchingPresets = presets.filter(
-    (p) =>
-      p.name.toLowerCase().includes(tagQuery) ||
-      p.id.toLowerCase().includes(tagQuery)
-  )
+  const matchingTags = tags.filter((t) => matchesTagQuery(t, tagQuery))
+  const matchingPresets = presets.filter((p) => {
+    const hostTag = tags.find((t) => t.id === p.tag_id)
+    return matchesPresetQuery(p, tagQuery, hostTag)
+  })
 
   const handleAddTextOption = (text: string) => {
     const trimmed = text.trim()
@@ -112,10 +108,12 @@ export const PropertyOptionsEditor: React.FC<PropertyOptionsEditorProps> = ({
     // If starts with #, treat as tag/preset option and require matching
     if (trimmed.startsWith('#')) {
       const targetName = trimmed.slice(1).trim()
+      const targetLower = targetName.toLowerCase()
       const matchedPreset = presets.find(
         (p) =>
-          p.name.toLowerCase() === targetName.toLowerCase() ||
-          p.id.toLowerCase() === targetName.toLowerCase()
+          p.name.toLowerCase() === targetLower ||
+          p.id.toLowerCase() === targetLower ||
+          Boolean(p.aliases?.some((a) => a.toLowerCase() === targetLower))
       )
       if (matchedPreset) {
         handleAddPresetOption(matchedPreset)
@@ -124,8 +122,9 @@ export const PropertyOptionsEditor: React.FC<PropertyOptionsEditorProps> = ({
 
       const matchedTag = tags.find(
         (t) =>
-          t.name.toLowerCase() === targetName.toLowerCase() ||
-          t.id.toLowerCase() === targetName.toLowerCase()
+          t.name.toLowerCase() === targetLower ||
+          t.id.toLowerCase() === targetLower ||
+          Boolean(t.aliases?.some((a) => a.toLowerCase() === targetLower))
       )
       if (matchedTag) {
         handleAddTagOption(matchedTag)
@@ -417,19 +416,18 @@ export const PropertyOptionsEditor: React.FC<PropertyOptionsEditorProps> = ({
                     draggedIdx !== null
                       ? draggedIdx
                       : rawFrom !== undefined && rawFrom !== '' && !Number.isNaN(Number(rawFrom))
-                      ? Number(rawFrom)
-                      : -1
+                        ? Number(rawFrom)
+                        : -1
                   if (fromIdx >= 0) {
                     handleMoveOption(fromIdx, idx)
                   }
                   setDraggedIdx(null)
                   setDragOverIdx(null)
                 }}
-                className={`group relative flex items-center gap-1.5 p-1.5 bg-background border rounded-lg transition-all ${
-                  isDragOver
+                className={`group relative flex items-center gap-1.5 p-1.5 bg-background border rounded-lg transition-all ${isDragOver
                     ? 'border-primary ring-1 ring-primary/40 bg-primary/5'
                     : 'border-border hover:border-muted-foreground/30'
-                } ${isDragged ? 'opacity-50' : ''}`}
+                  } ${isDragged ? 'opacity-50' : ''}`}
                 data-testid={`option-item-${opt.id}`}
               >
                 {/* Drag handle icon (only this handle initiates dragging) */}
@@ -443,7 +441,7 @@ export const PropertyOptionsEditor: React.FC<PropertyOptionsEditorProps> = ({
                       e.dataTransfer.effectAllowed = 'move'
                       try {
                         e.dataTransfer.setData('text/plain', String(idx))
-                      } catch {}
+                      } catch { }
                       const rowEl = e.currentTarget.closest(`[data-testid="option-item-${opt.id}"]`)
                       if (rowEl && typeof e.dataTransfer.setDragImage === 'function') {
                         e.dataTransfer.setDragImage(rowEl, 12, 16)

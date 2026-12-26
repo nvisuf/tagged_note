@@ -1,4 +1,4 @@
--- SQLite DDL for Tagged Note Core (Schema v1)
+-- SQLite DDL for Tagged Note Core (Schema v5)
 
 -- 1. Storage Roots Table
 CREATE TABLE IF NOT EXISTS storage_roots (
@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS documents (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
     folder_id TEXT REFERENCES folders(id) ON DELETE SET NULL,
+    kind TEXT NOT NULL DEFAULT 'note', -- 'note' | 'inbox' | 'canvas'
     sort_order TEXT NOT NULL DEFAULT 'a0',
     sort_mode TEXT NOT NULL DEFAULT 'manual',
     manual_order_json TEXT,
@@ -50,6 +51,10 @@ CREATE TABLE IF NOT EXISTS documents (
 
 CREATE INDEX IF NOT EXISTS idx_docs_deleted ON documents(deleted_at);
 CREATE INDEX IF NOT EXISTS idx_docs_folder ON documents(folder_id, sort_order);
+CREATE INDEX IF NOT EXISTS idx_docs_kind_folder
+    ON documents(kind, folder_id, sort_order) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_docs_created
+    ON documents(created_at) WHERE deleted_at IS NULL;
 
 -- 3b. Sync Groups Table (Shared content source for Synced Boxes)
 CREATE TABLE IF NOT EXISTS sync_groups (
@@ -70,6 +75,8 @@ CREATE TABLE IF NOT EXISTS blocks (
     content_json TEXT NOT NULL,
     content_text TEXT NOT NULL,
     sort_order TEXT NOT NULL,
+    effective_at INTEGER NOT NULL DEFAULT 0,
+    effective_at_has_time INTEGER NOT NULL DEFAULT 1,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     deleted_at INTEGER,
@@ -80,6 +87,10 @@ CREATE INDEX IF NOT EXISTS idx_blocks_doc_order ON blocks(document_id, sort_orde
 CREATE INDEX IF NOT EXISTS idx_blocks_parent ON blocks(parent_block_id);
 CREATE INDEX IF NOT EXISTS idx_blocks_deleted ON blocks(document_id, deleted_at);
 CREATE INDEX IF NOT EXISTS idx_blocks_sync_group ON blocks(sync_group_id);
+CREATE INDEX IF NOT EXISTS idx_blocks_effective_at
+    ON blocks(effective_at) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_blocks_created
+    ON blocks(created_at) WHERE deleted_at IS NULL;
 
 -- 5. Assets Table
 CREATE TABLE IF NOT EXISTS assets (
@@ -117,6 +128,8 @@ CREATE INDEX IF NOT EXISTS idx_assets_quick_hash ON assets(quick_hash);
 CREATE INDEX IF NOT EXISTS idx_assets_sha256 ON assets(sha256);
 CREATE INDEX IF NOT EXISTS idx_assets_fs_id ON assets(root_id, fs_file_id);
 CREATE INDEX IF NOT EXISTS idx_assets_deleted ON assets(deleted_at);
+CREATE INDEX IF NOT EXISTS idx_assets_created
+    ON assets(created_at) WHERE deleted_at IS NULL;
 
 -- 6. Block Assets Reference Table
 CREATE TABLE IF NOT EXISTS block_assets (
@@ -140,19 +153,27 @@ CREATE TABLE IF NOT EXISTS tags (
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     deleted_at INTEGER,
-    aliases TEXT
+    aliases TEXT,
+    description TEXT NOT NULL DEFAULT '',
+    avatar_asset_id TEXT REFERENCES assets(id) ON DELETE SET NULL,
+    banner_asset_id TEXT REFERENCES assets(id) ON DELETE SET NULL,
+    badge_style_json TEXT,
+    instance_ui_json TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_tags_name ON tags(name);
 CREATE INDEX IF NOT EXISTS idx_tags_deleted ON tags(deleted_at);
+CREATE INDEX IF NOT EXISTS idx_tags_created
+    ON tags(created_at) WHERE deleted_at IS NULL;
 
 -- 8. Polymorphic Entity Tags (replaces legacy block_tags)
 CREATE TABLE IF NOT EXISTS entity_tags (
-    entity_type TEXT NOT NULL,        -- 'folder' | 'document' | 'block' | 'asset'
+    entity_type TEXT NOT NULL,        -- 'folder' | 'document' | 'block' | 'asset' | 'tag' | 'preset'
     entity_id TEXT NOT NULL,
     tag_id TEXT NOT NULL,
     instance_id TEXT NOT NULL DEFAULT '',
     preset_id TEXT,
+    is_primary INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     PRIMARY KEY (entity_type, entity_id, tag_id, instance_id),
     FOREIGN KEY(tag_id) REFERENCES tags(id) ON DELETE CASCADE
@@ -161,12 +182,20 @@ CREATE TABLE IF NOT EXISTS entity_tags (
 CREATE INDEX IF NOT EXISTS idx_et_type_tag ON entity_tags(entity_type, tag_id);
 CREATE INDEX IF NOT EXISTS idx_et_tag ON entity_tags(tag_id);
 CREATE INDEX IF NOT EXISTS idx_et_preset ON entity_tags(preset_id);
+CREATE INDEX IF NOT EXISTS idx_et_tag_tagged_at
+    ON entity_tags(tag_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_et_tagged_at
+    ON entity_tags(created_at);
+CREATE INDEX IF NOT EXISTS idx_et_entity
+    ON entity_tags(entity_type, entity_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_et_entity_primary
+    ON entity_tags(entity_type, entity_id) WHERE is_primary = 1;
 
 -- 9. Properties Table (Global Reusable Property Library)
 CREATE TABLE IF NOT EXISTS properties (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
-    type TEXT NOT NULL, -- 'text' | 'number' | 'range' | 'select' | 'multi_select' | 'tag_ref'
+    type TEXT NOT NULL, -- 'text' | 'number' | 'range' | 'select' | 'multi_select' | 'tag_ref' | 'date' | 'date_range' | 'checkbox'
     options_json TEXT,  -- dropdown options or validation constraints
     created_at INTEGER NOT NULL,
     deleted_at INTEGER
@@ -180,6 +209,8 @@ CREATE TABLE IF NOT EXISTS tag_properties (
     tag_id TEXT NOT NULL,
     property_id TEXT NOT NULL,
     sort_order INTEGER DEFAULT 0,
+    inheritable INTEGER NOT NULL DEFAULT 1,
+    visibility TEXT NOT NULL DEFAULT 'always', -- 'always' | 'popover_only' | 'hidden'
     PRIMARY KEY (tag_id, property_id),
     FOREIGN KEY(tag_id) REFERENCES tags(id) ON DELETE CASCADE,
     FOREIGN KEY(property_id) REFERENCES properties(id) ON DELETE CASCADE
@@ -234,6 +265,11 @@ CREATE TABLE IF NOT EXISTS tag_presets (
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     deleted_at INTEGER,
+    aliases TEXT,
+    description TEXT NOT NULL DEFAULT '',
+    avatar_asset_id TEXT REFERENCES assets(id) ON DELETE SET NULL,
+    banner_asset_id TEXT REFERENCES assets(id) ON DELETE SET NULL,
+    badge_style_json TEXT,
     FOREIGN KEY(tag_id) REFERENCES tags(id) ON DELETE CASCADE
 );
 
@@ -289,4 +325,45 @@ CREATE INDEX IF NOT EXISTS idx_doc_snapshots_doc_time
 CREATE TRIGGER IF NOT EXISTS trg_assets_delete_tags AFTER DELETE ON assets BEGIN
     DELETE FROM entity_tags WHERE entity_type = 'asset' AND entity_id = OLD.id;
     DELETE FROM entity_tag_values WHERE entity_type = 'asset' AND entity_id = OLD.id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_tags_delete_self_entity_tags AFTER DELETE ON tags BEGIN
+    DELETE FROM entity_tags WHERE entity_type = 'tag' AND entity_id = OLD.id;
+    DELETE FROM entity_tag_values WHERE entity_type = 'tag' AND entity_id = OLD.id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_presets_delete_self_entity_tags AFTER DELETE ON tag_presets BEGIN
+    DELETE FROM entity_tags WHERE entity_type = 'preset' AND entity_id = OLD.id;
+    DELETE FROM entity_tag_values WHERE entity_type = 'preset' AND entity_id = OLD.id;
+END;
+
+-- 16. Daily Activity Table (Schema v5)
+CREATE TABLE IF NOT EXISTS daily_activity (
+    day_key TEXT NOT NULL,            -- local date 'YYYY-MM-DD'
+    entity_type TEXT NOT NULL,        -- 'document' | 'block' | 'asset' | 'tag'
+    entity_id TEXT NOT NULL,
+    action TEXT NOT NULL,             -- 'created' | 'edited'
+    last_at INTEGER NOT NULL,         -- last timestamp (ms) for that day/action
+    PRIMARY KEY (day_key, entity_type, entity_id, action)
+);
+
+CREATE INDEX IF NOT EXISTS idx_daily_activity_day_action
+    ON daily_activity(day_key, action, entity_type);
+CREATE INDEX IF NOT EXISTS idx_daily_activity_entity
+    ON daily_activity(entity_type, entity_id);
+
+CREATE TRIGGER IF NOT EXISTS trg_documents_delete_activity AFTER DELETE ON documents BEGIN
+    DELETE FROM daily_activity WHERE entity_type = 'document' AND entity_id = OLD.id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_blocks_delete_activity AFTER DELETE ON blocks BEGIN
+    DELETE FROM daily_activity WHERE entity_type = 'block' AND entity_id = OLD.id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_assets_delete_activity AFTER DELETE ON assets BEGIN
+    DELETE FROM daily_activity WHERE entity_type = 'asset' AND entity_id = OLD.id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_tags_delete_activity AFTER DELETE ON tags BEGIN
+    DELETE FROM daily_activity WHERE entity_type = 'tag' AND entity_id = OLD.id;
 END;

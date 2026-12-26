@@ -1087,6 +1087,105 @@ describe('SQLite Repositories Integration', () => {
       const parentTags = tagRepo.getParentTags(newTag.id)
       expect(parentTags.some((t) => t.id === 'tag_v_parent')).toBe(true)
     })
+
+    it('preserves avatar, banner, crop, appearance, metadata, TypeTags, and ID prefix across demoteTagToPreset and promotePresetToTag', () => {
+      db.execute(
+        `INSERT INTO storage_roots (id, name, root_type, volume_marker, last_mount_path, last_seen_at)
+         VALUES ('root_local_t', 'Local', 'local_managed', 'local', 'C:/mock', ?)`,
+        [Date.now()]
+      )
+      db.execute(
+        `INSERT INTO assets (id, root_id, relative_path, original_name, ext, mime_type, asset_kind, created_at, updated_at)
+         VALUES ('av_d', 'root_local_t', 'av_d.png', 'av_d.png', 'png', 'image/png', 'image', ?, ?),
+                ('bn_d', 'root_local_t', 'bn_d.png', 'bn_d.png', 'png', 'image/png', 'image', ?, ?)`,
+        [Date.now(), Date.now(), Date.now(), Date.now()]
+      )
+
+      const typeTag = tagRepo.createTag({ id: 'tag_char_type', name: '人物类型' })
+      const propCv = tagRepo.createProperty({ id: 'prop_cv_rt', name: '声优', type: 'text' })
+      tagRepo.attachPropertyToTag(typeTag.id, propCv.id)
+
+      tagRepo.createTag({ id: 'tag_host_rt', name: '母标签' })
+      tagRepo.createTag({
+        id: 'tag_vergil_3v',
+        name: '3V',
+        icon: '⚔️',
+        color: '#3b82f6',
+        aliases: ['三代维'],
+        description: '三代形象',
+        avatar_asset_id: 'av_d',
+        banner_asset_id: 'bn_d',
+        badge_style_json: JSON.stringify({ color: '#1d4ed8' }),
+        instance_ui_json: JSON.stringify({
+          shape: 'poster',
+          size: 'lg',
+          avatarCrop: { x: 25, y: 35, zoom: 1.8 },
+          bannerCrop: { x: 60, y: 40, zoom: 1.4 },
+        }),
+      })
+      tagRepo.setEntityTagInstances('tag', 'tag_vergil_3v', [
+        { entity_type: 'tag', entity_id: 'tag_vergil_3v', tag_id: typeTag.id, instance_id: '', is_primary: 1 },
+      ])
+      tagRepo.setEntityTagValue({
+        entity_type: 'tag',
+        entity_id: 'tag_vergil_3v',
+        tag_id: typeTag.id,
+        instance_id: '',
+        property_id: propCv.id,
+        val_json: JSON.stringify('平田广明'),
+      })
+
+      // Demote -> preset_vergil_3v preserves everything
+      const demoted = tagRepo.demoteTagToPreset('tag_vergil_3v', 'tag_host_rt')
+      expect(demoted.id).toBe('preset_vergil_3v')
+      expect(demoted.icon).toBe('⚔️')
+      expect(demoted.color).toBe('#3b82f6')
+      expect(demoted.aliases).toEqual(['三代维'])
+      expect(demoted.description).toBe('三代形象')
+      expect(demoted.avatar_asset_id).toBe('av_d')
+      expect(demoted.banner_asset_id).toBe('bn_d')
+      expect(JSON.parse(demoted.badge_style_json!)).toEqual({
+        color: '#1d4ed8',
+        shape: 'poster',
+        size: 'lg',
+        avatarCrop: { x: 25, y: 35, zoom: 1.8 },
+        bannerCrop: { x: 60, y: 40, zoom: 1.4 },
+      })
+      expect(tagRepo.getEntityTagInstances('preset', demoted.id).map((i) => i.tag_id)).toEqual([typeTag.id])
+      expect(
+        JSON.parse(
+          tagRepo.getEntityTagValues('preset', demoted.id).find((v) => v.property_id === propCv.id)!.val_json
+        )
+      ).toBe('平田广明')
+
+      // Collision suffix check: create another tag_vergil_3v and demote -> preset_vergil_3v_2
+      tagRepo.createTag({ id: 'tag_vergil_3v', name: '3V 二号' })
+      const demoted2 = tagRepo.demoteTagToPreset('tag_vergil_3v', 'tag_host_rt')
+      expect(demoted2.id).toBe('preset_vergil_3v_2')
+
+      // Round-trip promote -> tag_vergil_3v restores avatar, banner, crops, shape, size, and TypeTag
+      const promoted = tagRepo.promotePresetToTag(demoted.id)
+      expect(promoted.id).toBe('tag_vergil_3v')
+      expect(promoted.icon).toBe('⚔️')
+      expect(promoted.color).toBe('#3b82f6')
+      expect(promoted.aliases).toEqual(['三代维'])
+      expect(promoted.description).toBe('三代形象')
+      expect(promoted.avatar_asset_id).toBe('av_d')
+      expect(promoted.banner_asset_id).toBe('bn_d')
+      expect(JSON.parse(promoted.badge_style_json!)).toEqual({ color: '#1d4ed8' })
+      expect(JSON.parse(promoted.instance_ui_json!)).toEqual({
+        shape: 'poster',
+        size: 'lg',
+        avatarCrop: { x: 25, y: 35, zoom: 1.8 },
+        bannerCrop: { x: 60, y: 40, zoom: 1.4 },
+      })
+      expect(tagRepo.getEntityTagInstances('tag', promoted.id).map((i) => i.tag_id)).toEqual([typeTag.id])
+      expect(
+        JSON.parse(
+          tagRepo.getEntityTagValues('tag', promoted.id).find((v) => v.property_id === propCv.id)!.val_json
+        )
+      ).toBe('平田广明')
+    })
   })
 
   it('supports multiple tag instances per block with isolated property values and preset matching', () => {
@@ -1310,5 +1409,190 @@ describe('SQLite Repositories Integration', () => {
     expect(tagRepo.getBlockTags('b_both_ab')).toContain(promotedTag.id)
     expect(tagRepo.getBlockTags('b_both_ab')).toContain('tag_b')
     expect(tagRepo.getBlockTags('b_only_b')).toEqual(['tag_b'])
+  })
+})
+
+describe('TagRepository transactional atomicity', () => {
+  let db: DatabaseAdapter
+  let docRepo: DocumentRepository
+  let blockRepo: BlockRepository
+  let tagRepo: TagRepository
+  let schemaChanges: number
+
+  beforeEach(async () => {
+    db = await createSqliteAdapter({ inMemory: true })
+    docRepo = new DocumentRepository(db)
+    blockRepo = new BlockRepository(db)
+    tagRepo = new TagRepository(db)
+    schemaChanges = 0
+    tagRepo.setOnSchemaChange(() => {
+      schemaChanges++
+    })
+
+    docRepo.createDocument({ id: 'doc_tx', title: '事务测试' })
+    blockRepo.createBlock({
+      id: 'b_tx',
+      document_id: 'doc_tx',
+      type: 'paragraph',
+      content_json: JSON.stringify({ type: 'doc', content: [{ type: 'text', text: '测试块' }] }),
+      content_text: '测试块',
+      sort_order: 'a0',
+    })
+  })
+
+  function withInjectedFailure(
+    matcher: (sql: string, params?: any[]) => boolean,
+    fn: () => void
+  ): void {
+    const origExecute = db.execute.bind(db)
+    db.execute = (sql: string, params?: any[]) => {
+      if (matcher(sql, params)) {
+        throw new Error('Injected SQL failure')
+      }
+      return origExecute(sql, params)
+    }
+    try {
+      fn()
+    } finally {
+      db.execute = origExecute
+    }
+  }
+
+  it('rolls back mergeTags completely and skips onSchemaChange on failure', () => {
+    tagRepo.createTag({ id: 'tag_src', name: '源标签', aliases: ['src-alias'] })
+    tagRepo.createTag({ id: 'tag_dst', name: '目标标签', aliases: ['dst-alias'] })
+    tagRepo.addTagProperty({ id: 'prop_src', tag_id: 'tag_src', name: '源属性', type: 'text' })
+    tagRepo.setBlockTags('b_tx', ['tag_src'])
+    tagRepo.setBlockTagValue({
+      block_id: 'b_tx',
+      tag_id: 'tag_src',
+      property_id: 'prop_src',
+      val_json: JSON.stringify('hello'),
+    })
+    schemaChanges = 0
+
+    withInjectedFailure(
+      (sql) => sql.includes('DELETE FROM tags WHERE id = ?'),
+      () => {
+        expect(() => tagRepo.mergeTags('tag_src', 'tag_dst')).toThrow('Injected SQL failure')
+      }
+    )
+
+    expect(schemaChanges).toBe(0)
+    expect(tagRepo.getTag('tag_src')?.name).toBe('源标签')
+    expect(tagRepo.getTag('tag_dst')?.aliases).toEqual(['dst-alias'])
+    expect(tagRepo.getTagProperties('tag_dst').map((p) => p.id)).toEqual([])
+    expect(tagRepo.getBlockTags('b_tx')).toEqual(['tag_src'])
+    expect(tagRepo.getBlockTagValues('b_tx', 'tag_src').length).toBe(1)
+  })
+
+  it('rolls back demoteTagToPreset completely and skips onSchemaChange on failure', () => {
+    tagRepo.createTag({ id: 'tag_src', name: '源标签' })
+    tagRepo.createTag({ id: 'tag_dst', name: '目标标签' })
+    tagRepo.addTagProperty({ id: 'prop_dst', tag_id: 'tag_dst', name: '形态', type: 'text' })
+    tagRepo.setBlockTags('b_tx', ['tag_src'])
+    schemaChanges = 0
+
+    withInjectedFailure(
+      (sql) => sql.includes('DELETE FROM tags WHERE id = ?'),
+      () => {
+        expect(() =>
+          tagRepo.demoteTagToPreset('tag_src', 'tag_dst', {
+            preset_name: '收编预设',
+            preset_values: { prop_dst: 'v1' },
+          })
+        ).toThrow('Injected SQL failure')
+      }
+    )
+
+    expect(schemaChanges).toBe(0)
+    expect(tagRepo.getTag('tag_src')?.name).toBe('源标签')
+    expect(tagRepo.getTagPresets('tag_dst')).toEqual([])
+    expect(tagRepo.getBlockTags('b_tx')).toEqual(['tag_src'])
+  })
+
+  it('rolls back promotePresetToTag completely and skips onSchemaChange on failure', () => {
+    tagRepo.createTag({ id: 'tag_parent', name: '母标签' })
+    tagRepo.addTagProperty({ id: 'prop_form', tag_id: 'tag_parent', name: '形态', type: 'text' })
+    const preset = tagRepo.createTagPreset({
+      id: 'preset_x',
+      tag_id: 'tag_parent',
+      name: '预设X',
+      preset_values: { prop_form: 'X' },
+    })
+    tagRepo.setBlockTagInstances('b_tx', [{ instance_id: '', tag_id: 'tag_parent', preset_id: preset.id }])
+    schemaChanges = 0
+
+    withInjectedFailure(
+      (sql) => sql.includes('UPDATE tags SET updated_at = ? WHERE id = ?'),
+      () => {
+        expect(() => tagRepo.promotePresetToTag(preset.id)).toThrow('Injected SQL failure')
+      }
+    )
+
+    expect(schemaChanges).toBe(0)
+    expect(tagRepo.listTags().map((t) => t.id)).toEqual(['tag_parent'])
+    expect(tagRepo.getPreset(preset.id)?.name).toBe('预设X')
+    expect(tagRepo.getBlockTagInstances('b_tx')).toEqual([
+      expect.objectContaining({ tag_id: 'tag_parent', preset_id: preset.id }),
+    ])
+  })
+
+  it('rolls back deleteTag completely and skips onSchemaChange on failure', () => {
+    tagRepo.createTag({ id: 'tag_del', name: '待删标签' })
+    tagRepo.addTagProperty({ id: 'prop_del', tag_id: 'tag_del', name: '独有属性', type: 'text' })
+    tagRepo.createTagPreset({ id: 'preset_del', tag_id: 'tag_del', name: '预设', preset_values: {} })
+    tagRepo.setBlockTags('b_tx', ['tag_del'])
+    tagRepo.setBlockTagValue({
+      block_id: 'b_tx',
+      tag_id: 'tag_del',
+      property_id: 'prop_del',
+      val_json: JSON.stringify('keep'),
+    })
+    schemaChanges = 0
+
+    withInjectedFailure(
+      (sql) => sql.includes('DELETE FROM tags WHERE id = ?'),
+      () => {
+        expect(() => tagRepo.deleteTag('tag_del')).toThrow('Injected SQL failure')
+      }
+    )
+
+    expect(schemaChanges).toBe(0)
+    expect(tagRepo.getTag('tag_del')?.name).toBe('待删标签')
+    expect(tagRepo.getTagProperties('tag_del').map((p) => p.id)).toEqual(['prop_del'])
+    expect(tagRepo.getTagPresets('tag_del').map((p) => p.id)).toEqual(['preset_del'])
+    expect(tagRepo.getBlockTags('b_tx')).toEqual(['tag_del'])
+    expect(tagRepo.getBlockTagValues('b_tx', 'tag_del').length).toBe(1)
+  })
+
+  it('triggers onSchemaChange exactly once for mergeTags, promotePresetToTag, and clearTrashTags', () => {
+    tagRepo.createTag({ id: 'tag_m1', name: 'M1' })
+    tagRepo.createTag({ id: 'tag_m2', name: 'M2' })
+    schemaChanges = 0
+    tagRepo.mergeTags('tag_m1', 'tag_m2')
+    expect(schemaChanges).toBe(1)
+    expect(tagRepo.getTag('tag_m1')).toBeNull()
+
+    tagRepo.addTagProperty({ id: 'prop_m', tag_id: 'tag_m2', name: '形态', type: 'text' })
+    const preset = tagRepo.createTagPreset({
+      id: 'preset_m',
+      tag_id: 'tag_m2',
+      name: 'PM',
+      preset_values: { prop_m: '1' },
+    })
+    schemaChanges = 0
+    const promoted = tagRepo.promotePresetToTag(preset.id)
+    expect(schemaChanges).toBe(1)
+    expect(tagRepo.getTag(promoted.id)?.name).toBe('PM')
+
+    tagRepo.createTag({ id: 'tag_t1', name: 'T1' })
+    tagRepo.createTag({ id: 'tag_t2', name: 'T2' })
+    tagRepo.trashTag('tag_t1')
+    tagRepo.trashTag('tag_t2')
+    schemaChanges = 0
+    tagRepo.clearTrashTags()
+    expect(schemaChanges).toBe(1)
+    expect(tagRepo.listTrashedTags()).toEqual([])
   })
 })

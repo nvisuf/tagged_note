@@ -120,7 +120,10 @@ export default function App() {
             }
             if (ev.type === 'db_mutated' && ev.scope === 'tag_schema') {
               const latestTags = await services.tagRepo.listTags()
-              if (isMounted) setTags(latestTags)
+              if (isMounted) {
+                setTags(latestTags)
+                useAppStore.getState().bumpTagDataVersion()
+              }
             }
           }
         })
@@ -383,8 +386,12 @@ export default function App() {
         onTagsChanged={async () => {
           if (!repos) return
           setTags(await repos.tagRepo.listTags())
+          useAppStore.getState().bumpTagDataVersion()
         }}
-        onEntityTagsChanged={() => setEntityTagVersion((v) => v + 1)}
+        onEntityTagsChanged={() => {
+          setEntityTagVersion((v) => v + 1)
+          useAppStore.getState().bumpTagDataVersion()
+        }}
         onDocumentRestored={async (docId) => {
           if (!repos) return
           const updatedDocs = await repos.docRepo.listDocuments()

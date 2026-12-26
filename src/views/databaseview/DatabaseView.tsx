@@ -76,6 +76,10 @@ export interface DatabaseViewProps {
   onDocumentsChanged?: () => void | Promise<void>
   onEntityTagsChanged?: () => void
   onNavigateToDocument?: (documentId: string) => void
+  pickerMode?: boolean
+  initialSelectedAssetId?: string | null
+  onSelectedAssetChange?: (asset: Asset | null) => void
+  onPickAsset?: (asset: Asset) => void
 }
 
 export const DatabaseView: React.FC<DatabaseViewProps> = ({
@@ -89,6 +93,10 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
   onDocumentsChanged,
   onEntityTagsChanged,
   onNavigateToDocument,
+  pickerMode = false,
+  initialSelectedAssetId = null,
+  onSelectedAssetChange,
+  onPickAsset,
 }) => {
   const {
     folders,
@@ -108,6 +116,7 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
     copiedAssetTags,
     editorImageUploadFolderId,
     focusedDatabaseAssetId,
+    tagDataVersion,
     selectDatabaseFolder: storeSelectDatabaseFolder,
     setDatabaseShowMissingOnly: storeSetDatabaseShowMissingOnly,
     setDatabaseIncludeSubfolders: storeSetDatabaseIncludeSubfolders,
@@ -131,7 +140,9 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
     ? paneTabState.showMissingOnly
     : storeDatabaseShowMissingOnly
   const databaseViewMode = paneTabState?.viewMode ?? storeDatabaseViewMode
-  const databaseEntityScope = paneTabState?.entityScope ?? storeDatabaseEntityScope
+  const databaseEntityScope: DatabaseEntityScope = pickerMode
+    ? 'assets'
+    : paneTabState?.entityScope ?? storeDatabaseEntityScope
   const databaseSortBy = paneTabState?.sortBy ?? storeDatabaseSortBy
   const databaseSortOrder = paneTabState?.sortOrder ?? storeDatabaseSortOrder
   const databaseZoomSize = paneTabState?.zoomSize ?? storeDatabaseZoomSize
@@ -213,7 +224,9 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
   const [liveDimensionsMap, setLiveDimensionsMap] = useState<LiveDimensionsMap>({})
 
   // Selection states
-  const [selectedAssetIds, setSelectedAssetIds] = useState<string[]>([])
+  const [selectedAssetIds, setSelectedAssetIds] = useState<string[]>(() =>
+    initialSelectedAssetId ? [initialSelectedAssetId] : []
+  )
   const [selectedDocumentIds, setSelectedDocumentIds] = useState<string[]>([])
   const [selectedFolderIds, setSelectedFolderIds] = useState<string[]>([])
   const [lastSelectedAssetId, setLastSelectedAssetId] = useState<string | null>(null)
@@ -252,7 +265,7 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
 
   useEffect(() => {
     void loadTagSchema()
-  }, [loadTagSchema])
+  }, [loadTagSchema, tagDataVersion])
 
   const refreshRoots = useCallback(async () => {
     if (!repos) return
@@ -289,7 +302,11 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
       tagIds: !filterUntaggedOnly && filterTagIds.length > 0 ? filterTagIds : undefined,
       tagMatchMode: filterTagMode,
       untaggedOnly: filterUntaggedOnly,
-      assetKinds: filterKinds.length > 0 ? filterKinds : undefined,
+      assetKinds: pickerMode
+        ? (['image'] as AssetKind[])
+        : filterKinds.length > 0
+        ? filterKinds
+        : undefined,
       unratedOnly: filterMinRating === 'unrated',
       minRating: typeof filterMinRating === 'number' ? filterMinRating : undefined,
       sortBy: databaseSortBy,
@@ -359,6 +376,7 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
     filterUntaggedOnly,
     filterKinds,
     filterMinRating,
+    pickerMode,
   ])
 
   useEffect(() => {
@@ -480,6 +498,11 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
     const byId = new Map(displayAssets.map((a) => [a.id, a]))
     return selectedAssetIds.map((id) => byId.get(id)).filter((a): a is Asset => Boolean(a))
   }, [displayAssets, selectedAssetIds])
+
+  useEffect(() => {
+    if (!pickerMode) return
+    onSelectedAssetChange?.(selectedAssets[0] ?? null)
+  }, [pickerMode, selectedAssets, onSelectedAssetChange])
 
   const selectedDocuments = useMemo(() => {
     if (selectedDocumentIds.length === 0) return []
@@ -647,6 +670,7 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
     onDocumentsChanged,
     onNavigateToDocument,
     lightboxAsset,
+    disableShortcuts: pickerMode,
   })
 
   useEffect(() => {
@@ -713,6 +737,12 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
   const handleAssetClick = (e: React.MouseEvent, asset: Asset) => {
     e.stopPropagation()
     setSelectedFolderIds([])
+    if (pickerMode) {
+      setSelectedDocumentIds([])
+      setSelectedAssetIds([asset.id])
+      setLastSelectedAssetId(asset.id)
+      return
+    }
     const { nextIds, nextAnchorId } = computeNextSelection(
       selectedAssetIds,
       displayAssets.map((a) => a.id),
@@ -883,6 +913,7 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
   return (
     <div className="flex flex-col h-full w-full overflow-hidden bg-background">
       <DatabaseToolbar
+        pickerMode={pickerMode}
         entityScope={databaseEntityScope}
         onChangeEntityScope={setDatabaseEntityScope}
         scopeTitle={scopeTitle}
@@ -990,6 +1021,10 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
                   }
                 }}
                 onRowDoubleClick={(row) => {
+                  if (pickerMode) {
+                    if (row.entityType === 'asset') onPickAsset?.(row.asset)
+                    return
+                  }
                   if (row.entityType === 'document') {
                     onNavigateToDocument?.(row.entityId)
                   } else if (
@@ -1000,6 +1035,7 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
                   }
                 }}
                 onRowContextMenu={(e, row) => {
+                  if (pickerMode) return
                   if (row.entityType === 'asset') {
                     actions.openAssetContextMenu(e, row.asset)
                   } else {
@@ -1038,11 +1074,23 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
               onVisibleAssetIdsChange={setVisibleAssetIds}
               onAssetClick={handleAssetClick}
               onAssetDragStart={handleAssetDragStart}
-              onAssetContextMenu={actions.openAssetContextMenu}
-              onOpenLightbox={setLightboxAsset}
+              onAssetContextMenu={(e, asset) => {
+                if (pickerMode) return
+                actions.openAssetContextMenu(e, asset)
+              }}
+              onOpenLightbox={(asset) => {
+                if (pickerMode) {
+                  onPickAsset?.(asset)
+                  return
+                }
+                setLightboxAsset(asset)
+              }}
               onImageLoaded={handleImageLoaded}
               onFolderClick={handleFolderClick}
-              onFolderContextMenu={actions.openFolderContextMenu}
+              onFolderContextMenu={(e, folder) => {
+                if (pickerMode) return
+                actions.openFolderContextMenu(e, folder)
+              }}
               onOpenSyncedFolder={(folder) => selectDatabaseFolder(folder.id, folder.root_id ?? null)}
               onOpenDocFolder={(folderId) => setSelectedDocFolderId(folderId)}
               onDropAssetsOnFolder={(assetIds, targetFolder) =>
@@ -1057,7 +1105,7 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
           )}
         </div>
 
-        {showDocumentInspector ? (
+        {pickerMode ? null : showDocumentInspector ? (
           <DocumentInspector
             selectedDocuments={selectedDocuments}
             repos={repos}
@@ -1121,31 +1169,33 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
         ) : null}
       </div>
 
-      <DatabaseDialogs
-        repos={repos}
-        mountDialogOpen={mountDialogOpen}
-        onMountDialogOpenChange={setMountDialogOpen}
-        roots={roots}
-        isBusy={actions.isBusy}
-        syncedFolders={syncedFolders}
-        docFolders={docFolders}
-        editorImageUploadFolderId={editorImageUploadFolderId}
-        onChangeEditorUploadFolderId={setEditorImageUploadFolderId}
-        runAction={actions.runAction}
-        setStatusMessage={actions.setStatusMessage}
-        movingAssets={actions.movingAssets}
-        moveTargetFolderId={actions.moveTargetFolderId}
-        onChangeMoveTargetFolderId={actions.setMoveTargetFolderId}
-        onCloseMoveAssets={() => actions.setMovingAssets([])}
-        onConfirmMoveAssets={() => void actions.handleConfirmMoveAssets()}
-        movingDocuments={actions.movingDocuments}
-        moveDocTargetFolderId={actions.moveDocTargetFolderId}
-        onChangeMoveDocTargetFolderId={actions.setMoveDocTargetFolderId}
-        onCloseMoveDocuments={() => actions.setMovingDocuments([])}
-        onConfirmMoveDocuments={() => void actions.handleConfirmMoveDocuments()}
-        lightboxAsset={lightboxAsset}
-        onCloseLightbox={() => setLightboxAsset(null)}
-      />
+      {!pickerMode && (
+        <DatabaseDialogs
+          repos={repos}
+          mountDialogOpen={mountDialogOpen}
+          onMountDialogOpenChange={setMountDialogOpen}
+          roots={roots}
+          isBusy={actions.isBusy}
+          syncedFolders={syncedFolders}
+          docFolders={docFolders}
+          editorImageUploadFolderId={editorImageUploadFolderId}
+          onChangeEditorUploadFolderId={setEditorImageUploadFolderId}
+          runAction={actions.runAction}
+          setStatusMessage={actions.setStatusMessage}
+          movingAssets={actions.movingAssets}
+          moveTargetFolderId={actions.moveTargetFolderId}
+          onChangeMoveTargetFolderId={actions.setMoveTargetFolderId}
+          onCloseMoveAssets={() => actions.setMovingAssets([])}
+          onConfirmMoveAssets={() => void actions.handleConfirmMoveAssets()}
+          movingDocuments={actions.movingDocuments}
+          moveDocTargetFolderId={actions.moveDocTargetFolderId}
+          onChangeMoveDocTargetFolderId={actions.setMoveDocTargetFolderId}
+          onCloseMoveDocuments={() => actions.setMovingDocuments([])}
+          onConfirmMoveDocuments={() => void actions.handleConfirmMoveDocuments()}
+          lightboxAsset={lightboxAsset}
+          onCloseLightbox={() => setLightboxAsset(null)}
+        />
+      )}
     </div>
   )
 }

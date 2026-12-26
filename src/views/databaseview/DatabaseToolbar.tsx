@@ -142,6 +142,7 @@ interface DatabaseToolbarProps {
   errorMessage: string | null
   statusMessage: string | null
   onDismissBanner: () => void
+  pickerMode?: boolean
 }
 
 export const DatabaseToolbar: React.FC<DatabaseToolbarProps> = ({
@@ -198,6 +199,7 @@ export const DatabaseToolbar: React.FC<DatabaseToolbarProps> = ({
   errorMessage,
   statusMessage,
   onDismissBanner,
+  pickerMode = false,
 }) => {
   const tagById = new Map(allTags.map((t) => [t.id, t]))
 
@@ -215,32 +217,34 @@ export const DatabaseToolbar: React.FC<DatabaseToolbarProps> = ({
       >
         {/* Left: Scope switcher + Active Scope + Count */}
         <div className="flex items-center gap-2 shrink-0">
-          <div
-            data-testid="database-scope-switcher"
-            className="inline-flex items-center rounded-md border border-border bg-background/70 p-0.5 shrink-0"
-          >
-            {(
-              [
-                { id: 'assets', label: '素材' },
-                { id: 'documents', label: '文档' },
-                { id: 'all', label: '全部' },
-              ] as const
-            ).map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                data-testid={`database-scope-${s.id}`}
-                onClick={() => onChangeEntityScope(s.id)}
-                className={`px-1.5 py-0.5 rounded-[3px] text-[11px] font-medium transition-colors ${
-                  entityScope === s.id
-                    ? 'bg-accent text-accent-foreground'
-                    : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                {s.label}
-              </button>
-            ))}
-          </div>
+          {!pickerMode && (
+            <div
+              data-testid="database-scope-switcher"
+              className="inline-flex items-center rounded-md border border-border bg-background/70 p-0.5 shrink-0"
+            >
+              {(
+                [
+                  { id: 'assets', label: '素材' },
+                  { id: 'documents', label: '文档' },
+                  { id: 'all', label: '全部' },
+                ] as const
+              ).map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  data-testid={`database-scope-${s.id}`}
+                  onClick={() => onChangeEntityScope(s.id)}
+                  className={`px-1.5 py-0.5 rounded-[3px] text-[11px] font-medium transition-colors ${
+                    entityScope === s.id
+                      ? 'bg-accent text-accent-foreground'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {s.label}
+                </button>
+              ))}
+            </div>
+          )}
 
           <span
             className="text-xs font-semibold text-foreground truncate max-w-[9rem]"
@@ -436,96 +440,98 @@ export const DatabaseToolbar: React.FC<DatabaseToolbarProps> = ({
         </div>
 
         {/* Right: Undo/Redo, Missing, Mount Roots, Scan, Inspector Toggle */}
-        <div className="flex items-center gap-1 shrink-0">
-          <Button
-            variant="ghost"
-            size="icon"
-            disabled={!canUndo || isBusy}
-            onClick={onUndo}
-            data-testid="database-undo-btn"
-            title={
-              undoLabel
-                ? `撤销：${undoLabel} (Ctrl+Z)`
-                : `撤销 (Ctrl+Z，最多记录 ${UNDO_HISTORY_LIMIT} 步)`
-            }
-            className="h-7 w-7 text-muted-foreground hover:text-foreground disabled:opacity-30"
-          >
-            <Undo2 className="w-3.5 h-3.5" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            disabled={!canRedo || isBusy}
-            onClick={onRedo}
-            data-testid="database-redo-btn"
-            title={redoLabel ? `重做：${redoLabel} (Ctrl+Y)` : '重做 (Ctrl+Y)'}
-            className="h-7 w-7 text-muted-foreground hover:text-foreground disabled:opacity-30"
-          >
-            <Redo2 className="w-3.5 h-3.5" />
-          </Button>
+        {!pickerMode && (
+          <div className="flex items-center gap-1 shrink-0">
+            <Button
+              variant="ghost"
+              size="icon"
+              disabled={!canUndo || isBusy}
+              onClick={onUndo}
+              data-testid="database-undo-btn"
+              title={
+                undoLabel
+                  ? `撤销：${undoLabel} (Ctrl+Z)`
+                  : `撤销 (Ctrl+Z，最多记录 ${UNDO_HISTORY_LIMIT} 步)`
+              }
+              className="h-7 w-7 text-muted-foreground hover:text-foreground disabled:opacity-30"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              disabled={!canRedo || isBusy}
+              onClick={onRedo}
+              data-testid="database-redo-btn"
+              title={redoLabel ? `重做：${redoLabel} (Ctrl+Y)` : '重做 (Ctrl+Y)'}
+              className="h-7 w-7 text-muted-foreground hover:text-foreground disabled:opacity-30"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+            </Button>
 
-          {entityScope === 'documents' && (
+            {entityScope === 'documents' && (
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={isBusy}
+                onClick={onCreateDocument}
+                data-testid="database-create-doc-btn"
+                title="在当前位置新建文档"
+                className="h-7 px-2 text-xs gap-1 text-blue-500 hover:text-blue-400"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span className="hidden xl:inline">新建文档</span>
+              </Button>
+            )}
+
+            {missingCount > 0 && (
+              <Button
+                variant={showMissingOnly ? 'destructive' : 'ghost'}
+                size="sm"
+                onClick={onToggleShowMissingOnly}
+                title="查看失联文件"
+                className="h-7 px-2 text-xs gap-1"
+              >
+                <AlertTriangle className="w-3.5 h-3.5" />
+                <span>{missingCount}</span>
+              </Button>
+            )}
+
             <Button
               variant="ghost"
               size="sm"
-              disabled={isBusy}
-              onClick={onCreateDocument}
-              data-testid="database-create-doc-btn"
-              title="在当前位置新建文档"
-              className="h-7 px-2 text-xs gap-1 text-blue-500 hover:text-blue-400"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span className="hidden xl:inline">新建文档</span>
-            </Button>
-          )}
-
-          {missingCount > 0 && (
-            <Button
-              variant={showMissingOnly ? 'destructive' : 'ghost'}
-              size="sm"
-              onClick={onToggleShowMissingOnly}
-              title="查看失联文件"
+              onClick={onOpenMountDialog}
+              title="挂载本地文件夹"
+              data-testid="database-mount-btn"
               className="h-7 px-2 text-xs gap-1"
             >
-              <AlertTriangle className="w-3.5 h-3.5" />
-              <span>{missingCount}</span>
+              <HardDrive className="w-3.5 h-3.5 text-cyan-500" />
+              <span className="hidden xl:inline">挂载目录</span>
             </Button>
-          )}
 
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={onOpenMountDialog}
-            title="挂载本地文件夹"
-            data-testid="database-mount-btn"
-            className="h-7 px-2 text-xs gap-1"
-          >
-            <HardDrive className="w-3.5 h-3.5 text-cyan-500" />
-            <span className="hidden xl:inline">挂载目录</span>
-          </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              disabled={isBusy}
+              onClick={onScanAllRoots}
+              title="全量同步扫描"
+              className="h-7 w-7 text-muted-foreground hover:text-foreground"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isBusy ? 'animate-spin' : ''}`} />
+            </Button>
 
-          <Button
-            variant="ghost"
-            size="icon"
-            disabled={isBusy}
-            onClick={onScanAllRoots}
-            title="全量同步扫描"
-            className="h-7 w-7 text-muted-foreground hover:text-foreground"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${isBusy ? 'animate-spin' : ''}`} />
-          </Button>
-
-          <Button
-            variant={inspectorOpen ? 'secondary' : 'ghost'}
-            size="icon"
-            onClick={onToggleInspector}
-            title={inspectorOpen ? '关闭右侧栏' : '打开右侧栏'}
-            data-testid="database-inspector-toggle-btn"
-            className="h-7 w-7"
-          >
-            <PanelRight className="w-3.5 h-3.5" />
-          </Button>
-        </div>
+            <Button
+              variant={inspectorOpen ? 'secondary' : 'ghost'}
+              size="icon"
+              onClick={onToggleInspector}
+              title={inspectorOpen ? '关闭右侧栏' : '打开右侧栏'}
+              data-testid="database-inspector-toggle-btn"
+              className="h-7 w-7"
+            >
+              <PanelRight className="w-3.5 h-3.5" />
+            </Button>
+          </div>
+        )}
       </div>
 
       {/* Row 2: Collapsible Eagle-style Filter Bar */}
@@ -685,38 +691,40 @@ export const DatabaseToolbar: React.FC<DatabaseToolbarProps> = ({
             </DropdownMenuContent>
           </DropdownMenu>
 
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                variant={filterKinds.length > 0 ? 'secondary' : 'ghost'}
-                size="sm"
-                className="h-6 px-2 text-[11px] gap-1 shrink-0"
-              >
-                <ArrowUpDown className="w-3 h-3" />
-                格式
-                {filterKinds.length > 0 && <span>({filterKinds.length})</span>}
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="w-36">
-              {ASSET_KIND_OPTIONS.map((opt) => {
-                const checked = filterKinds.includes(opt.value)
-                return (
-                  <DropdownMenuCheckboxItem
-                    key={opt.value}
-                    checked={checked}
-                    onCheckedChange={() =>
-                      setFilterKinds((prev) =>
-                        checked ? prev.filter((k) => k !== opt.value) : [...prev, opt.value]
-                      )
-                    }
-                    className="text-xs"
-                  >
-                    {opt.label}
-                  </DropdownMenuCheckboxItem>
-                )
-              })}
-            </DropdownMenuContent>
-          </DropdownMenu>
+          {!pickerMode && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant={filterKinds.length > 0 ? 'secondary' : 'ghost'}
+                  size="sm"
+                  className="h-6 px-2 text-[11px] gap-1 shrink-0"
+                >
+                  <ArrowUpDown className="w-3 h-3" />
+                  格式
+                  {filterKinds.length > 0 && <span>({filterKinds.length})</span>}
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="w-36">
+                {ASSET_KIND_OPTIONS.map((opt) => {
+                  const checked = filterKinds.includes(opt.value)
+                  return (
+                    <DropdownMenuCheckboxItem
+                      key={opt.value}
+                      checked={checked}
+                      onCheckedChange={() =>
+                        setFilterKinds((prev) =>
+                          checked ? prev.filter((k) => k !== opt.value) : [...prev, opt.value]
+                        )
+                      }
+                      className="text-xs"
+                    >
+                      {opt.label}
+                    </DropdownMenuCheckboxItem>
+                  )
+                })}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
 
           {activeFilterCount > 0 && (
             <Button

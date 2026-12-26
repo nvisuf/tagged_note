@@ -2,6 +2,7 @@ import React, { useState } from 'react'
 import { Tag as TagIcon, Plus, Trash2, X, Search } from 'lucide-react'
 import { Badge, Button, Card, Input } from '@/components/ui'
 import type { Tag, TagPreset } from '../../types/domain'
+import { matchesPresetQuery, matchesTagQuery, normalizeTagSearchQuery } from '../../utils/tag-search'
 
 export interface TagSidebarListProps {
   tags: Tag[]
@@ -27,22 +28,13 @@ export const TagSidebarList: React.FC<TagSidebarListProps> = ({
   const [newTagName, setNewTagName] = useState('')
   const [newTagIcon, setNewTagIcon] = useState('🏷️')
 
-  const q = searchQuery.toLowerCase().trim().replace(/^#/, '')
+  const q = normalizeTagSearchQuery(searchQuery)
 
   const filteredTags = tags.filter((t) => {
     if (!q) return true
-    if (t.name.toLowerCase().includes(q) || t.id.toLowerCase().includes(q)) {
-      return true
-    }
+    if (matchesTagQuery(t, q)) return true
     const tagPresets = allPresets.filter((p) => p.tag_id === t.id)
-    return tagPresets.some((p) => {
-      if (p.name.toLowerCase().includes(q) || p.id.toLowerCase().includes(q)) {
-        return true
-      }
-      return Object.values(p.preset_values).some((v) =>
-        String(v).toLowerCase().includes(q)
-      )
-    })
+    return tagPresets.some((p) => matchesPresetQuery(p, q, t))
   })
 
   const handleCreate = () => {
@@ -128,10 +120,7 @@ export const TagSidebarList: React.FC<TagSidebarListProps> = ({
             const matchingPresetsForTag = allPresets.filter((p) => {
               if (p.tag_id !== t.id) return false
               if (!q) return false
-              if (p.name.toLowerCase().includes(q) || p.id.toLowerCase().includes(q)) return true
-              return Object.values(p.preset_values).some((v) =>
-                String(v).toLowerCase().includes(q)
-              )
+              return matchesPresetQuery(p, q, null)
             })
 
             return (

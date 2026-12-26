@@ -339,16 +339,15 @@ describe('TagBadge and Property Popover', () => {
 
     fireEvent.click(screen.getByTestId('tag-badge-tag_vergil'))
 
-    // Tag ref input should exist
-    const input = screen.getByTestId('tag-ref-input-prop_rival')
-    expect(input).toBeDefined()
+    // Tag ref trigger opens unified TagAutocompleteModal
+    const trigger = screen.getByTestId('tag-ref-input-prop_rival')
+    expect(trigger).toBeDefined()
+    fireEvent.click(trigger)
 
-    // Focus and type #
-    fireEvent.focus(input)
-    fireEvent.change(input, { target: { value: '#但' } })
+    const searchInput = screen.getByTestId('tag-autocomplete-search-input')
+    fireEvent.change(searchInput, { target: { value: '#但' } })
 
-    // Tag option should be visible
-    const optionBtn = screen.getByTestId('tag-ref-option-tag_dante')
+    const optionBtn = screen.getByTestId('select-tag-tag_dante')
     expect(optionBtn).toBeDefined()
 
     fireEvent.click(optionBtn)
@@ -455,12 +454,14 @@ describe('TagBadge and Property Popover', () => {
 
     fireEvent.click(screen.getByTestId('tag-badge-tag_vergil'))
 
-    const input = screen.getByTestId('tag-ref-input-prop_rival_form')
-    fireEvent.focus(input)
-    fireEvent.change(input, { target: { value: '#剑圣' } })
+    const trigger = screen.getByTestId('tag-ref-input-prop_rival_form')
+    fireEvent.click(trigger)
 
-    // Preset option should be rendered
-    const presetOpt = screen.getByTestId('tag-ref-preset-option-preset_swordmaster')
+    const searchInput = screen.getByTestId('tag-autocomplete-search-input')
+    fireEvent.change(searchInput, { target: { value: '#剑圣' } })
+
+    // Preset option should be rendered in unified TagAutocompleteModal
+    const presetOpt = screen.getByTestId('select-preset-剑圣但丁')
     expect(presetOpt).toBeDefined()
     fireEvent.click(presetOpt)
 

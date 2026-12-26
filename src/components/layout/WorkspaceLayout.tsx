@@ -15,7 +15,7 @@ import { HomeView } from '../../views/HomeView'
 import { CalendarView } from '../../views/calendar_view/CalendarView'
 import { TiptapEditorView } from '../../views/tiptap-editor'
 import { DatabaseView } from '../../views/databaseview'
-import { TagManagerView } from '../../views/TagManagerView'
+import { TagLibraryView, TagDetailView, PresetDetailView } from '../../views/tag-system'
 import { QuerySearchView } from '../../views/QuerySearchView'
 import { TrashView } from '../../views/TrashView'
 import { PaneTabBar } from './PaneTabBar'
@@ -103,7 +103,13 @@ const PaneContent: React.FC<PaneContentProps> = ({
   }
 
   const handleTagClick = (tagId: string) => {
-    openTab({ view: 'tags', tagId }, { paneId })
+    openTab({ view: 'tag_detail', tagId }, { paneId })
+  }
+
+  const handleOpenAssetById = async (assetId: string) => {
+    if (!repos) return
+    const asset = await repos.assetRepo.getAsset(assetId)
+    if (asset) handleOpenAssetInDatabase(asset)
   }
 
   const doc = tab.documentId ? documents.find((d) => d.id === tab.documentId) : undefined
@@ -226,15 +232,55 @@ const PaneContent: React.FC<PaneContentProps> = ({
 
   if (tab.view === 'tags' && repos) {
     return (
-      <div data-testid="view-tags" className="max-w-[86rem] mx-auto py-8 px-6">
-        <TagManagerView
+      <div data-testid="view-tags" className="max-w-[86rem] mx-auto py-6 px-6">
+        <TagLibraryView
+          paneId={paneId}
           tagRepo={repos.tagRepo}
+          onTagsChanged={onTagsChanged}
+        />
+      </div>
+    )
+  }
+
+  if (tab.view === 'tag_detail' && repos) {
+    return (
+      <div data-testid="view-tag-detail" className="max-w-[86rem] mx-auto py-5 px-6">
+        <TagDetailView
+          key={tab.tagId ?? tab.id}
+          paneId={paneId}
+          tabId={tab.id}
+          tagId={tab.tagId}
+          repos={repos}
+          tagRepo={repos.tagRepo}
+          queryRepo={repos.queryRepo}
+          assetRepo={repos.assetRepo}
+          folderRepo={repos.folderRepo}
           tagSchemaCache={repos.tagSchemaCache}
-          initialTagId={tab.tagId}
-          onSelectedTagChange={(nextTagId) => {
-            updateTabState(paneId, tab.id, { tagId: nextTagId })
-          }}
-          onSelectTagForQuery={() => openTab({ view: 'search' }, { paneId })}
+          onTagsChanged={onTagsChanged}
+          onNavigateToDocument={handleNavigateToDocument}
+          onOpenAssetById={(aid) => void handleOpenAssetById(aid)}
+        />
+      </div>
+    )
+  }
+
+  if (tab.view === 'preset_detail' && repos) {
+    return (
+      <div data-testid="view-preset-detail" className="max-w-[86rem] mx-auto py-5 px-6">
+        <PresetDetailView
+          key={tab.presetId ?? tab.id}
+          paneId={paneId}
+          tabId={tab.id}
+          presetId={tab.presetId ?? null}
+          repos={repos}
+          tagRepo={repos.tagRepo}
+          queryRepo={repos.queryRepo}
+          assetRepo={repos.assetRepo}
+          folderRepo={repos.folderRepo}
+          tagSchemaCache={repos.tagSchemaCache}
+          onTagsChanged={onTagsChanged}
+          onNavigateToDocument={handleNavigateToDocument}
+          onOpenAssetById={(aid) => void handleOpenAssetById(aid)}
         />
       </div>
     )

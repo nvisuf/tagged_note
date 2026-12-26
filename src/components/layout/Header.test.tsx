@@ -22,7 +22,7 @@ describe('Header Title and View Rendering', () => {
   it('renders "标签管理与关系图谱" when activeView is tags', () => {
     useAppStore.setState({ activeView: 'tags' })
     render(<Header />)
-    expect(screen.getByText('标签管理与关系图谱')).toBeDefined()
+    expect(screen.getByText('标签库')).toBeDefined()
   })
 
   it('renders "全局检索与属性查询" when activeView is search', () => {

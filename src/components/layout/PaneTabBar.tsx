@@ -58,6 +58,7 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
   const pane = useAppStore((s) => s.panes[paneId])
   const documents = useAppStore((s) => s.documents)
   const folders = useAppStore((s) => s.folders)
+  const tags = useAppStore((s) => s.tags)
   const isSidebarCollapsed = useAppStore((s) => s.isSidebarCollapsed)
   const toggleSidebar = useAppStore((s) => s.toggleSidebar)
   const activateTab = useAppStore((s) => s.activateTab)
@@ -92,7 +93,28 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
       }
       return VIEW_META.database.title
     }
+    if (tab.view === 'tag_detail') {
+      const t = tab.tagId ? tags.find((x) => x.id === tab.tagId) : undefined
+      return t?.name || tab.tabLabel || '标签详情'
+    }
+    if (tab.view === 'preset_detail') {
+      return tab.tabLabel || '预设详情'
+    }
     return VIEW_META[tab.view]?.title ?? tab.view
+  }
+
+  const getTabIconDisplay = (tab: WorkspaceTab): string | null => {
+    if (tab.view === 'tag_detail') {
+      if (tab.tabIcon && tab.tabIcon.trim()) return tab.tabIcon.trim()
+      const t = tab.tagId ? tags.find((x) => x.id === tab.tagId) : undefined
+      return t?.icon?.trim() || null
+    }
+    if (tab.view === 'preset_detail') {
+      if (tab.tabIcon && tab.tabIcon.trim()) return tab.tabIcon.trim()
+      const parentTag = tab.tagId ? tags.find((x) => x.id === tab.tagId) : undefined
+      return parentTag?.icon?.trim() || null
+    }
+    return null
   }
 
   const parseTabDrag = (e: React.DragEvent): { sourcePaneId: string; tabId: string } | null => {
@@ -290,7 +312,20 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
               {isDropBefore && (
                 <span className="absolute -left-0.5 top-0.5 bottom-0.5 w-0.5 bg-primary rounded-full" />
               )}
-              <Icon className={`w-3.5 h-3.5 shrink-0 ${meta.iconClass}`} />
+              {(() => {
+                const customIcon = getTabIconDisplay(tab)
+                if (customIcon) {
+                  return (
+                    <span
+                      data-testid={`pane-tab-icon-${tab.id}`}
+                      className="text-[13px] leading-none shrink-0"
+                    >
+                      {customIcon}
+                    </span>
+                  )
+                }
+                return <Icon className={`w-3.5 h-3.5 shrink-0 ${meta.iconClass}`} />
+              })()}
               <span className="truncate">{tabTitle}</span>
               <button
                 type="button"

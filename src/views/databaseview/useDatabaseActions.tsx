@@ -49,6 +49,7 @@ interface UseDatabaseActionsParams {
   onDocumentsChanged?: () => void | Promise<void>
   onNavigateToDocument?: (documentId: string) => void
   lightboxAsset: Asset | null
+  disableShortcuts?: boolean
 }
 
 export function useDatabaseActions(params: UseDatabaseActionsParams) {
@@ -84,6 +85,7 @@ export function useDatabaseActions(params: UseDatabaseActionsParams) {
     onDocumentsChanged,
     onNavigateToDocument,
     lightboxAsset,
+    disableShortcuts = false,
   } = params
 
   const { openContextMenu } = useContextMenu()
@@ -586,10 +588,11 @@ export function useDatabaseActions(params: UseDatabaseActionsParams) {
   }
 
   useEffect(() => {
+    if (disableShortcuts) return
     const onKeyDown = (e: KeyboardEvent) => keyboardActionRef.current(e)
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [])
+  }, [disableShortcuts])
 
   const openDocumentContextMenu = (e: React.MouseEvent, doc: Document) => {
     const activeIds = selectedDocIdSet.has(doc.id) ? selectedDocumentIds : [doc.id]

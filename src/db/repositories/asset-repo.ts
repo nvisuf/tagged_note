@@ -370,8 +370,8 @@ export class AssetRepository {
         `SELECT DISTINCT et.entity_id
          FROM entity_tags et
          JOIN tags t ON t.id = et.tag_id
-         WHERE et.entity_type = 'folder' AND LOWER(t.name) LIKE ?`,
-        [q]
+         WHERE et.entity_type = 'folder' AND (LOWER(t.name) LIKE ? OR LOWER(COALESCE(t.aliases, '')) LIKE ?)`,
+        [q, q]
       )
       const inheritedFolderIds = this.expandFolderIdsWithDescendants(
         matchingTaggedFolders.map((r) => r.entity_id)
@@ -379,14 +379,14 @@ export class AssetRepository {
       if (inheritedFolderIds.length > 0) {
         const ph = inheritedFolderIds.map(() => '?').join(', ')
         conditions.push(
-          `(LOWER(original_name) LIKE ? OR LOWER(relative_path) LIKE ? OR LOWER(annotation) LIKE ? OR EXISTS (SELECT 1 FROM entity_tags et JOIN tags t ON t.id = et.tag_id WHERE et.entity_type = 'asset' AND et.entity_id = assets.id AND LOWER(t.name) LIKE ?) OR folder_id IN (${ph}))`
+          `(LOWER(original_name) LIKE ? OR LOWER(relative_path) LIKE ? OR LOWER(annotation) LIKE ? OR EXISTS (SELECT 1 FROM entity_tags et JOIN tags t ON t.id = et.tag_id WHERE et.entity_type = 'asset' AND et.entity_id = assets.id AND (LOWER(t.name) LIKE ? OR LOWER(COALESCE(t.aliases, '')) LIKE ?)) OR folder_id IN (${ph}))`
         )
-        args.push(q, q, q, q, ...inheritedFolderIds)
+        args.push(q, q, q, q, q, ...inheritedFolderIds)
       } else {
         conditions.push(
-          `(LOWER(original_name) LIKE ? OR LOWER(relative_path) LIKE ? OR LOWER(annotation) LIKE ? OR EXISTS (SELECT 1 FROM entity_tags et JOIN tags t ON t.id = et.tag_id WHERE et.entity_type = 'asset' AND et.entity_id = assets.id AND LOWER(t.name) LIKE ?))`
+          `(LOWER(original_name) LIKE ? OR LOWER(relative_path) LIKE ? OR LOWER(annotation) LIKE ? OR EXISTS (SELECT 1 FROM entity_tags et JOIN tags t ON t.id = et.tag_id WHERE et.entity_type = 'asset' AND et.entity_id = assets.id AND (LOWER(t.name) LIKE ? OR LOWER(COALESCE(t.aliases, '')) LIKE ?)))`
         )
-        args.push(q, q, q, q)
+        args.push(q, q, q, q, q)
       }
     }
 

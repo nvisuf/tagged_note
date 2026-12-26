@@ -1,6 +1,7 @@
-import React from 'react'
-import { Filter, Hash } from 'lucide-react'
+import React, { useState } from 'react'
+import { Filter, Hash, Search, X } from 'lucide-react'
 import { Button, Input, Label, Select } from '@/components/ui'
+import { TagAutocompleteModal } from '../tags/TagAutocompleteModal'
 import type { Tag, TagProperty } from '../../types/domain'
 import { parseOptionsConfig } from '../../types/domain'
 
@@ -39,6 +40,7 @@ export const DynamicPropertyFilterInput: React.FC<DynamicPropertyFilterInputProp
   onRefTagIdChange,
   onQuery,
 }) => {
+  const [tagRefAnchor, setTagRefAnchor] = useState<{ x: number; y: number } | null>(null)
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter') {
       onQuery()
@@ -271,27 +273,56 @@ export const DynamicPropertyFilterInput: React.FC<DynamicPropertyFilterInputProp
 
   // 4. Tag Reference (tag_ref)
   if (property.type === 'tag_ref') {
+    const selectedTag = tags.find((t) => t.id === selectedRefTagId)
     return (
       <div className="col-span-1 md:col-span-2 space-y-1" data-testid="dynamic-filter-tag-ref">
         <Label variant="muted" className="mb-1">
           关联目标标签 ({property.name})
         </Label>
         <div className="flex gap-2">
-          <Select
-            variant="muted"
-            selectSize="sm"
-            value={selectedRefTagId}
-            onChange={(e) => onRefTagIdChange(e.target.value)}
-            className="flex-1"
-            data-testid="tag-ref-select"
-          >
-            <option value="">-- 全部关联标签 (未指定) --</option>
-            {tags.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.icon || '🏷️'} {t.name}
-              </option>
-            ))}
-          </Select>
+          <div className="relative flex-1 min-w-0">
+            <button
+              type="button"
+              onClick={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect()
+                setTagRefAnchor({ x: rect.left, y: rect.bottom + 4 })
+              }}
+              data-testid="tag-ref-select"
+              className="w-full h-8 pl-7 pr-7 rounded-md border border-input bg-muted/40 hover:border-primary text-left text-xs flex items-center cursor-pointer transition-colors"
+            >
+              <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-2 top-2 pointer-events-none" />
+              <span className={`truncate ${selectedTag ? 'text-foreground font-medium' : 'text-muted-foreground'}`}>
+                {selectedTag
+                  ? `${selectedTag.icon || '🏷️'} ${selectedTag.name}`
+                  : '全部关联标签 (点击搜索)...'}
+              </span>
+            </button>
+            {selectedRefTagId && (
+              <button
+                type="button"
+                onClick={() => onRefTagIdChange('')}
+                className="absolute right-2 top-2 text-muted-foreground hover:text-foreground cursor-pointer"
+                title="清除关联标签"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {tagRefAnchor && (
+              <TagAutocompleteModal
+                existingTags={tags}
+                currentTagIds={selectedRefTagId ? [selectedRefTagId] : []}
+                anchorPosition={tagRefAnchor}
+                allowCreate={false}
+                showAllOption
+                allOptionLabel="全部关联标签 (未指定)"
+                isAllSelected={!selectedRefTagId}
+                title={`选择关联目标标签 (${property.name})`}
+                onSelectAll={() => onRefTagIdChange('')}
+                onSelectTag={(t) => onRefTagIdChange(t.id)}
+                onClose={() => setTagRefAnchor(null)}
+              />
+            )}
+          </div>
           <Button
             size="sm"
             onClick={onQuery}

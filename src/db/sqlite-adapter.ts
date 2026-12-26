@@ -19,10 +19,45 @@ export class SqliteAdapter implements DatabaseAdapter {
   private db: Database
   private onPersist?: (data: Uint8Array) => void
   private persistTimeout: any = null
+  private txDepth = 0
 
   constructor(db: Database, onPersist?: (data: Uint8Array) => void) {
     this.db = db
     this.onPersist = onPersist
+  }
+
+  transaction<T>(fn: () => T): T {
+    const isOutermost = this.txDepth === 0
+    this.txDepth++
+    if (isOutermost) {
+      this.db.run('BEGIN TRANSACTION;')
+    } else {
+      this.db.run(`SAVEPOINT sp_${this.txDepth};`)
+    }
+    try {
+      const result = fn()
+      if (isOutermost) {
+        this.db.run('COMMIT;')
+        this.schedulePersist()
+      } else {
+        this.db.run(`RELEASE SAVEPOINT sp_${this.txDepth};`)
+      }
+      return result
+    } catch (err) {
+      try {
+        if (isOutermost) {
+          this.db.run('ROLLBACK;')
+        } else {
+          this.db.run(`ROLLBACK TO SAVEPOINT sp_${this.txDepth};`)
+          this.db.run(`RELEASE SAVEPOINT sp_${this.txDepth};`)
+        }
+      } catch {
+        // Ignore rollback failure when transaction already aborted
+      }
+      throw err
+    } finally {
+      this.txDepth--
+    }
   }
 
   execute(sql: string, params: any[] = []): void {

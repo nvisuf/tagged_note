@@ -1643,8 +1643,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 onEntityTagsChanged?.()
               }}
               onNavigateToTag={(tagId) => {
-                useAppStore.getState().setSelectedTagId(tagId)
-                setActiveView('tags')
+                openTab({ view: 'tag_detail', tagId })
                 setTaggingTarget(null)
               }}
             />

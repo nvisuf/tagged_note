@@ -34,6 +34,9 @@ export interface WorkspaceTabTarget {
   databaseZoomSize?: number
   databaseIncludeSubfolders?: boolean
   tagId: string | null
+  presetId?: string | null
+  tabLabel?: string | null
+  tabIcon?: string | null
 }
 
 export interface WorkspaceTab extends WorkspaceTabTarget {
@@ -83,6 +86,8 @@ export const VALID_VIEWS = new Set<ActiveView>([
   'home',
   'calendar',
   'tags',
+  'tag_detail',
+  'preset_detail',
   'search',
   'database',
   'trash',
@@ -150,6 +155,9 @@ export function buildTabTarget(partial?: Partial<WorkspaceTabTarget>): Workspace
     databaseRootId: partial?.databaseRootId ?? null,
     databaseShowMissingOnly: Boolean(partial?.databaseShowMissingOnly),
     tagId: partial?.tagId ?? null,
+    presetId: partial?.presetId ?? null,
+    tabLabel: partial?.tabLabel ?? null,
+    tabIcon: partial?.tabIcon ?? null,
   }
   if (partial?.databaseViewMode !== undefined) {
     target.databaseViewMode = partial.databaseViewMode
@@ -180,6 +188,7 @@ export function tabToNavEntry(tab: WorkspaceTabTarget): NavigationEntry {
     selectedDatabaseRootId: tab.databaseRootId,
     databaseShowMissingOnly: Boolean(tab.databaseShowMissingOnly),
     selectedTagId: tab.tagId,
+    selectedPresetId: tab.presetId ?? null,
   }
 }
 
@@ -191,6 +200,7 @@ export function navEntryToTabTarget(entry: NavigationEntry): WorkspaceTabTarget 
     databaseRootId: entry.selectedDatabaseRootId ?? null,
     databaseShowMissingOnly: Boolean(entry.databaseShowMissingOnly),
     tagId: entry.selectedTagId ?? null,
+    presetId: entry.selectedPresetId ?? null,
   }
 }
 
@@ -202,7 +212,8 @@ export function isSameNavEntry(a: NavigationEntry | undefined, b: NavigationEntr
     a.selectedDatabaseFolderId === b.selectedDatabaseFolderId &&
     a.selectedDatabaseRootId === b.selectedDatabaseRootId &&
     Boolean(a.databaseShowMissingOnly) === Boolean(b.databaseShowMissingOnly) &&
-    a.selectedTagId === b.selectedTagId
+    a.selectedTagId === b.selectedTagId &&
+    (a.selectedPresetId ?? null) === (b.selectedPresetId ?? null)
   )
 }
 
@@ -282,6 +293,12 @@ export function isSameTabTarget(tab: WorkspaceTabTarget, target: WorkspaceTabTar
   if (tab.view !== target.view) return false
   if (target.view === 'editor') {
     return tab.documentId === target.documentId
+  }
+  if (target.view === 'tag_detail') {
+    return tab.tagId === target.tagId
+  }
+  if (target.view === 'preset_detail') {
+    return (tab.presetId ?? null) === (target.presetId ?? null)
   }
   if (target.view === 'database') {
     return (

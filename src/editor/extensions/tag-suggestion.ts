@@ -1,10 +1,20 @@
 import { Extension } from '@tiptap/core'
 import Suggestion from '@tiptap/suggestion'
 import type { Tag, TagPreset } from '../../types/domain'
+import { getMatchedAlias, matchesPresetQuery, matchesTagQuery, normalizeTagSearchQuery } from '../../utils/tag-search'
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
 
 export type SuggestionItem =
-  | { kind: 'tag'; tag: Tag; label: string }
-  | { kind: 'preset'; preset: TagPreset; hostTag?: Tag; label: string }
+  | { kind: 'tag'; tag: Tag; label: string; matchedAlias?: string | null }
+  | { kind: 'preset'; preset: TagPreset; hostTag?: Tag; label: string; matchedAlias?: string | null }
 
 export interface TagSuggestionOptions {
   getTags: () => Tag[]
@@ -31,34 +41,35 @@ export const TagSuggestion = Extension.create<TagSuggestionOptions>({
         editor: this.editor,
         char: '#',
         items: ({ query }) => {
-          const q = query.trim().toLowerCase()
+          const q = normalizeTagSearchQuery(query)
           const tags = this.options.getTags()
           const presets = this.options.getPresets()
           const tagById = new Map(tags.map((t) => [t.id, t]))
 
           const presetItems: SuggestionItem[] = presets
-            .filter((p) => {
-              if (!q) return true
-              const host = tagById.get(p.tag_id)
-              return (
-                p.name.toLowerCase().includes(q) ||
-                Boolean(host && host.name.toLowerCase().includes(q))
-              )
+            .filter((p) => matchesPresetQuery(p, q, tagById.get(p.tag_id)))
+            .map((p) => {
+              const nameHit = !q || p.name.toLowerCase().includes(q)
+              return {
+                kind: 'preset' as const,
+                preset: p,
+                hostTag: tagById.get(p.tag_id),
+                label: p.name,
+                matchedAlias: !nameHit ? getMatchedAlias(p.aliases, q) : null,
+              }
             })
-            .map((p) => ({
-              kind: 'preset',
-              preset: p,
-              hostTag: tagById.get(p.tag_id),
-              label: p.name,
-            }))
 
           const tagItems: SuggestionItem[] = tags
-            .filter((t) => !q || t.name.toLowerCase().includes(q) || t.id.toLowerCase().includes(q))
-            .map((t) => ({
-              kind: 'tag',
-              tag: t,
-              label: t.name,
-            }))
+            .filter((t) => matchesTagQuery(t, q))
+            .map((t) => {
+              const nameHit = !q || t.name.toLowerCase().includes(q)
+              return {
+                kind: 'tag' as const,
+                tag: t,
+                label: t.name,
+                matchedAlias: !nameHit ? getMatchedAlias(t.aliases, q) : null,
+              }
+            })
 
           return [...presetItems, ...tagItems].slice(0, 12)
         },
@@ -108,20 +119,28 @@ export const TagSuggestion = Extension.create<TagSuggestionOptions>({
                     const activeClass =
                       idx === selectedIndex ? 'bg-accent text-accent-foreground font-medium' : 'hover:bg-muted/60'
                     if (item.kind === 'preset') {
+                      const aliasHint = item.matchedAlias
+                        ? `<span class="text-[10px] text-muted-foreground shrink-0">(${escapeHtml(item.matchedAlias)})</span>`
+                        : ''
                       return `
                         <div data-index="${idx}" class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded cursor-pointer text-xs transition-colors ${activeClass}">
                           <div class="flex items-center gap-1.5 truncate">
-                            <span class="text-amber-500 shrink-0">${item.preset.icon || '⚡'}</span>
-                            <span class="truncate font-medium">#${item.preset.name}</span>
+                            <span class="text-amber-500 shrink-0">${escapeHtml(item.preset.icon || '⚡')}</span>
+                            <span class="truncate font-medium">#${escapeHtml(item.preset.name)}</span>
+                            ${aliasHint}
                           </div>
-                          <span class="text-[10px] text-muted-foreground shrink-0">${item.hostTag?.name || ''}</span>
+                          <span class="text-[10px] text-muted-foreground shrink-0">${escapeHtml(item.hostTag?.name || '')}</span>
                         </div>
                       `
                     }
+                    const tagAliasHint = item.matchedAlias
+                      ? `<span class="text-[10px] text-muted-foreground shrink-0 ml-auto">别名: ${escapeHtml(item.matchedAlias)}</span>`
+                      : ''
                     return `
                       <div data-index="${idx}" class="flex items-center gap-2 px-2.5 py-1.5 rounded cursor-pointer text-xs transition-colors ${activeClass}">
-                        <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background-color: ${item.tag.color || '#888'}"></span>
-                        <span class="truncate">${item.tag.icon ? `${item.tag.icon} ` : ''}#${item.tag.name}</span>
+                        <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background-color: ${escapeHtml(item.tag.color || '#888')}"></span>
+                        <span class="truncate">${item.tag.icon ? `${escapeHtml(item.tag.icon)} ` : ''}#${escapeHtml(item.tag.name)}</span>
+                        ${tagAliasHint}
                       </div>
                     `
                   })

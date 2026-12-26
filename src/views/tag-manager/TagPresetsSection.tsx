@@ -3,6 +3,7 @@ import { Zap, Sparkles, Edit2, Trash2 } from 'lucide-react'
 import { Badge, Button, Input, Label, Select } from '@/components/ui'
 import type { Tag, TagProperty, Property, TagPreset } from '../../types/domain'
 import { parseOptionsConfig } from '../../types/domain'
+import { matchesPresetQuery } from '../../utils/tag-search'
 
 export interface TagPresetsSectionProps {
   selectedTag: Tag
@@ -113,14 +114,7 @@ export const TagPresetsSection: React.FC<TagPresetsSectionProps> = ({
             </div>
           ) : (
             presets.map((preset) => {
-              const isPresetMatched = Boolean(
-                q &&
-                  (preset.name.toLowerCase().includes(q) ||
-                    preset.id.toLowerCase().includes(q) ||
-                    Object.values(preset.preset_values).some((v) =>
-                      String(v).toLowerCase().includes(q)
-                    ))
-              )
+              const isPresetMatched = Boolean(q && matchesPresetQuery(preset, q, null))
 
               return (
                 <div

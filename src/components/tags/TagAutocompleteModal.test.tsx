@@ -117,5 +117,41 @@ describe('TagAutocompleteModal with Presets', () => {
     fireEvent.change(searchInput, { target: { value: '不存在的标签' } })
     expect(screen.queryByTestId('create-tag-option')).toBeNull()
   })
+
+  it('supports alias search, excludeTagIds, and showAllOption', () => {
+    const tagsWithAliases: Tag[] = [
+      { ...mockTags[0], aliases: ['Vergil', 'BlueCoat'] },
+      { ...mockTags[1], aliases: ['Dante'] },
+    ]
+    const onSelectAll = vi.fn()
+    const onSelectTag = vi.fn()
+
+    render(
+      <TagAutocompleteModal
+        existingTags={tagsWithAliases}
+        presets={mockPresets}
+        currentTagIds={[]}
+        excludeTagIds={['tag_dante']}
+        showAllOption
+        allowCreate={false}
+        onSelectAll={onSelectAll}
+        onSelectTag={onSelectTag}
+        onClose={vi.fn()}
+      />
+    )
+
+    expect(screen.getByTestId('target-option-all')).toBeInTheDocument()
+    expect(screen.queryByTestId('select-tag-tag_dante')).toBeNull()
+
+    const searchInput = screen.getByTestId('tag-autocomplete-search-input')
+    fireEvent.change(searchInput, { target: { value: 'bluecoat' } })
+    expect(screen.getByTestId('select-tag-tag_vergil')).toBeInTheDocument()
+    expect(screen.getByTestId('tag-alias-hint-tag_vergil')).toHaveTextContent('别名: BlueCoat')
+
+    // Clearing search and hitting Enter selects the "all" option at index 0
+    fireEvent.change(searchInput, { target: { value: '' } })
+    fireEvent.keyDown(searchInput, { key: 'Enter' })
+    expect(onSelectAll).toHaveBeenCalledTimes(1)
+  })
 })
 
